@@ -521,7 +521,7 @@ class ViserLiveViewer:
                     frame.get("geom_world_pos",frame["geom_pos"])[local, geom_id] - origins[local] + offsets[local]
                 )
                 active = float(size.max()) > 0.011 and geom_position[2] > -5.0
-                box.visible = visible and active
+                box.visible = bool(visible and active)
                 if box.visible:
                     box.position = geom_position
                     if "geom_world_mat" in frame:

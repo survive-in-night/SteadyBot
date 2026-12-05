@@ -204,14 +204,14 @@ controller is designed.
 
 ## Recurrent Transformer for standing
 
-From the repository root, train with Viser and a longer recovery period:
+From the repository root, train with Viser and a 1.5-second recovery period:
 
 ```powershell
 $env:STEADYBOT_TRANSFORMER_CACHE = "graph"
-steadybot-train Mjlab-Stand-Flat-SteadyBot --config config/training/mjlab/stand_transformer_long.json --scenario-config config/scenarios/courses/stand_extended.json --num-envs 256 --max-iterations 2000 --live-viewer viser
+steadybot-train Mjlab-Stand-Flat-SteadyBot --config config/training/mjlab/stand_transformer_long.json --scenario-config config/scenarios/courses/stand_extended.json --num-envs 256 --live-viewer viser
 ```
 
-The extended course gives each world eight seconds before tilt can end its episode. Persistent collapse also has an eight-second dwell. The actor carries its history across PPO updates. The CUDA Graph backend uses an FP16 key/value cache for single-step inference. For a first installation check, use eight worlds and one iteration. Evaluate the resulting checkpoint with the same model configuration:
+The extended course gives each world 1.5 seconds before tilt can end its episode. Persistent collapse also has a 1.5-second dwell. The actor carries its history across PPO updates. The CUDA Graph backend uses an FP16 key/value cache for single-step inference. For a first installation check, use eight worlds and one iteration. Evaluate the resulting checkpoint with the same model configuration:
 
 ```powershell
 steadybot-eval Mjlab-Stand-Flat-SteadyBot --config config/training/mjlab/stand_transformer_long.json --checkpoint latest --num-envs 8 --steps 256
