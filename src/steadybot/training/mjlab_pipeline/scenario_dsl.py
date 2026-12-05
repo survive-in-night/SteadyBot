@@ -35,7 +35,7 @@ REWARD_OPERATORS = frozenset({
     "planar_motion_l2", "leg_asymmetry_l2", "linear_acceleration_l2",
     "linear_jerk_l2", "unintended_airborne",
     "landing_settling", "jump_progress", "upright_completion",
-    "failure_termination",
+    "failure_termination", "standing_time",
 })
 EVENT_OPERATORS = frozenset({"none", "push", "impulse", "command"})
 MOTION_OPERATORS = frozenset({"oscillate", "linear", "waypoints", "rotate"})

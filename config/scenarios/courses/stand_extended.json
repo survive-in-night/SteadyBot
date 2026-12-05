@@ -127,6 +127,7 @@
         }
       ],
       "rewards": {
+        "standing_time": 1.0,
         "camera_horizon": 5,
         "angular_stability": 1.5,
         "support_height": 3,
@@ -332,6 +333,7 @@
         }
       ],
       "rewards": {
+        "standing_time": 1.0,
         "camera_horizon": 5,
         "angular_stability": 1.5,
         "support_height": 3,
@@ -478,6 +480,7 @@
         }
       ],
       "rewards": {
+        "standing_time": 1.0,
         "camera_horizon": 6,
         "angular_stability": 1.5,
         "support_height": 3,

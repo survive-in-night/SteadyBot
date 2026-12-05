@@ -30,6 +30,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if live_cfg.enabled and is_primary and log_dir is not None:
             self.live_bridge = LiveTrainingBridge(env, log_dir, live_cfg)
             env = LiveVecEnvProxy(env, self.live_bridge)
+        # Per-world validation in SteadyBotPPO precedes normalization and losses.
+        if train_cfg["algorithm"]["class_name"].endswith("SteadyBotPPO"):
+            train_cfg["check_for_nan"] = False
         super().__init__(env, train_cfg, log_dir, device, **kwargs)
         self._steadybot_action_std_min = float(os.getenv("STEADYBOT_ACTION_STD_MIN", "0.05"))
         self._steadybot_action_std_max = float(os.getenv("STEADYBOT_ACTION_STD_MAX", "1.0"))

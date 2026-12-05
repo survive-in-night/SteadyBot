@@ -208,6 +208,7 @@ def randomize_scenario_worlds(
         torch.zeros(env.num_envs, device=env.device, dtype=torch.long),
     )
     env.steadybot_collapse_steps[ids] = 0
+    reset_standing_time(env, ids)
     env.steadybot_phase_start_step = getattr(env, "steadybot_phase_start_step", torch.zeros(env.num_envs, device=env.device, dtype=torch.long))
     # MJLab clears episode_length_buf *after* reset events return.
     env.steadybot_phase_start_step[ids] = 0
@@ -573,6 +574,12 @@ def update_traveled_distance(env):
     env.steadybot_traveled_distance += torch.nan_to_num(delta, nan=0.0, posinf=0.0)
     env.steadybot_distance_previous_xy.copy_(xy)
     env.steadybot_distance_update_step = step
+
+
+def reset_standing_time(env, ids) -> None:
+    if hasattr(env, "steadybot_standing_steps"):
+        env.steadybot_standing_steps[ids] = 0
+        env.steadybot_standing_record[ids] = 0
 
 
 def scenario_condition(

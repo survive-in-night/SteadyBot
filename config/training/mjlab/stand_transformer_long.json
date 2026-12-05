@@ -1,5 +1,7 @@
 {
   "extends": "stand_recovery_yaw.json",
   "observations": {"actor_architecture": "recurrent_transformer"},
+  "adaptive": {"enabled": false, "num_envs": 2048},
+  "environment": {"num_envs": 2048},
   "ppo": {"max_iterations": 10000, "checkpoint_every": 25}
 }

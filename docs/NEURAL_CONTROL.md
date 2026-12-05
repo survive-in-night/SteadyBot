@@ -208,8 +208,12 @@ From the repository root, train with Viser and a 1.5-second recovery period:
 
 ```powershell
 $env:STEADYBOT_TRANSFORMER_CACHE = "graph"
-steadybot-train Mjlab-Stand-Flat-SteadyBot --config config/training/mjlab/stand_transformer_long.json --scenario-config config/scenarios/courses/stand_extended.json --num-envs 256 --live-viewer viser
+steadybot-train Mjlab-Stand-Flat-SteadyBot --config config/training/mjlab/stand_transformer_long.json --scenario-config config/scenarios/courses/stand_extended.json --num-envs 2048 --live-viewer viser
 ```
+
+PPO checks each world's observations, sampled actions, log probabilities, value predictions, rewards and numerical physics status. Invalid transitions stop the advantage trace and reset policy memory for that world. Valid fall transitions retain their penalties. A rollout boundary keeps recurrent memory and bootstraps the critic. The training log includes excluded transition counts and the mean and median best standing duration over completed valid episodes, including zero-duration stands. The early-fall fraction uses falls within the first two simulation seconds.
+
+The standing-time bonus rewards each new episode record for continuous supported stance (tilt at most 0.14 rad and support height at least 0.12 m). Its rate starts at one point per second and decays by a factor of e every ten seconds of record time.
 
 The extended course gives each world 1.5 seconds before tilt can end its episode. Persistent collapse also has a 1.5-second dwell. The actor carries its history across PPO updates. The CUDA Graph backend uses an FP16 key/value cache for single-step inference. For a first installation check, use eight worlds and one iteration. Evaluate the resulting checkpoint with the same model configuration:
 

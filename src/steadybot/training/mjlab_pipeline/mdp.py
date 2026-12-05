@@ -377,9 +377,11 @@ def invalid_physics_state(
     force_finite = torch.isfinite(data.actuator_force).all(dim=1)
     excessive_velocity = torch.abs(data.qvel).amax(dim=1) > max_joint_speed_rad_s
     excessive_acceleration = torch.abs(data.qacc).amax(dim=1) > max_acceleration
-    return ~(
+    invalid = ~(
         qpos_finite & qvel_finite & qacc_finite & force_finite
     ) | excessive_velocity | excessive_acceleration
+    env.extras["invalid_physics"] = invalid
+    return invalid
 
 
 def collapsed_support(
@@ -537,7 +539,34 @@ def landing_settling_reward(env, std_rad_s: float = 1.5) -> torch.Tensor:
     return torch.exp(-motion / (std_rad_s**2))
 
 
+def standing_time_reward(env) -> torch.Tensor:
+    """Pay only for new episode records in supported upright standing."""
+    from .scenario_runtime import scenario_condition
+
+    upright = scenario_condition(env, {"operator": "upright", "max": 0.14})
+    standing = upright & (support_height(env) >= 0.12)
+    if not hasattr(env, "steadybot_standing_steps"):
+        env.steadybot_standing_steps = torch.zeros_like(env.episode_length_buf)
+        env.steadybot_standing_record = torch.zeros_like(env.episode_length_buf)
+    streak = env.steadybot_standing_steps
+    record = env.steadybot_standing_record
+    streak.copy_(torch.where(standing, streak + 1, 0))
+    dt = float(env.step_dt)
+    interval = -10.0 * math.expm1(-dt / 10.0)
+    if env.cfg.scale_rewards_by_dt:
+        interval /= dt
+    reward = torch.where(streak > record, interval * torch.exp(record * (-dt / 10.0)), 0.0)
+    torch.maximum(record, streak, out=record)
+    if hasattr(env, "extras"):
+        env.extras["standing_record_s"] = record * dt
+        env.extras["episode_duration_s"] = env.episode_length_buf * dt
+        tm = env.termination_manager
+        env.extras["physical_fall"] = tm.get_term("collapse") | tm.get_term("scenario")
+    return reward
+
+
 _REWARD_OPERATORS = {
+    "standing_time": standing_time_reward,
     "camera_horizon": attitude_reward,
     "angular_stability": angular_stability_reward,
     "body_height": body_height_reward,

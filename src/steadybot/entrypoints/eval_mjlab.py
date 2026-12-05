@@ -442,6 +442,9 @@ def main() -> None:
                         "world_id": world_id,
                         "scenario": program_document["scenarios"][scenario_ids[offset]]["id"],
                         "end_step": step + 1,
+                        "episode_steps": int(env.episode_length_buf[world_id]),
+                        "standing_record_s": (float(env.steadybot_standing_record[world_id]) * env.step_dt
+                                              if hasattr(env, "steadybot_standing_record") else None),
                         "phase": program_document["scenarios"][scenario_ids[offset]]["phases"][int(env.steadybot_phase_index[world_id])]["id"],
                         "course_complete": bool(env.steadybot_course_complete[world_id]),
                         "success": bool(episode_success[world_id]),
