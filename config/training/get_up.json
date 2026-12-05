@@ -1,0 +1,6 @@
+{
+  "extends": "base.json",
+  "skill": "get_up",
+  "scenarios": ["self_righting"],
+  "scenario_weights": {"self_righting": 1.0}
+}

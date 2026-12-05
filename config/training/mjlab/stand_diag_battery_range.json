@@ -1,0 +1,9 @@
+{
+  "extends": "stand_nominal_diagnostic.json",
+  "randomization": {
+    "battery_range": [
+      0.8,
+      1.05
+    ]
+  }
+}

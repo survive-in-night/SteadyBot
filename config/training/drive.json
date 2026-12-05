@@ -1,0 +1,10 @@
+{
+  "extends": "base.json",
+  "skill": "drive",
+  "scenarios": ["start", "velocity_tracking", "brake_to_stand", "trajectory", "single_wheel_obstacle", "rough_terrain", "slope", "ramp"],
+  "scenario_weights": {
+    "start": 1.0, "velocity_tracking": 2.0, "brake_to_stand": 1.0,
+    "trajectory": 1.0, "single_wheel_obstacle": 1.0,
+    "rough_terrain": 1.5, "slope": 1.0, "ramp": 1.0
+  }
+}

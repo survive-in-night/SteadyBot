@@ -1,0 +1,518 @@
+{
+  "schema_version": 1,
+  "id": "steadybot-stand-eight-second-recovery",
+  "family": "stand",
+  "scenarios": [
+    {
+      "id": "stand",
+      "weight": 0.7,
+      "topology": [
+        {
+          "id": "floor",
+          "type": "box",
+          "position": [
+            0,
+            0,
+            -0.05
+          ],
+          "size": [
+            5,
+            5,
+            0.05
+          ],
+          "friction": [
+            0.7,
+            1.0,
+            1.4
+          ]
+        }
+      ],
+      "spawn": {
+        "position": [
+          [
+            -0.05,
+            0.05
+          ],
+          [
+            -0.02,
+            0.02
+          ],
+          0
+        ],
+        "rotation_deg": [
+          [
+            -2,
+            2
+          ],
+          [
+            -3,
+            3
+          ],
+          [
+            -180,
+            180
+          ]
+        ],
+        "linear_velocity": [
+          -0.03,
+          0.03,
+          0
+        ],
+        "angular_velocity": [
+          -0.05,
+          0.05,
+          0
+        ],
+        "ground_on": "floor"
+      },
+      "phases": [
+        {
+          "id": "acquire",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "all",
+            "conditions": [
+              {
+                "operator": "upright",
+                "max": 0.14
+              },
+              {
+                "operator": "speed",
+                "max": 0.05
+              },
+              {
+                "operator": "support_height",
+                "min": 0.12
+              },
+              {
+                "operator": "landing"
+              }
+            ]
+          },
+          "timeout_s": 16
+        },
+        {
+          "id": "hold",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "all",
+            "conditions": [
+              {
+                "operator": "upright",
+                "max": 0.14
+              },
+              {
+                "operator": "speed",
+                "max": 0.05
+              },
+              {
+                "operator": "support_height",
+                "min": 0.12
+              },
+              {
+                "operator": "landing"
+              }
+            ]
+          },
+          "timeout_s": 16,
+          "hold_s": 3
+        }
+      ],
+      "rewards": {
+        "camera_horizon": 5,
+        "angular_stability": 1.5,
+        "support_height": 3,
+        "collapse": -10,
+        "joint_limit": -2,
+        "action_rate": -0.03,
+        "torque": -0.002
+      },
+      "success": {
+        "operator": "course_complete"
+      },
+      "termination": {
+        "operator": "all",
+        "conditions": [
+          {
+            "operator": "timer",
+            "value": 8.0
+          },
+          {
+            "operator": "fallen",
+            "max": 1.134
+          }
+        ]
+      }
+    },
+    {
+      "id": "push_recovery",
+      "weight": 0.3,
+      "topology": [
+        {
+          "id": "floor",
+          "type": "box",
+          "position": [
+            0,
+            0,
+            -0.05
+          ],
+          "size": [
+            5,
+            5,
+            0.05
+          ],
+          "friction": [
+            0.7,
+            1.0,
+            1.4
+          ]
+        }
+      ],
+      "spawn": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation_deg": [
+          [
+            -2,
+            2
+          ],
+          [
+            -3,
+            3
+          ],
+          [
+            -180,
+            180
+          ]
+        ],
+        "linear_velocity": [
+          0,
+          0,
+          0
+        ],
+        "angular_velocity": [
+          0,
+          0,
+          0
+        ],
+        "ground_on": "floor"
+      },
+      "phases": [
+        {
+          "id": "acquire",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "all",
+            "conditions": [
+              {
+                "operator": "upright",
+                "max": 0.14
+              },
+              {
+                "operator": "speed",
+                "max": 0.05
+              },
+              {
+                "operator": "support_height",
+                "min": 0.12
+              },
+              {
+                "operator": "landing"
+              }
+            ]
+          },
+          "timeout_s": 16
+        },
+        {
+          "id": "hold",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "all",
+            "conditions": [
+              {
+                "operator": "upright",
+                "max": 0.14
+              },
+              {
+                "operator": "speed",
+                "max": 0.05
+              },
+              {
+                "operator": "support_height",
+                "min": 0.12
+              },
+              {
+                "operator": "landing"
+              }
+            ]
+          },
+          "timeout_s": 16,
+          "hold_s": 3
+        },
+        {
+          "id": "disturb",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "timer",
+            "value": 5.1
+          },
+          "timeout_s": 16,
+          "events": [
+            {
+              "operator": "push",
+              "at_s": [
+                2,
+                5
+              ],
+              "parameters": {
+                "linear": [
+                  -0.25,
+                  0.25
+                ],
+                "angular": [
+                  -0.25,
+                  0.25
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "recover",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "all",
+            "conditions": [
+              {
+                "operator": "upright",
+                "max": 0.14
+              },
+              {
+                "operator": "speed",
+                "max": 0.05
+              },
+              {
+                "operator": "support_height",
+                "min": 0.12
+              },
+              {
+                "operator": "landing"
+              }
+            ]
+          },
+          "timeout_s": 16,
+          "hold_s": 2
+        }
+      ],
+      "rewards": {
+        "camera_horizon": 5,
+        "angular_stability": 1.5,
+        "support_height": 3,
+        "collapse": -10,
+        "joint_limit": -2,
+        "action_rate": -0.03,
+        "torque": -0.002
+      },
+      "success": {
+        "operator": "course_complete"
+      },
+      "termination": {
+        "operator": "all",
+        "conditions": [
+          {
+            "operator": "timer",
+            "value": 8.0
+          },
+          {
+            "operator": "fallen"
+          }
+        ]
+      }
+    },
+    {
+      "id": "rough_terrain",
+      "weight": 0.4,
+      "topology": [
+        {
+          "id": "floor",
+          "type": "box",
+          "position": [
+            0,
+            0,
+            -0.05
+          ],
+          "size": [
+            5,
+            5,
+            0.05
+          ]
+        },
+        {
+          "id": "cells",
+          "type": "rough_grid",
+          "position": [
+            0,
+            0,
+            [
+              0.002,
+              0.02
+            ]
+          ],
+          "size": [
+            0.115,
+            0.095,
+            [
+              0.002,
+              0.018
+            ]
+          ],
+          "friction": [
+            0.7,
+            1.0,
+            1.4
+          ]
+        }
+      ],
+      "spawn": {
+        "rotation_deg": [
+          [
+            -3,
+            3
+          ],
+          [
+            -4,
+            4
+          ],
+          [
+            -180,
+            180
+          ]
+        ]
+      },
+      "phases": [
+        {
+          "id": "acquire",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "all",
+            "conditions": [
+              {
+                "operator": "upright",
+                "max": 0.14
+              },
+              {
+                "operator": "speed",
+                "max": 0.05
+              },
+              {
+                "operator": "support_height",
+                "min": 0.12
+              },
+              {
+                "operator": "landing"
+              }
+            ]
+          },
+          "timeout_s": 16
+        },
+        {
+          "id": "hold",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "all",
+            "conditions": [
+              {
+                "operator": "upright",
+                "max": 0.14
+              },
+              {
+                "operator": "speed",
+                "max": 0.05
+              },
+              {
+                "operator": "support_height",
+                "min": 0.12
+              },
+              {
+                "operator": "landing"
+              }
+            ]
+          },
+          "timeout_s": 16,
+          "hold_s": 3
+        }
+      ],
+      "rewards": {
+        "camera_horizon": 6,
+        "angular_stability": 1.5,
+        "support_height": 3,
+        "collapse": -10,
+        "joint_limit": -2,
+        "action_rate": -0.03,
+        "torque": -0.002
+      },
+      "success": {
+        "operator": "course_complete"
+      },
+      "termination": {
+        "operator": "all",
+        "conditions": [
+          {
+            "operator": "timer",
+            "value": 8.0
+          },
+          {
+            "operator": "fallen"
+          }
+        ]
+      }
+    }
+  ],
+  "curriculum": {
+    "operator": "success",
+    "promote": 0.8,
+    "demote": 0.45
+  },
+  "randomization": {
+    "difficulty": [
+      0.15,
+      1.0
+    ]
+  },
+  "collapse_dwell_s": 8.0
+}

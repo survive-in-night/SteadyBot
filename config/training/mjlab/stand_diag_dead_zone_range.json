@@ -1,0 +1,9 @@
+{
+  "extends": "stand_nominal_diagnostic.json",
+  "randomization": {
+    "dead_zone_range": [
+      0.0,
+      0.08
+    ]
+  }
+}

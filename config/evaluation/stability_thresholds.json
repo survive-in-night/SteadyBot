@@ -1,0 +1,42 @@
+{
+  "_meta": {
+    "status": "initial_configurable_defaults",
+    "basis": "SteadyBot 0.075 m wheels, 20 ms policy step, pre-fix Stand baseline and visual stability targets",
+    "note": "These are quality gates, not universal constants. Recalibrate from same-seed baselines when morphology or timestep changes."
+  },
+  "stand": {
+    "yaw_rate_rmse_rad_s": {"max": 0.05},
+    "attitude_rms_deg": {"max": 2.0},
+    "attitude_peak_deg": {"max": 6.0},
+    "no_fall_rate": {"min": 0.99},
+    "vertical_speed_rms_m_s": {"max": 0.05},
+    "vertical_acceleration_rms_m_s2": {"max": 1.5},
+    "planar_drift_speed_rms_m_s": {"max": 0.05},
+    "xy_displacement_peak_m": {"max": 0.20},
+    "jerk_rms_m_s3": {"max": 80.0},
+    "unintended_airborne_event_count_mean": {"max": 0.0},
+    "attitude_over_6deg_fraction": {"max": 0.001},
+    "stable_stand_time_s": {"min": 25.0}
+  },
+  "drive": {
+    "speed_rmse_m_s": {"max": 0.15},
+    "attitude_rms_deg": {"max": 3.0},
+    "attitude_peak_deg": {"max": 10.0},
+    "no_fall_rate": {"min": 0.90},
+    "vertical_speed_rms_m_s": {"max": 0.08},
+    "vertical_acceleration_rms_m_s2": {"max": 2.5},
+    "body_angular_velocity_xy_rms_rad_s": {"max": 0.5},
+    "unintended_airborne_event_count_mean": {"max": 0.0}
+  },
+  "jumpland": {
+    "success_rate": {"min": 0.80},
+    "attitude_rms_deg": {"max": 4.0},
+    "post_landing_vertical_speed_rms_m_s": {"max": 0.10},
+    "post_landing_vertical_acceleration_rms_m_s2": {"max": 3.0}
+  },
+  "getup": {
+    "success_rate": {"min": 0.80},
+    "stabilized_attitude_rms_deg": {"max": 4.0},
+    "stabilized_vertical_speed_rms_m_s": {"max": 0.10}
+  }
+}

@@ -1,0 +1,191 @@
+"""SteadyBot runner additions that do not alter rsl_rl's PPO implementation."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import time
+
+import numpy as np
+import torch
+
+from mjlab.rl import MjlabOnPolicyRunner
+
+from .live_bridge import LiveTrainingBridge, LiveVecEnvProxy, LiveViewConfig
+from steadybot.domain.motion import DEFAULT_MORPHOLOGY
+
+
+class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
+    """Publish an atomic ``latest.pt`` beside ordinary rsl_rl checkpoints."""
+
+    def __init__(self, env, train_cfg: dict, log_dir: str | None = None,
+                 device: str = "cpu", **kwargs) -> None:
+        self._steadybot_training_env = env
+        self.live_bridge: LiveTrainingBridge | None = None
+        live_cfg = LiveViewConfig.from_environment()
+        is_primary = os.getenv("RANK", "0") == "0"
+        if live_cfg.enabled and is_primary and log_dir is not None:
+            self.live_bridge = LiveTrainingBridge(env, log_dir, live_cfg)
+            env = LiveVecEnvProxy(env, self.live_bridge)
+        super().__init__(env, train_cfg, log_dir, device, **kwargs)
+        self._steadybot_action_std_min = float(os.getenv("STEADYBOT_ACTION_STD_MIN", "0.05"))
+        self._steadybot_action_std_max = float(os.getenv("STEADYBOT_ACTION_STD_MAX", "1.0"))
+        initial_action_std = float(os.getenv("STEADYBOT_INITIAL_ACTION_STD", "1.0"))
+        warm_start = os.getenv("STEADYBOT_INITIALIZE_ACTOR")
+        if warm_start:
+            self.load(
+                warm_start, load_cfg={"actor": True}, strict=True,
+                map_location=device,
+            )
+            print(f"[WARM START] Loaded actor/normalizer; reset PPO state from {warm_start}")
+        self._set_or_clamp_action_std(initial_action_std if warm_start else None)
+        requested_lr = float(train_cfg["algorithm"]["learning_rate"])
+        actual_lr = float(self.alg.optimizer.param_groups[0]["lr"])
+        print(json.dumps({
+            "ppo_learning_rate": {
+                "requested": requested_lr,
+                "initial": float(self.alg.learning_rate),
+                "optimizer": actual_lr,
+                "schedule": self.alg.schedule,
+                "desired_kl": self.alg.desired_kl,
+            }
+        }))
+        original_update = self.alg.update
+
+        def update_with_metrics():
+            if self.live_bridge is not None:
+                self.live_bridge.update_training(
+                    self.current_learning_iteration, "ppo_update"
+                )
+            started = time.perf_counter()
+            result = original_update()
+            self._set_or_clamp_action_std()
+            if self.live_bridge is not None:
+                self.live_bridge.ppo_update_ms = (time.perf_counter() - started) * 1000.0
+            result["learning_rate"] = float(self.alg.optimizer.param_groups[0]["lr"])
+            return result
+
+        self.alg.update = update_with_metrics
+        if self.live_bridge is not None:
+            original_log = self.logger.log
+
+            def log_with_live_metrics(*args, **log_kwargs):
+                iteration = int(log_kwargs.get("it", self.current_learning_iteration))
+                collect = float(log_kwargs.get("collect_time", 0.0))
+                learn = float(log_kwargs.get("learn_time", 0.0))
+                elapsed = collect + learn
+                fps = (
+                    self.env.num_envs * self.cfg["num_steps_per_env"] / elapsed
+                    if elapsed > 0 else 0.0
+                )
+                assert self.live_bridge is not None
+                self.live_bridge.update_training(iteration, "rollout", fps)
+                return original_log(*args, **log_kwargs)
+
+            self.logger.log = log_with_live_metrics
+
+    def _set_or_clamp_action_std(self, reset_to: float | None = None) -> None:
+        distribution = self.alg.actor.distribution
+        parameter = getattr(distribution, "std_param", None)
+        logarithmic = False
+        if parameter is None:
+            parameter = getattr(distribution, "log_std_param", None)
+            logarithmic = True
+        if parameter is None:
+            raise RuntimeError("actor distribution exposes no trainable action std")
+        with torch.no_grad():
+            if reset_to is not None:
+                parameter.fill_(
+                    float(np.log(reset_to)) if logarithmic else float(reset_to)
+                )
+            if logarithmic:
+                parameter.clamp_(
+                    float(np.log(self._steadybot_action_std_min)),
+                    float(np.log(self._steadybot_action_std_max)),
+                )
+            else:
+                parameter.clamp_(self._steadybot_action_std_min, self._steadybot_action_std_max)
+
+    def learn(self, num_learning_iterations: int,
+              init_at_random_ep_len: bool = False) -> None:
+        if self.live_bridge is not None:
+            self.live_bridge.update_training(
+                self.current_learning_iteration, "rollout"
+            )
+        try:
+            program = self._steadybot_training_env.unwrapped.cfg.commands["motion"].scenario_program
+            course = program and any(s["success"]["operator"] == "course_complete" for s in program["scenarios"])
+            super().learn(num_learning_iterations, init_at_random_ep_len and not course)
+        except BaseException as exc:
+            if self.live_bridge is not None:
+                self.live_bridge.close(fault=f"{type(exc).__name__}: {exc}")
+            raise
+        else:
+            if self.live_bridge is not None:
+                self.live_bridge.close()
+
+    def save(self, path: str, infos=None) -> None:
+        checkpoint_infos = dict(infos or {})
+        checkpoint_infos.update({
+            "steadybot_checkpoint_schema": 2,
+            "actor_observation_terms": list(self._steadybot_training_env.cfg.observations["actor"].terms),
+            "morphology_hash": DEFAULT_MORPHOLOGY.schema_hash,
+            "torch_rng_state": torch.get_rng_state(),
+            "cuda_rng_state": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+            "python_rng_state": random.getstate(),
+            "numpy_rng_state": np.random.get_state(),
+            "curriculum_level": float(getattr(self._steadybot_training_env, "steadybot_curriculum_level", 1.0)),
+            "episode_counters": getattr(self._steadybot_training_env, "steadybot_episode_counters", None),
+        })
+        super().save(path, infos=checkpoint_infos)
+        checkpoint = Path(path)
+        latest = checkpoint.parent / "latest.pt"
+        temporary = checkpoint.parent / ".latest.pt.tmp"
+        shutil.copyfile(checkpoint, temporary)
+        os.replace(temporary, latest)
+        status = checkpoint.parent / "policy_status.json"
+        status.write_text(
+            json.dumps(
+                {
+                    "status": "experimental",
+                    "deployable": False,
+                    "blocker": "actuator parameters are uncalibrated",
+                    "latest_checkpoint": checkpoint.name,
+                    "morphology_hash": DEFAULT_MORPHOLOGY.schema_hash,
+                    "checkpoint_schema": 2,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    def load(self, path: str, load_cfg=None, strict: bool = True, map_location=None):
+        if load_cfg is None:
+            saved = torch.load(path, map_location="cpu", weights_only=False)
+            if saved.get("infos", {}).get("actor_only_migration"):
+                raise ValueError("migrated checkpoint supports actor initialization only, not resume")
+            del saved
+        infos = super().load(path, load_cfg=load_cfg, strict=strict, map_location=map_location)
+        if not infos or infos.get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash:
+            raise RuntimeError(
+                "checkpoint morphology is incompatible with the common hip-roll schema; "
+                "old six-actuator checkpoints are legacy experimental"
+            )
+        if load_cfg is not None:
+            return infos
+        if "torch_rng_state" in infos:
+            torch.set_rng_state(infos["torch_rng_state"].cpu())
+        if torch.cuda.is_available() and infos.get("cuda_rng_state"):
+            torch.cuda.set_rng_state_all([state.cpu() for state in infos["cuda_rng_state"]])
+        if "python_rng_state" in infos:
+            random.setstate(infos["python_rng_state"])
+        if "numpy_rng_state" in infos:
+            np.random.set_state(infos["numpy_rng_state"])
+        self._steadybot_training_env.steadybot_curriculum_level = float(infos.get("curriculum_level", 1.0))
+        counters = infos.get("episode_counters")
+        if counters is not None and len(counters) == self._steadybot_training_env.num_envs:
+            self._steadybot_training_env.steadybot_episode_counters = counters.to(self._steadybot_training_env.device)
+        return infos

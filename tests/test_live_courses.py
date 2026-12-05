@@ -1,0 +1,72 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from steadybot.entrypoints.scenario_editor import save_course
+from steadybot.training.mjlab_pipeline.commands import SteadyBotMotionCommand
+from steadybot.training.mjlab_pipeline.live_viewer import replay_clip
+from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+from steadybot.training.mjlab_pipeline.scenario_runtime import phase_timeout
+
+
+@pytest.mark.parametrize("path", sorted(Path("config/scenarios/courses").glob("*.json")))
+def test_course_editor_and_sequential_phases(tmp_path, path, monkeypatch):
+    dest = tmp_path / path.name
+    save_course(dest, path.read_text())
+    scenarios = load_scenario_program(dest).document["scenarios"]
+    for sc in scenarios:
+        doc = {"scenarios": [sc]}
+        env = SimpleNamespace(num_envs=1, device="cpu", step_dt=.02, steadybot_episode_difficulty=torch.ones(1), steadybot_phase_index=torch.zeros(1, dtype=torch.long),
+                              steadybot_scenario_ids=torch.tensor([0]), steadybot_phase_start_step=torch.tensor([0]),
+                              steadybot_phase_last_step=torch.tensor([-1]), steadybot_phase_hold=torch.tensor([0]), episode_length_buf=torch.tensor([1]),
+                              steadybot_course_complete=torch.tensor([False]))
+        command = SimpleNamespace(cfg=SimpleNamespace(scenario_program=doc), _env=env,
+                                  _apply_phase_events=lambda *args: None, _set_phase_commands=lambda *args: None)
+        reached = torch.tensor([True])
+        monkeypatch.setattr("steadybot.training.mjlab_pipeline.commands.scenario_condition",
+                            lambda *args, **kwargs: reached)
+        for index, phase in enumerate(sc["phases"]):
+            assert env.steadybot_phase_index.item() == index
+            start = env.episode_length_buf.clone()
+            env.episode_length_buf += int(phase["timeout_s"] / env.step_dt) + 1
+            assert phase_timeout(env, doc).item()
+            env.episode_length_buf.copy_(start)
+            if "hold_s" in phase:
+                SteadyBotMotionCommand._update_command(command)
+                env.episode_length_buf += 1
+                reached.fill_(False)
+                SteadyBotMotionCommand._update_command(command)
+                assert env.steadybot_phase_hold.item() == 0
+                env.episode_length_buf += 1
+                reached.fill_(True)
+            for _ in range(max(1, round(phase.get("hold_s", 0)/env.step_dt))):
+                SteadyBotMotionCommand._update_command(command)
+                env.episode_length_buf += 1
+        assert env.steadybot_course_complete.item()
+    invalid = json.loads(dest.read_text())
+    invalid["scenarios"][0]["phases"][0]["next"] = "missing"
+    with pytest.raises(ValueError):
+        save_course(dest, json.dumps(invalid))
+    assert load_scenario_program(dest).document["scenarios"] == scenarios
+
+
+def test_replay_selects_contiguous_world_episode():
+    def frame(step, episode):
+        return {"episode": np.array([4, episode]), "episode_step": np.array([99, step]),
+                "env_ids": np.array([17, 91]), "snapshot_time": np.array([3.2])}
+    frames = [frame(25, 3), frame(1, 4), frame(4, 4)]
+    clip = replay_clip(frames, 1, False)
+    assert [step for step, _ in clip] == [1, 4]
+    assert all(f["env_ids"].tolist() == [91] for _, f in clip)
+    assert frames[0]["env_ids"].tolist() == [17, 91]
+
+def test_replay_ignores_duplicate_final_step_and_short_reset():
+    def frame(ep, step):
+        return {"episode": np.array([ep]), "episode_step": np.array([step]), "env_ids": np.array([0])}
+    frames = [frame(27, i) for i in range(18)] + [frame(28, i) for i in (0, 1, 2, 2)]
+    assert [step for step, _ in replay_clip(frames, 0, False)] == list(range(18))
+    assert [step for step, _ in replay_clip(frames[-4:], 0, False)] == [0, 1, 2]

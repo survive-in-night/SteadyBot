@@ -1,0 +1,9 @@
+{
+  "extends": "stand_nominal_diagnostic.json",
+  "randomization": {
+    "delay_jitter_steps": [
+      0,
+      1
+    ]
+  }
+}

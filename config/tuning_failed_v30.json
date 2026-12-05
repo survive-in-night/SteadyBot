@@ -1,0 +1,225 @@
+{
+  "version": 21,
+  "meta": {
+    "name": "posture-lqi-failed-candidate-v30",
+    "controller_revision": 30,
+    "description": "Posture-scheduled SI-model LQI, constrained HIP/Knee support geometry, zero pitch reference, and latched FALLEN safety."
+  },
+  "motion": {
+    "profile": {
+      "max_reference_speed_m_s": 1.0,
+      "command_deadband_m_s": 0.008,
+      "max_accel_m_s2": 0.85,
+        "max_decel_m_s2": 1.22,
+      "max_jerk_m_s3": 5.5,
+        "hold_capture_speed_m_s": 0.025,
+        "hold_capture_reference_speed_m_s": 0.02,
+      "hold_capture_dwell_s": 0.04,
+      "hold_feedback_full_speed_m_s": 0.03,
+      "hold_feedback_zero_speed_m_s": 0.14,
+      "hold_position_gain_s_inv": 2.6,
+      "hold_velocity_correction_limit_m_s": 0.35,
+      "position_error_limit_m": 0.22
+    },
+    "translation_full_gain_pitch_rad": 0.03490658503988659,
+    "translation_zero_gain_pitch_rad": 0.13962634015954636,
+    "translation_full_gain_pitch_rate_rad_s": 0.65,
+    "translation_zero_gain_pitch_rate_rad_s": 2.4,
+    "total_mass_kg": 1.59,
+    "com_height_above_axle_m": 0.10780647840669821,
+    "gravity_m_s2": 9.81,
+    "wheel_radius_m": 0.075,
+    "support_shift_actuation_sign": 1.0,
+    "support_model_scale": 0.55,
+    "observer": {
+      "innovation_full_m_s": 0.08,
+      "innovation_zero_m_s": 0.45,
+      "side_disagreement_full_m_s": 0.1,
+      "side_disagreement_zero_m_s": 0.65,
+      "prediction_accel_limit_m_s2": 2.0,
+      "max_encoder_correction_accel_m_s2": 4.0,
+      "min_encoder_confidence": 0.02,
+      "init_speed_limit_m_s": 0.5,
+      "imu_accel_filter_tau_s": 0.035,
+      "gravity_m_s2": 9.81
+    },
+    "lqi": {
+      "model": {
+        "pendulum_mass_kg": 1.29,
+        "pendulum_com_height_m": 0.1328802305,
+        "pendulum_pitch_inertia_kg_m2": 0.0172879357,
+        "wheel_mass_each_kg": 0.15,
+        "wheel_axial_inertia_each_kg_m2": 0.00044,
+        "wheel_radius_m": 0.075,
+        "gravity_m_s2": 9.81
+      },
+      "posture_dynamics": {
+        "base_mass_kg": 1.05,
+        "base_com_x_m": 0.00875,
+        "base_com_z_m": 0.020,
+        "base_pitch_inertia_kg_m2": 0.015,
+        "upper_link_mass_each_kg": 0.06,
+        "lower_link_mass_each_kg": 0.06,
+        "link_pitch_inertia_each_kg_m2": 0.000055,
+        "upper_link_length_m": 0.1,
+        "lower_link_length_m": 0.1,
+        "upper_nominal_angle_rad": 0.8726646259971648,
+        "knee_nominal_relative_angle_rad": -1.7453292519943295,
+        "hip_gain_nodes_rad": [-0.2792526803190927, -0.13962634015954636, 0.0, 0.13962634015954636, 0.2792526803190927, 0.4188790204786391, 0.4886921905584123],
+        "hip_filter_tau_s": 0.08
+      },
+      "pitch_scale_rad": 0.08,
+      "folded_pitch_scale_rad": 0.05,
+      "folded_pitch_scale_start_hip_rad": 0.3490658503988659,
+      "pitch_rate_scale_rad_s": 1.0,
+      "velocity_scale_m_s": 0.25,
+      "velocity_integral_scale_m": 0.4,
+        "common_torque_scale_nm": 0.142,
+      "brake_pitch_scale_rad": 0.04,
+      "brake_pitch_rate_scale_rad_s": 0.5,
+      "brake_velocity_scale_m_s": 0.1,
+        "brake_velocity_integral_scale_m": 0.4,
+      "brake_velocity_damping_ratio": 0.12,
+      "brake_velocity_damping_ratio_low_speed": 0.065,
+      "brake_damping_full_speed_m_s": 0.5,
+        "velocity_integral_limit_m": 0.8,
+      "common_torque_slew_nm_s": 20.0,
+      "accel_feedforward_scale": 1.0,
+      "disturbance_estimator_tau_s": 0.08,
+      "disturbance_estimator_dwell_s": 0.5
+    }
+  },
+  "leg": {
+    "limits": {
+      "hip_min_rad": -0.3141592653589793,
+      "hip_max_rad": 0.5235987755982988,
+      "knee_min_rad": -1.0821041362364843,
+      "knee_max_rad": 0.4537856055185257
+    },
+    "balance": {
+      "pitch_to_axle": {
+        "kp": 0.22,
+        "ki": 0.0,
+        "kd": 0.02,
+        "output_limit": 0.025,
+        "integral_limit": 0.0,
+        "derivative_filter_alpha": 0.16
+      },
+      "pitch_actuation_sign": -1.0,
+      "total_axle_shift_limit_m": 0.028,
+      "upper_link_length_m": 0.1,
+      "lower_link_length_m": 0.1,
+      "upper_nominal_angle_rad": 0.8726646259971648,
+      "knee_nominal_relative_angle_rad": -1.7453292519943295,
+      "support_target_slew_m_s": 0.06,
+      "pitch_support_integral_gain_m_per_rad_s": 0.018,
+      "pitch_support_integral_limit_m": 0.012,
+      "pitch_support_integral_leak_tau_s": 1000000.0
+    },
+    "load_compensation": {
+      "total_robot_mass_kg": 1.59,
+      "upper_link_mass_kg": 0.06,
+      "lower_link_mass_kg": 0.06,
+      "wheel_module_mass_kg": 0.15,
+      "gravity_m_s2": 9.81,
+      "contact_load_scale": 1.0,
+      "segment_gravity_scale": 1.0,
+      "longitudinal_load_scale": 1.0,
+      "feedforward_torque_limit_nm": 1.5,
+      "hip_total_torque_limit_nm": 4.0,
+      "knee_total_torque_limit_nm": 4.0
+    },
+    "torque_control": {
+      "hip": {
+        "normal_limit_nm": 1.35,
+        "max_possible_nm": 4.0,
+        "slew_rate_nm_s": 12.0
+      },
+      "knee": {
+        "normal_limit_nm": 1.65,
+        "max_possible_nm": 4.0,
+        "slew_rate_nm_s": 14.0
+      }
+    },
+    "task_space": {
+      "x_stiffness_n_m": 240.0,
+      "folded_x_stiffness_n_m": 320.0,
+      "folded_stiffness_start_hip_rad": 0.3490658503988659,
+      "x_damping_n_s_m": 12.6,
+      "z_stiffness_n_m": 340.0,
+      "z_damping_n_s_m": 16.799999999999997,
+      "x_force_limit_n": 8.0,
+      "z_force_limit_n": 12.0,
+      "joint_viscous_damping_nm_per_rad_s": 0.055999999999999994,
+      "hip_soft_min_rad": -0.2792526803190927,
+      "hip_soft_max_rad": 0.4886921905584123,
+      "knee_soft_min_rad": -1.0122909661567112,
+      "knee_soft_max_rad": 0.3839724354387525,
+      "soft_stop_stiffness_nm_rad": 10.0,
+      "soft_stop_damping_nm_per_rad_s": 0.45,
+      "hip_reference_speed_rad_s": 0.17453292519943295,
+      "hip_reference_accel_rad_s2": 0.6981317007977318,
+      "knee_bias_weight": 0.08
+    }
+  },
+  "balance": {
+    "wheel_radius_m": 0.075,
+    "track_width_m": 0.264,
+    "forward_speed_filter_tau_s": 0.03,
+    "balance_actuation_sign": 1.0,
+    "heading": {
+      "kp": 0.16,
+      "ki": 0.0,
+      "kd": 0.0,
+      "output_limit": 0.1,
+      "integral_limit": 0.0,
+      "derivative_filter_alpha": 0.0
+    },
+    "yaw_rate": {
+      "kp": 0.18,
+      "ki": 0.0,
+      "kd": 0.0,
+      "output_limit": 0.2,
+      "integral_limit": 0.0,
+      "derivative_filter_alpha": 0.0
+    },
+    "yaw_command_filter_tau_s": 0.16,
+    "yaw_rate_deadband_rad_s": 0.008,
+    "yaw_rate_imu_blend": 0.9,
+    "yaw_feedforward_nm_per_rad_s": 0.04,
+    "wheel_torque_limit_nm": 1.8
+  },
+  "fallen": {
+    "enter_pitch_rad": 0.6108652381980153,
+    "enter_roll_rad": 0.7853981633974483,
+    "enter_dwell_s": 0.1,
+    "leg_damping_nm_per_rad_s": 0.12,
+    "leg_torque_limit_nm": 0.25
+  },
+  "contact_phase": {
+    "gravity_m_s2": 9.81,
+    "accel_norm_airborne_m_s2": 2.8,
+    "accel_norm_ground_m_s2": 6.2,
+    "extension_ground_m": 0.004,
+    "extension_airborne_m": 0.016,
+    "confidence_fall_tau_s": 0.018,
+    "confidence_rise_tau_s": 0.055,
+    "airborne_enter_confidence": 0.3,
+    "landing_enter_confidence": 0.62,
+    "transition_dwell_s": 0.018,
+    "landing_settle_s": 0.14,
+    "flight_retract_m": 0.012,
+    "landing_vertical_damping_scale": 1.9,
+    "airborne_pitch": {
+      "kp": 2.2,
+      "ki": 0.0,
+      "kd": 0.32,
+      "output_limit": 0.45,
+      "integral_limit": 0.0,
+      "derivative_filter_alpha": 0.1
+    },
+    "airborne_wheel_speed_soft_rad_s": 28.0,
+    "airborne_wheel_speed_hard_rad_s": 42.0
+  }
+}
+

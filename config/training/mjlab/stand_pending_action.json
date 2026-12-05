@@ -1,0 +1,6 @@
+{
+  "extends": "stand_stage1.json",
+  "observations": {
+    "requested_action_history": true
+  }
+}

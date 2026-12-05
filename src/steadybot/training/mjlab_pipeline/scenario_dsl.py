@@ -1,0 +1,469 @@
+"""Validated, data-only scene and scenario programs for SteadyBot training.
+
+The DSL deliberately contains no import names or executable expressions.  A
+document may only select operators from the catalog below.  Compilation turns
+all geometry into a fixed topology before a Warp environment is created.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+from pathlib import Path
+from typing import Any
+import xml.etree.ElementTree as ET
+
+import mujoco
+
+
+SCHEMA_VERSION = 1
+PRIMITIVES = frozenset({"box", "cylinder", "capsule", "ramp", "platform", "rough_grid"})
+CONDITION_OPERATORS = frozenset({
+    "timer", "contact", "upright", "fallen", "height", "speed",
+    "support_height", "attitude", "landing", "jump_progress", "counter",
+    "zone", "position", "distance_traveled", "airborne", "course_complete",
+    "all", "any", "not",
+})
+REWARD_OPERATORS = frozenset({
+    "camera_horizon", "angular_stability", "body_height",
+    "support_height", "stationary_support", "collapse", "joint_limit",
+    "velocity_tracking", "yaw_tracking", "yaw_rate_error_l2", "action_rate", "torque",
+    "vertical_stability", "planar_drift", "leg_symmetry", "custom_counters",
+    "attitude_l2", "angular_motion_l2", "vertical_motion_l2",
+    "planar_motion_l2", "leg_asymmetry_l2", "linear_acceleration_l2",
+    "linear_jerk_l2", "unintended_airborne",
+    "landing_settling", "jump_progress", "upright_completion",
+    "failure_termination",
+})
+EVENT_OPERATORS = frozenset({"none", "push", "impulse", "command"})
+MOTION_OPERATORS = frozenset({"oscillate", "linear", "waypoints", "rotate"})
+MOTION_LOOPS = frozenset({"once", "loop", "ping_pong"})
+COUNTER_MODES = frozenset({"per_step", "rising_edge", "falling_edge", "once"})
+COUNTER_AGGREGATIONS = frozenset({"sum", "count", "last", "min", "max"})
+COUNTER_RESETS = frozenset({"episode", "phase", "never"})
+
+
+class ScenarioValidationError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ScenarioProgram:
+    source: Path
+    document: dict[str, Any]
+    digest: str
+
+    @property
+    def scenario_names(self) -> tuple[str, ...]:
+        return tuple(item["id"] for item in self.document["scenarios"])
+
+    @property
+    def action_operators(self) -> tuple[str, ...]:
+        return tuple(sorted({
+            event.get("operator", "none")
+            for scenario in self.document["scenarios"]
+            for phase in scenario["phases"]
+            for event in phase.get("events", [])
+        }))
+
+    def to_runtime_dict(self) -> dict[str, Any]:
+        return json.loads(json.dumps(self.document))
+
+    def select(self, scenario_names: tuple[str, ...]) -> "ScenarioProgram":
+        """Return a deterministically hashed variant containing selected scenarios."""
+        wanted = set(scenario_names)
+        document = self.to_runtime_dict()
+        document["scenarios"] = [
+            scenario for scenario in document["scenarios"] if scenario["id"] in wanted
+        ]
+        missing = wanted - {item["id"] for item in document["scenarios"]}
+        if missing:
+            raise ScenarioValidationError(f"scenario program does not define {sorted(missing)}")
+        canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+        return ScenarioProgram(
+            self.source,
+            document,
+            hashlib.sha256(canonical.encode()).hexdigest(),
+        )
+
+
+def _object(value: Any, context: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ScenarioValidationError(f"{context} must be an object")
+    return value
+
+
+def _array(value: Any, context: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ScenarioValidationError(f"{context} must be an array")
+    return value
+
+
+def _keys(value: dict[str, Any], allowed: set[str], context: str) -> None:
+    unknown = set(value) - allowed
+    if unknown:
+        raise ScenarioValidationError(f"unknown {context} keys: {sorted(unknown)}")
+
+
+def _distribution(value: Any, context: str) -> None:
+    if isinstance(value, (int, float)):
+        if not math.isfinite(float(value)):
+            raise ScenarioValidationError(f"{context} must be finite")
+        return
+    if isinstance(value, list) and len(value) in (2, 3):
+        if not all(isinstance(x, (int, float)) and math.isfinite(float(x)) for x in value):
+            raise ScenarioValidationError(f"{context} distribution must be finite")
+        return
+    item = _object(value, context)
+    _keys(item, {"nominal", "min", "max", "enabled"}, context)
+    for key in ("nominal", "min", "max"):
+        if key not in item or not isinstance(item[key], (int, float)):
+            raise ScenarioValidationError(f"{context}.{key} is required")
+    if float(item["min"]) > float(item["nominal"]) or float(item["nominal"]) > float(item["max"]):
+        raise ScenarioValidationError(f"{context} requires min <= nominal <= max")
+
+
+def _vector(value: Any, length: int, context: str) -> None:
+    items = _array(value, context)
+    if len(items) != length:
+        raise ScenarioValidationError(f"{context} must contain {length} values")
+    for index, item in enumerate(items):
+        _distribution(item, f"{context}[{index}]")
+
+
+def _condition(item: Any, context: str) -> None:
+    item = _object(item, context)
+    _keys(
+        item,
+        {
+            "operator", "value", "min", "max", "conditions", "counter",
+            "robot_parts", "objects", "center", "size", "radius", "easy_center",
+        },
+        context,
+    )
+    operator = item.get("operator")
+    if operator not in CONDITION_OPERATORS:
+        raise ScenarioValidationError(f"unknown condition operator {operator!r}")
+    if operator in {"all", "any"}:
+        children = _array(item.get("conditions"), f"{context}.conditions")
+        if not children:
+            raise ScenarioValidationError(f"{context}.conditions cannot be empty")
+        for index, child in enumerate(children):
+            _condition(child, f"{context}.conditions[{index}]")
+    if operator == "not":
+        children = _array(item.get("conditions"), f"{context}.conditions")
+        if len(children) != 1:
+            raise ScenarioValidationError(f"{context}.conditions must contain one condition")
+        _condition(children[0], f"{context}.conditions[0]")
+    for key in ("robot_parts", "objects"):
+        if key in item:
+            names = _array(item[key], f"{context}.{key}")
+            if not names or not all(isinstance(name, str) and name for name in names):
+                raise ScenarioValidationError(f"{context}.{key} must contain names")
+    if operator == "counter" and not isinstance(item.get("counter"), str):
+        raise ScenarioValidationError(f"{context}.counter is required")
+    if operator in {"zone", "position"}:
+        if "objects" not in item and "center" not in item:
+            raise ScenarioValidationError(f"{context} requires objects or center")
+        if "center" in item:
+            _vector(item["center"], 3, f"{context}.center")
+        if "easy_center" in item:
+            _vector(item["easy_center"], 3, f"{context}.easy_center")
+        if "size" in item:
+            _vector(item["size"], 3, f"{context}.size")
+        if "radius" in item:
+            _distribution(item["radius"], f"{context}.radius")
+
+
+def _motion(item: Any, context: str) -> None:
+    item = _object(item, context)
+    _keys(item, {
+        "operator", "axis", "amplitude", "period_s", "phase_deg", "speed",
+        "points", "loop", "start_delay_s", "activation", "angular_speed_deg_s",
+    }, context)
+    operator = item.get("operator")
+    if operator not in MOTION_OPERATORS:
+        raise ScenarioValidationError(f"unknown motion operator {operator!r}")
+    _vector(item.get("axis", [1, 0, 0]), 3, f"{context}.axis")
+    _distribution(item.get("start_delay_s", 0.0), f"{context}.start_delay_s")
+    if distribution_bounds(item.get("start_delay_s", 0.0))[0] < 0:
+        raise ScenarioValidationError(f"{context}.start_delay_s cannot be negative")
+    if "activation" in item:
+        _condition(item["activation"], f"{context}.activation")
+    if operator == "oscillate":
+        _distribution(item.get("amplitude", 0.0), f"{context}.amplitude")
+        _distribution(item.get("period_s", 1.0), f"{context}.period_s")
+        _distribution(item.get("phase_deg", 0.0), f"{context}.phase_deg")
+        if distribution_bounds(item.get("period_s", 1.0))[0] <= 0:
+            raise ScenarioValidationError(f"{context}.period_s must be positive")
+    elif operator in {"linear", "waypoints"}:
+        _distribution(item.get("speed", 0.1), f"{context}.speed")
+        if distribution_bounds(item.get("speed", 0.1))[0] <= 0:
+            raise ScenarioValidationError(f"{context}.speed must be positive")
+    elif operator == "rotate":
+        _distribution(item.get("angular_speed_deg_s", 30.0), f"{context}.angular_speed_deg_s")
+    if operator == "waypoints":
+        points = _array(item.get("points"), f"{context}.points")
+        if len(points) < 2:
+            raise ScenarioValidationError(f"{context}.points requires at least two waypoints")
+        for index, point in enumerate(points):
+            _vector(point, 3, f"{context}.points[{index}]")
+        if item.get("loop", "ping_pong") not in MOTION_LOOPS:
+            raise ScenarioValidationError(f"invalid waypoint loop in {context}")
+
+
+def _condition_object_references(item: dict[str, Any]) -> set[str]:
+    result = set(item.get("objects", ()))
+    for child in item.get("conditions", ()):
+        result.update(_condition_object_references(child))
+    return result
+
+
+def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
+    path = path.resolve()
+    if path in seen:
+        raise ScenarioValidationError(f"scenario inheritance cycle at {path}")
+    seen.add(path)
+    raw = _object(json.loads(path.read_text(encoding="utf-8")), str(path))
+    parent = raw.pop("extends", None)
+    if parent is None:
+        return raw
+    base = _load_inherited(path.parent / str(parent), seen)
+    # Scenario arrays replace as an atomic program; mappings merge recursively.
+    def merge(left, right):
+        result = dict(left)
+        for key, value in right.items():
+            result[key] = merge(result[key], value) if (
+                isinstance(value, dict) and isinstance(result.get(key), dict)
+            ) else value
+        return result
+    return merge(base, raw)
+
+
+def load_scenario_program(path: Path) -> ScenarioProgram:
+    path = path.resolve()
+    document = _load_inherited(path, set())
+    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s"}, "document")
+    if document.get("schema_version") != SCHEMA_VERSION:
+        raise ScenarioValidationError(
+            f"unsupported schema_version {document.get('schema_version')}; expected {SCHEMA_VERSION}"
+        )
+    if not isinstance(document.get("id"), str) or not document["id"]:
+        raise ScenarioValidationError("document.id is required")
+    if document.get("family") not in {"stand", "drive", "jump_land", "get_up"}:
+        raise ScenarioValidationError("document.family is invalid")
+    if "collapse_dwell_s" in document:
+        dwell = document["collapse_dwell_s"]
+        if isinstance(dwell, bool) or not isinstance(dwell, (int, float)) or not math.isfinite(dwell) or dwell <= 0:
+            raise ScenarioValidationError("collapse_dwell_s must be a positive finite duration")
+    scenarios = _array(document.get("scenarios"), "scenarios")
+    if not scenarios:
+        raise ScenarioValidationError("at least one scenario is required")
+    ids: set[str] = set()
+    for scenario_index, scenario_value in enumerate(scenarios):
+        context = f"scenarios[{scenario_index}]"
+        scenario = _object(scenario_value, context)
+        _keys(scenario, {"id", "weight", "topology", "spawn", "phases", "rewards", "counters", "success", "termination"}, context)
+        scenario_id = scenario.get("id")
+        if not isinstance(scenario_id, str) or not scenario_id or scenario_id in ids:
+            raise ScenarioValidationError(f"{context}.id must be unique")
+        ids.add(scenario_id)
+        weight = float(scenario.get("weight", 1.0))
+        if not math.isfinite(weight) or weight <= 0:
+            raise ScenarioValidationError(f"{context}.weight must be positive")
+        topology = _array(scenario.get("topology", []), f"{context}.topology")
+        object_ids: set[str] = set()
+        for object_index, object_value in enumerate(topology):
+            obj_context = f"{context}.topology[{object_index}]"
+            obj = _object(object_value, obj_context)
+            _keys(obj, {"id", "type", "asset", "asset_geom", "position", "rotation_deg", "size", "friction", "active", "motion"}, obj_context)
+            object_id = obj.get("id")
+            if not isinstance(object_id, str) or not object_id or object_id in object_ids:
+                raise ScenarioValidationError(f"{obj_context}.id must be unique")
+            object_ids.add(object_id)
+            kind = obj.get("type")
+            if kind not in PRIMITIVES and kind != "mjcf_asset":
+                raise ScenarioValidationError(f"unsupported primitive {kind!r}")
+            if kind == "mjcf_asset":
+                asset = path.parent / str(obj.get("asset", ""))
+                if not asset.is_file() or not obj.get("asset_geom"):
+                    raise ScenarioValidationError(f"{obj_context} requires asset and asset_geom")
+            _vector(obj.get("position", [0, 0, 0]), 3, f"{obj_context}.position")
+            _vector(obj.get("rotation_deg", [0, 0, 0]), 3, f"{obj_context}.rotation_deg")
+            _vector(obj.get("size", [0.1, 0.1, 0.1]), 3, f"{obj_context}.size")
+            _distribution(obj.get("friction", 1.0), f"{obj_context}.friction")
+            _distribution(obj.get("active", 1.0), f"{obj_context}.active")
+            if "motion" in obj:
+                _motion(obj["motion"], f"{obj_context}.motion")
+        spawn = _object(scenario.get("spawn", {}), f"{context}.spawn")
+        _keys(spawn, {"position", "rotation_deg", "linear_velocity", "angular_velocity", "ground_on"}, f"{context}.spawn")
+        if "ground_on" in spawn:
+            floor = next((o for o in topology if o["id"] == spawn["ground_on"]), None)
+            if (not floor or floor["type"] != "box" or floor.get("motion")
+                    or floor.get("rotation_deg", [0, 0, 0]) != [0, 0, 0] or floor.get("active", 1) != 1):
+                raise ScenarioValidationError("ground_on requires an active horizontal static box")
+        for key in ("position", "rotation_deg", "linear_velocity", "angular_velocity"):
+            _vector(spawn.get(key, [0, 0, 0]), 3, f"{context}.spawn.{key}")
+        phases = _array(scenario.get("phases"), f"{context}.phases")
+        if not phases:
+            raise ScenarioValidationError(f"{context} requires phases")
+        phase_ids: set[str] = set()
+        for phase_index, phase_value in enumerate(phases):
+            phase_context = f"{context}.phases[{phase_index}]"
+            phase = _object(phase_value, phase_context)
+            _keys(phase, {"id", "command", "events", "until", "next", "hold_s", "easy_hold_s", "timeout_s"}, phase_context)
+            phase_id = phase.get("id")
+            if not isinstance(phase_id, str) or not phase_id or phase_id in phase_ids:
+                raise ScenarioValidationError(f"{phase_context}.id must be unique")
+            phase_ids.add(phase_id)
+            _vector(phase.get("command", [0, 0, 0]), 3, f"{phase_context}.command")
+            if len(phase.get("events", [])) > 16:
+                raise ScenarioValidationError(f"{phase_context} supports up to 16 events per phase")
+            for event_index, event in enumerate(_array(phase.get("events", []), f"{phase_context}.events")):
+                event = _object(event, f"{phase_context}.events[{event_index}]")
+                _keys(event, {"operator", "at_s", "parameters"}, f"{phase_context}.events[{event_index}]")
+                if event.get("operator") not in EVENT_OPERATORS:
+                    raise ScenarioValidationError(f"unknown event operator {event.get('operator')!r}")
+            _condition(phase.get("until", {"operator": "timer", "value": 20.0}), f"{phase_context}.until")
+        for phase in phases:
+            if "next" in phase and phase["next"] not in phase_ids:
+                raise ScenarioValidationError(f"{context}: unknown next phase {phase['next']!r}")
+            if "easy_hold_s" in phase and "hold_s" not in phase:
+                raise ScenarioValidationError(f"{context}.easy_hold_s requires hold_s")
+            for key in ("hold_s", "easy_hold_s", "timeout_s"):
+                if key in phase:
+                    value = phase[key]
+                    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
+                        raise ScenarioValidationError(f"{context}.{key} must be a positive duration")
+        for reward_name, weight in _object(scenario.get("rewards", {}), f"{context}.rewards").items():
+            if reward_name not in REWARD_OPERATORS or not math.isfinite(float(weight)):
+                raise ScenarioValidationError(f"invalid reward {reward_name!r}")
+        counter_ids: set[str] = set()
+        for counter_index, counter_value in enumerate(
+            _array(scenario.get("counters", []), f"{context}.counters")
+        ):
+            counter_context = f"{context}.counters[{counter_index}]"
+            counter = _object(counter_value, counter_context)
+            _keys(
+                counter,
+                {
+                    "id", "when", "mode", "increment", "reward", "maximum",
+                    "aggregation", "reset", "cooldown_s", "debounce_s",
+                    "max_triggers",
+                },
+                counter_context,
+            )
+            counter_id = counter.get("id")
+            if not isinstance(counter_id, str) or not counter_id or counter_id in counter_ids:
+                raise ScenarioValidationError(f"{counter_context}.id must be unique")
+            counter_ids.add(counter_id)
+            _condition(counter.get("when"), f"{counter_context}.when")
+            if counter.get("mode", "rising_edge") not in COUNTER_MODES:
+                raise ScenarioValidationError(f"invalid counter mode in {counter_context}")
+            if counter.get("aggregation", "sum") not in COUNTER_AGGREGATIONS:
+                raise ScenarioValidationError(f"invalid counter aggregation in {counter_context}")
+            if counter.get("reset", "episode") not in COUNTER_RESETS:
+                raise ScenarioValidationError(f"invalid counter reset in {counter_context}")
+            for key in (
+                "increment", "reward", "maximum", "cooldown_s", "debounce_s",
+                "max_triggers",
+            ):
+                if key in counter and not math.isfinite(float(counter[key])):
+                    raise ScenarioValidationError(f"{counter_context}.{key} must be finite")
+            if float(counter.get("cooldown_s", 0.0)) < 0 or float(counter.get("debounce_s", 0.0)) < 0:
+                raise ScenarioValidationError(f"{counter_context} timing cannot be negative")
+            if "max_triggers" in counter and int(counter["max_triggers"]) <= 0:
+                raise ScenarioValidationError(f"{counter_context}.max_triggers must be positive")
+        _condition(scenario.get("success", {"operator": "timer", "value": 20}), f"{context}.success")
+        _condition(scenario.get("termination", {"operator": "fallen"}), f"{context}.termination")
+        referenced_objects: set[str] = set()
+        for obj in topology:
+            motion = obj.get("motion", {})
+            if "activation" in motion:
+                referenced_objects.update(_condition_object_references(motion["activation"]))
+        for phase in phases:
+            referenced_objects.update(_condition_object_references(phase["until"]))
+        for counter in scenario.get("counters", []):
+            referenced_objects.update(_condition_object_references(counter["when"]))
+        referenced_objects.update(_condition_object_references(
+            scenario.get("success", {"operator": "timer", "value": 20})
+        ))
+        referenced_objects.update(_condition_object_references(
+            scenario.get("termination", {"operator": "fallen"})
+        ))
+        missing_objects = referenced_objects - object_ids
+        if missing_objects:
+            raise ScenarioValidationError(
+                f"{context} conditions reference unknown objects {sorted(missing_objects)}"
+            )
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return ScenarioProgram(path, document, hashlib.sha256(canonical.encode()).hexdigest())
+
+
+def _nominal(value: Any) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, list):
+        return float(value[len(value) // 2])
+    return float(value["nominal"])
+
+
+def distribution_bounds(value: Any) -> tuple[float, float, float, bool]:
+    """Expose validated scalar distribution data to the safe runtime."""
+    if isinstance(value, (int, float)):
+        scalar = float(value)
+        return scalar, scalar, scalar, True
+    if isinstance(value, list):
+        return float(value[0]), _nominal(value), float(value[-1]), True
+    return (
+        float(value["min"]),
+        float(value["nominal"]),
+        float(value["max"]),
+        bool(value.get("enabled", True)),
+    )
+
+
+def _asset_geom(path: Path, name: str) -> ET.Element:
+    root = ET.parse(path).getroot()
+    geom = root.find(f".//geom[@name='{name}']")
+    if geom is None:
+        raise ScenarioValidationError(f"asset {path} has no geom {name!r}")
+    return geom
+
+
+def compile_scene_spec(program: ScenarioProgram) -> mujoco.MjSpec:
+    """Compile the union topology; activation remains a per-world model field."""
+    geoms: list[str] = []
+    for scenario in program.document["scenarios"]:
+        for obj in scenario.get("topology", []):
+            repeat = 16 if obj["type"] == "rough_grid" else 1
+            for index in range(repeat):
+                name = f"dsl_{scenario['id']}_{obj['id']}" + (f"_{index:02d}" if repeat > 1 else "")
+                kind = obj["type"]
+                attributes: dict[str, str] = {}
+                if kind == "mjcf_asset":
+                    source = _asset_geom(program.source.parent / obj["asset"], obj["asset_geom"])
+                    attributes.update(source.attrib)
+                    attributes.pop("name", None)
+                    kind = attributes.pop("type", "box")
+                if kind in {"ramp", "platform", "rough_grid"}:
+                    kind = "box"
+                size = " ".join(str(_nominal(x)) for x in obj.get("size", [0.1, 0.1, 0.1]))
+                attributes.update({
+                    "name": name, "type": kind, "pos": "0 0 -10", "size": size,
+                    "friction": f"{_nominal(obj.get('friction', 1.0))} 0.004 0.0001",
+                    "rgba": "0.45 0.50 0.56 1",
+                })
+                geoms.append("<geom " + " ".join(f'{key}="{value}"' for key, value in attributes.items()) + "/>")
+    xml = (
+        '<mujoco model="steadybot_dsl_scene"><default><geom solref="0.008 1" '
+        'solimp="0.92 0.98 0.002"/></default><worldbody><body name="task_objects" '
+        'mocap="true">' + "".join(geoms) + "</body></worldbody></mujoco>"
+    )
+    return mujoco.MjSpec.from_string(xml)
+
+
+def discover_scenario_programs(root: Path = Path("config/scenarios")) -> tuple[ScenarioProgram, ...]:
+    return tuple(load_scenario_program(path) for path in sorted(root.glob("*.json")))

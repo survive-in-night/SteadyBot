@@ -1,0 +1,7 @@
+{
+  "schema_version":1,"id":"steadybot-get-up","family":"get_up",
+  "scenarios":[
+    {"id":"self_righting","weight":1,"topology":[{"id":"floor","type":"box","position":[0,0,-0.05],"size":[5,5,0.05],"friction":[0.7,1,1.4]}],"spawn":{"position":[0,0,[-0.05,0.02]],"rotation_deg":[[-95,95],[-95,95],[-180,180]]},"phases":[{"id":"recover","command":[0,0,0],"until":{"operator":"upright","max":0.14}},{"id":"hold","command":[0,0,0],"until":{"operator":"timer","value":3}}],"rewards":{"camera_horizon":5,"angular_stability":1.5,"upright_completion":6,"action_rate":-0.03},"success":{"operator":"upright","max":0.14},"termination":{"operator":"timer","value":20}},
+    {"id":"rough_terrain","weight":1,"topology":[{"id":"floor","type":"box","position":[0,0,-0.05],"size":[5,5,0.05]},{"id":"cells","type":"rough_grid","position":[0,0,[0.002,0.02]],"size":[0.115,0.095,[0.002,0.018]]}],"spawn":{"position":[0,0,[-0.04,0.03]],"rotation_deg":[[-95,95],[-95,95],[-180,180]]},"phases":[{"id":"recover","command":[0,0,0],"until":{"operator":"upright","max":0.14}},{"id":"hold","command":[0,0,0],"until":{"operator":"timer","value":3}}],"rewards":{"camera_horizon":6,"angular_stability":1.5,"upright_completion":6,"action_rate":-0.03},"success":{"operator":"upright","max":0.14},"termination":{"operator":"timer","value":20}}
+  ],"curriculum":{"operator":"success","promote":0.8,"demote":0.45},"randomization":{"difficulty":[0.15,1]}
+}

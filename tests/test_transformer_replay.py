@@ -1,0 +1,151 @@
+import pytest
+from steadybot.training.mjlab_pipeline.delta_actor import DeltaActor
+import torch
+from tensordict import TensorDict
+from rsl_rl.utils import split_and_pad_trajectories
+from steadybot.training.mjlab_pipeline.transformer import RecurrentTransformer
+
+
+@pytest.mark.parametrize("actor_cls",[RecurrentTransformer,DeltaActor])
+def test_replay_log_probability_across_reset_and_context_boundary(actor_cls):
+    torch.manual_seed(7)
+    torch.set_num_threads(1)
+    x = torch.randn(24, 3, 53)
+    obs = TensorDict({"actor": x}, batch_size=(24, 3))
+    model = actor_cls(obs[0], {"actor": ["actor"]}, "actor", 8,
+        distribution_cfg={"class_name":"GaussianDistribution","init_std":0.2})
+    dones = torch.zeros(24,3,dtype=torch.bool)
+    dones[7,1] = True
+    # Rollout starts with history carried across the previous PPO segment.
+    for _ in range(5):
+        model(obs[0])
+    initial = model.memory.clone()
+    actions, logs = [], []
+    for t in range(24):
+        action = model(obs[t], stochastic_output=True)
+        actions.append(action.detach())
+        logs.append(model.get_output_log_prob(action).detach())
+        model.reset(dones[t])
+    padded, masks = split_and_pad_trajectories(obs, dones)
+    blank = torch.zeros_like(initial[:, 1:2])
+    state = torch.cat((initial[:,:2], blank, initial[:,2:]), dim=1)
+    model(padded, masks=masks, hidden_state=state, stochastic_output=True)
+    actual = model.get_output_log_prob(torch.stack(actions))
+    torch.testing.assert_close(actual, torch.stack(logs), atol=2e-5, rtol=2e-5)
+    actual.mean().backward()
+    assert model.blocks[0].qkv.weight.grad.abs().sum() > 0
+
+@pytest.mark.parametrize("actor_cls",[RecurrentTransformer,DeltaActor])
+def test_export_replays_memory_across_episodes(tmp_path,actor_cls):
+    from steadybot.domain.motion import DEFAULT_MORPHOLOGY
+    from steadybot.training.mjlab_pipeline.exporter import export_transformer_checkpoint
+    x = torch.zeros(1,53)
+    actor = actor_cls(TensorDict({"actor":x},batch_size=[1]), {"actor":["actor"]},
+        "actor",8,hidden_dims=(128,128),activation="tanh",
+        distribution_cfg={"class_name":"GaussianDistribution","init_std":.2})
+    result = export_transformer_checkpoint("Mjlab-Stand-Flat-SteadyBot",tmp_path/"test.pt",tmp_path/"policy.onnx",
+        {"actor_state_dict":actor.state_dict(),"infos":{"morphology_hash":DEFAULT_MORPHOLOGY.schema_hash}},42)
+    assert result["parity_max_abs_error"] < 1e-5
+
+def test_delta_chunk_matches_reference_with_carried_state_and_gradients():
+    from steadybot.training.mjlab_pipeline.delta_actor import DeltaBlock
+    block = DeltaBlock()
+    x = torch.randn(24, 3, 64, requires_grad=True)
+    state = torch.randn(3,4,16,16)
+    a, ha = block(x,state)
+    b, hb = block(x,state,chunked=True)
+    torch.testing.assert_close(a,b)
+    torch.testing.assert_close(ha,hb)
+    torch.testing.assert_close(torch.autograd.grad(a.sum()+ha.sum(),x)[0],
+                               torch.autograd.grad(b.sum()+hb.sum(),x)[0],atol=2e-5,rtol=2e-5)
+
+@pytest.mark.skipif(not torch.cuda.is_available(),reason="CUDA FP16 actor")
+def test_delta_cuda_fp16_replay_and_fp32_memory():
+    torch.manual_seed(19)
+    x = torch.randn(24,16,53,device="cuda")
+    data = TensorDict({"actor":x},batch_size=[24,16])
+    model = DeltaActor(data[0],{"actor":["actor"]},"actor",8,
+        distribution_cfg={"class_name":"GaussianDistribution","init_std":.05}).cuda()
+    with torch.no_grad():
+        actions, logs = [], []
+        for t in range(24):
+            action = model(data[t],stochastic_output=True)
+            actions.append(action)
+            logs.append(model.get_output_log_prob(action))
+    assert model.memory.dtype == torch.float32
+    model(data,masks=torch.ones(24,16,dtype=torch.bool,device="cuda"),stochastic_output=True)
+    actual = model.get_output_log_prob(torch.stack(actions))
+    # FP16 GEMMs can accumulate differently for batched vs one-step projections.
+    torch.testing.assert_close(actual,torch.stack(logs),atol=.02,rtol=.001)
+    actual.mean().backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+@pytest.mark.parametrize("backend", ["torch", "fused", "graph"])
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA transformer rollout")
+def test_transformer_cache_actions_and_ppo_state(backend):
+    torch.manual_seed(42)
+    obs = TensorDict({"actor": torch.randn(3, 53, device="cuda")}, batch_size=[3])
+    ref, fast = [RecurrentTransformer(obs, {"actor": ["actor"]}, "actor", 8,
+                 hidden_dims=(128,128), activation="tanh").cuda() for _ in range(2)]
+    with torch.no_grad():
+        for block in ref.blocks:
+            block.relative_bias.uniform_(-1, 1)
+        fast.load_state_dict(ref.state_dict())
+    ref.cache_backend = "reference"
+    fast.cache_backend = backend
+    with torch.inference_mode():
+        for step in range(512):
+            obs["actor"].normal_()
+            if step in (5, 37, 238):
+                dones = torch.tensor([False, True, False], device="cuda")
+                for actor in (ref, fast):
+                    actor.reset(dones)
+            if step == 99:
+                snapshot = fast.get_hidden_state()
+                for actor in (ref, fast):
+                    actor.reset(hidden_state=snapshot.clone())
+            if step == 300:
+                for actor in (ref, fast):
+                    actor.blocks[0].qkv.weight.mul_(0.85)
+            if step == 45:
+                before = fast.get_hidden_state()
+                copy = before.clone()
+            torch.testing.assert_close(fast(obs), ref(obs), atol=.002, rtol=.002)
+            if step == 45:
+                assert torch.equal(before, copy)
+            if step % 32 == 0:
+                torch.testing.assert_close(fast.get_hidden_state(), ref.get_hidden_state(),
+                                           atol=.002, rtol=.002)
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA transformer rollout")
+def test_graph_rollout_replays_with_gradients_after_weight_update():
+    torch.manual_seed(7)
+    obs = TensorDict({"actor": torch.randn(24, 3, 53, device="cuda")}, batch_size=(24, 3), device="cuda")
+    model = RecurrentTransformer(obs[0], {"actor": ["actor"]}, "actor", 8,
+        distribution_cfg={"class_name": "GaussianDistribution", "init_std": .2}).cuda()
+    model.cache_backend = "graph"
+    dones = torch.zeros(24, 3, dtype=torch.bool, device="cuda")
+    dones[7, 1] = True
+    with torch.inference_mode():
+        for _ in range(5):
+            model(obs[0])
+        initial = model.get_hidden_state()
+        actions, logs = [], []
+        for t in range(24):
+            action = model(obs[t], stochastic_output=True)
+            actions.append(action)
+            logs.append(model.get_output_log_prob(action))
+            model.reset(dones[t])
+    padded, masks = split_and_pad_trajectories(obs, dones)
+    state = torch.cat((initial[:, :2], torch.zeros_like(initial[:, 1:2]), initial[:, 2:]), dim=1)
+    model(padded, masks=masks, hidden_state=state, stochastic_output=True)
+    actual = model.get_output_log_prob(torch.stack(actions))
+    torch.testing.assert_close(actual, torch.stack(logs), atol=.02, rtol=.001)
+    actual.mean().backward()
+    torch.optim.SGD(model.parameters(), lr=.001).step()
+    with torch.no_grad():
+        state = model.get_hidden_state()
+        fast = model(obs[0])
+        model.reset(hidden_state=state)
+        model.cache_backend = "reference"
+        torch.testing.assert_close(fast, model(obs[0]), atol=.002, rtol=.002)

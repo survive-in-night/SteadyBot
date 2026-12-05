@@ -1,0 +1,70 @@
+{
+  "seed": 42,
+  "output_dir": "../../artifacts/training",
+  "adaptive": {
+    "enabled": true,
+    "num_envs": 256,
+    "minimum_envs": 16,
+    "maximum_envs": 4096,
+    "alignment": 8,
+    "headroom_fraction": 0.15,
+    "headroom_mib": 512
+  },
+  "memory_calibration": {
+    "fixed_bytes": 805306368,
+    "per_environment_bytes": 8388608,
+    "compilation_workspace_bytes": 536870912
+  },
+  "physics": {
+    "episode_seconds": 8.0,
+    "action_repeat": 10,
+    "solver_iterations": 3,
+    "linesearch_iterations": 4
+  },
+  "ppo": {
+    "learning_rate": 0.0003,
+    "rollout_steps": 32,
+    "update_epochs": 4,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_epsilon": 0.2,
+    "entropy_coefficient": 0.01,
+    "value_coefficient": 0.5,
+    "max_updates": 10000,
+    "checkpoint_every": 100
+  },
+  "rewards": {
+    "upright": 6.0,
+    "angular_rate": 0.25,
+    "velocity_tracking": 2.0,
+    "yaw_tracking": 1.0,
+    "action_rate": 0.02,
+    "effort": 0.005,
+    "joint_limit": 2.0,
+    "survival": 0.5,
+    "transition": 2.0,
+    "landing_impact": 0.05
+  },
+  "randomization": {
+    "sensor_noise": {"nominal": 0.0, "minimum": 0.0, "maximum": 0.03, "enabled": true},
+    "sensor_bias": {"nominal": 0.0, "minimum": -0.02, "maximum": 0.02, "enabled": true},
+    "sensor_latency_s": {"nominal": 0.004, "minimum": 0.0, "maximum": 0.02, "enabled": true},
+    "control_latency_s": {"nominal": 0.004, "minimum": 0.0, "maximum": 0.02, "enabled": true},
+    "actuator_strength": {"nominal": 1.0, "minimum": 0.75, "maximum": 1.15, "enabled": true},
+    "actuator_time_constant_s": {"nominal": 0.015, "minimum": 0.005, "maximum": 0.04, "enabled": true},
+    "actuator_dead_zone": {"nominal": 0.0, "minimum": 0.0, "maximum": 0.08, "enabled": true},
+    "battery_scale": {"nominal": 1.0, "minimum": 0.8, "maximum": 1.05, "enabled": true},
+    "base_mass": {"nominal": 1.05, "minimum": 0.9, "maximum": 1.25, "enabled": true},
+    "com_x": {"nominal": 0.00875, "minimum": -0.006, "maximum": 0.022, "enabled": true},
+    "com_y": {"nominal": 0.0, "minimum": -0.008, "maximum": 0.008, "enabled": true},
+    "com_z": {"nominal": 0.015, "minimum": 0.005, "maximum": 0.03, "enabled": true},
+    "joint_zero_offset": {"nominal": 0.0, "minimum": -0.035, "maximum": 0.035, "enabled": true},
+    "joint_damping": {"nominal": 0.02, "minimum": 0.01, "maximum": 0.04, "enabled": true},
+    "wheel_radius": {"nominal": 0.075, "minimum": 0.071, "maximum": 0.079, "enabled": true},
+    "track_width": {"nominal": 0.264, "minimum": 0.258, "maximum": 0.270, "enabled": true},
+    "ground_friction": {"nominal": 1.1, "minimum": 0.45, "maximum": 1.4, "enabled": true},
+    "wheel_friction": {"nominal": 1.25, "minimum": 0.55, "maximum": 1.55, "enabled": true},
+    "restitution": {"nominal": 0.0, "minimum": 0.0, "maximum": 0.12, "enabled": true},
+    "external_impulse": {"nominal": 0.0, "minimum": -1.2, "maximum": 1.2, "enabled": true}
+  }
+}

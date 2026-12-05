@@ -1,0 +1,9 @@
+{
+  "extends": "stand_nominal_diagnostic.json",
+  "randomization": {
+    "strength_range": [
+      0.75,
+      1.15
+    ]
+  }
+}

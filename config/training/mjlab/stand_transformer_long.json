@@ -1,0 +1,5 @@
+{
+  "extends": "stand_recovery_yaw.json",
+  "observations": {"actor_architecture": "recurrent_transformer"},
+  "ppo": {"max_iterations": 2000, "checkpoint_every": 25}
+}

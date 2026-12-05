@@ -1,0 +1,810 @@
+<mujoco model="steadybot_two_link_wheel_legs">
+    <!--
+    ========================================================================
+    MODEL PURPOSE
+    ========================================================================
+
+    This MJCF models the mechanism from the user's SIDE sketch as:
+
+          BODY / CHASSIS
+             |
+             O  HIP
+              \
+               \  upper link
+                \
+                 O  KNEE
+                  \
+                   \ lower link
+                    \
+                     O  WHEEL AXLE
+                    (O) large wheel
+
+    The same chain exists on LEFT and RIGHT sides.
+
+    Coordinate system:
+        +X = forward
+        +Y = left
+        +Z = up
+
+    All dimensions are SI: meter, kilogram, second, radian internally.
+    Angles typed in this XML are degrees because compiler angle="degree".
+
+    Collision strategy:
+        - body: box
+        - links: capsules
+        - wheels: cylinders
+        - ground/obstacles: primitives
+        - adjacent bodies are excluded from self-collision
+
+    There are NO mesh collisions in this baseline model.
+    ========================================================================
+    -->
+
+    <compiler angle="degree" autolimits="true"/>
+
+    <!-- 500 Hz physics. -->
+    <option
+        timestep="0.002"
+        gravity="0 0 -9.81"
+        integrator="implicitfast"
+        solver="Newton"
+        cone="elliptic"
+        impratio="2"
+        iterations="60"
+    />
+
+    <visual>
+        <headlight ambient="0.4 0.4 0.4" diffuse="0.75 0.75 0.75"/>
+        <global azimuth="135" elevation="-18"/>
+    </visual>
+
+    <default>
+        <!-- v22: damping/armature are actuator-family specific, not global. -->
+
+        <geom
+            condim="3"
+            friction="0.9 0.004 0.0001"
+            solref="0.008 1"
+            solimp="0.92 0.98 0.002"
+        />
+    </default>
+
+    <worldbody>
+        <light pos="0 0 3" dir="0 0 -1"/>
+
+        <geom
+            name="ground"
+            type="plane"
+            size="5 5 0.1"
+            rgba="0.92 0.92 0.92 1"
+            friction="1.1 0.004 0.0001"
+        />
+
+        <!--
+        v26 scene rule:
+        The direct +X lane from the spawn point to the jump ramp is EMPTY.
+        The two box obstacles are deliberately placed AFTER the ramp and well
+        outside the centerline so they cannot disturb acceleration/braking
+        tests before the jump.
+        -->
+
+        <geom
+            name="block_low"
+            type="box"
+            pos="4.55 0.50 0.04"
+            size="0.15 0.22 0.04"
+            rgba="0.65 0.32 0.20 1"
+        />
+        <geom
+            name="block_tall"
+            type="box"
+            pos="5.15 -0.50 0.10"
+            size="0.14 0.20 0.10"
+            rgba="0.25 0.45 0.68 1"
+        />
+
+        <!--
+        v28 physical jump ramp. Its high edge intentionally creates a real free-flight/landing interval.  It is a real static collision geom, not a
+        scripted force or teleport.  The low edge is buried exactly at floor
+        level so the wheel sees a continuous ~8 degree incline.
+        -->
+        <geom
+            name="jump_ramp"
+            type="box"
+            pos="2.85 0 0.05873"
+            size="0.55 0.38 0.018"
+            euler="0 -8 0"
+            rgba="0.92 0.58 0.12 1"
+            friction="1.1 0.004 0.0001"
+        />
+
+        <!--
+        ====================================================================
+        MAIN BODY
+        ====================================================================
+        Initial base height is chosen for the compact 100 mm + 100 mm V-shaped
+        wheel-leg so the wheel centers start only a few millimeters above
+        the floor and settle naturally onto contact.
+
+        v8 note:
+        - v16 hip/leg mechanisms are tucked close to the body at y = +/-0.086 m;
+        - wheel geometry/mass is offset +/-0.046 m along the axle;
+        - absolute wheel centers remain y = +/-0.132 m;
+        - therefore wheel-center track width stays 0.264 m;
+        - after reversing the knee, the base inertial COM is shifted 8.75 mm forward so the COM of the
+          COMPLETE robot projects almost exactly onto the wheel-axle line at
+          the nominal V-leg pose. IMPORTANT: this does NOT put the COM at the
+          wheel axle itself; the complete-robot COM remains about 108 mm ABOVE
+          the axle, which is the intended wheeled-inverted-pendulum geometry.
+        -->
+        <body name="base" pos="0 0 0.20856">
+            <freejoint name="base_free"/>
+
+            <inertial
+                pos="0.00875 0 0.015"
+                mass="1.05"
+                diaginertia="0.010 0.015 0.018"
+            />
+
+            <!--
+                Camera/lidar chassis envelope: 220 x 180 x 180 mm.
+                The explicit inertial below remains the source of mass and
+                inertia until matching CAD data is available.
+            -->
+            <geom
+                name="base_visual"
+                type="box"
+                pos="0 0 0.050"
+                size="0.110 0.090 0.090"
+                rgba="0.88 0.88 0.90 1"
+                contype="0"
+                conaffinity="0"
+                group="1"
+            />
+
+            <!--
+                Collision shell is inset from the cosmetic skin.  Its lower
+                face stays at the old height so the taller square body does
+                not intrude into the physical knee envelope.
+            -->
+            <geom
+                name="base_collision"
+                type="box"
+                pos="0 0 0.035"
+                size="0.100 0.075 0.075"
+                rgba="0.55 0.55 0.58 0.25"
+                group="3"
+            />
+
+            <!-- Compact front camera lens integrated into the square shell. -->
+            <geom
+                name="front_camera_visual"
+                type="cylinder"
+                pos="0.116 0 0.085"
+                size="0.018 0.006"
+                euler="0 90 0"
+                rgba="0.08 0.10 0.13 1"
+                contype="0"
+                conaffinity="0"
+                group="1"
+            />
+
+            <camera
+                name="front_camera"
+                pos="0.124 0 0.085"
+                quat="0.5 0.5 -0.5 -0.5"
+                fovy="70"
+            />
+
+            <!--
+                Two physical lidar housings on the lower front corners.
+                The MuJoCo adapter casts 61 horizontal rays per site.  Left
+                covers 0..+90 deg and right covers -90..0 deg in the chassis
+                frame, producing a contiguous 180 deg forward scan.
+            -->
+            <geom
+                name="left_lidar_visual"
+                type="cylinder"
+                pos="0.116 0.065 -0.015"
+                size="0.018 0.006"
+                euler="0 90 0"
+                rgba="0.12 0.20 0.25 1"
+                contype="0"
+                conaffinity="0"
+                group="1"
+            />
+            <geom
+                name="right_lidar_visual"
+                type="cylinder"
+                pos="0.116 -0.065 -0.015"
+                size="0.018 0.006"
+                euler="0 90 0"
+                rgba="0.12 0.20 0.25 1"
+                contype="0"
+                conaffinity="0"
+                group="1"
+            />
+            <site
+                name="left_lidar_site"
+                pos="0.124 0.065 -0.015"
+                size="0.004"
+                rgba="0.1 0.9 0.9 1"
+                group="1"
+            />
+            <site
+                name="right_lidar_site"
+                pos="0.124 -0.065 -0.015"
+                size="0.004"
+                rgba="0.1 0.9 0.9 1"
+                group="1"
+            />
+
+            <!-- IMU is attached rigidly to the chassis. -->
+            <site
+                name="imu_site"
+                pos="0 0 0.040"
+                size="0.008"
+                rgba="0.1 0.8 0.2 1"
+            />
+
+            <!--
+            ==================================================================
+            LEFT WHEEL-LEG
+            ==================================================================
+
+            Fixed reference geometry at joint angle = 0:
+
+              upper link: +50 deg about Y
+              lower link: -100 deg relative to upper
+
+              v22: the knee bend is reversed so the knee points rearward.
+
+            So the two links form a V shape. The controller's hip/knee target
+            0 rad means "hold this nominal V pose".
+            -->
+
+            <body
+                name="left_hip_roll_carrier"
+                pos="0 0.094 -0.005"
+            >
+                <joint
+                    name="left_hip_roll_joint"
+                    type="hinge"
+                    axis="1 0 0"
+                    damping="0.030"
+                    armature="0.0010"
+                    limited="true"
+                    range="-10 10"
+                    solreflimit="0.006 1"
+                    solimplimit="0.98 0.999 0.001"
+                />
+                <!-- Coordinate carrier; bearing mass is included in base mass. -->
+                <inertial pos="0 0 0" mass="0.000001"
+                    diaginertia="1e-9 1e-9 1e-9"/>
+                <body
+                name="left_upper_leg"
+                euler="0 50 0"
+            >
+                <joint
+                    name="left_hip_joint"
+                    type="hinge"
+                    axis="0 1 0"
+                    damping="0.020"
+                    armature="0.0006"
+                    limited="true"
+                    range="-20 30"
+                    solreflimit="0.006 1"
+                    solimplimit="0.98 0.999 0.001"
+                />
+
+                <inertial
+                    pos="0 0 -0.050"
+                    mass="0.060"
+                    diaginertia="0.000095 0.000055 0.000095"
+                />
+
+                <geom
+                    name="left_upper_link_geom"
+                    type="capsule"
+                    fromto="0 0 0  0 0 -0.100"
+                    size="0.017"
+                    rgba="0.75 0.77 0.80 1"
+                />
+
+                <!-- Visible hip pivot disk. -->
+                <geom
+                    name="left_hip_pivot_visual"
+                    type="cylinder"
+                    size="0.026 0.009"
+                    euler="90 0 0"
+                    rgba="0.55 0.58 0.62 1"
+                    contype="0"
+                    conaffinity="0"
+                />
+
+                <body
+                    name="left_lower_leg"
+                    pos="0 0 -0.100"
+                    euler="0 -100 0"
+                >
+                    <joint
+                        name="left_knee_joint"
+                        type="hinge"
+                        axis="0 1 0"
+                        damping="0.020"
+                        armature="0.0006"
+                        limited="true"
+                        range="-62 26"
+                    solreflimit="0.006 1"
+                    solimplimit="0.98 0.999 0.001"
+                    />
+
+                    <inertial
+                        pos="0 0 -0.050"
+                        mass="0.060"
+                        diaginertia="0.000095 0.000055 0.000095"
+                    />
+
+                    <geom
+                        name="left_lower_link_geom"
+                        type="capsule"
+                        fromto="0 0 0  0 0 -0.100"
+                        size="0.017"
+                        rgba="0.75 0.77 0.80 1"
+                    />
+
+                    <!-- Small knee circle from the sketch. -->
+                    <geom
+                        name="left_knee_pivot_visual"
+                        type="cylinder"
+                        size="0.025 0.010"
+                        euler="90 0 0"
+                        rgba="0.50 0.53 0.57 1"
+                        contype="0"
+                        conaffinity="0"
+                    />
+
+                    <body
+                        name="left_wheel"
+                        pos="0 0 -0.100"
+                    >
+                        <joint
+                            name="left_wheel_joint"
+                            type="hinge"
+                            axis="0 1 0"
+                            damping="0.003"
+                            armature="0.0002"
+                            limited="false"
+                        />
+
+                        <inertial
+                            pos="0 0.038 0"
+                            mass="0.150"
+                            diaginertia="0.00024 0.00044 0.00024"
+                        />
+
+                        <geom
+                            name="left_wheel_geom"
+                            type="cylinder"
+                            pos="0 0.038 0"
+                            size="0.075 0.018"
+                            euler="90 0 0"
+                            rgba="0.16 0.16 0.17 1"
+                            friction="1.25 0.004 0.0001"
+                        />
+
+                        <!--
+                            v16: the hip/knee mechanism is tucked close to the chassis at
+                            y=+0.086 m, while the wheel stays at absolute
+                            y=+0.132 m using a +46 mm axle offset.
+                            The spacer is visual-only.
+                        -->
+                        <geom
+                            name="left_wheel_axle_spacer"
+                            type="cylinder"
+                            pos="0 0.019 0"
+                            size="0.012 0.019"
+                            euler="90 0 0"
+                            rgba="0.48 0.50 0.54 1"
+                            contype="0"
+                            conaffinity="0"
+                        />
+
+                        <!-- Hub visual. -->
+                        <geom
+                            name="left_wheel_hub"
+                            type="cylinder"
+                            pos="0 0.038 0"
+                            size="0.032 0.019"
+                            euler="90 0 0"
+                            rgba="0.62 0.64 0.68 1"
+                            contype="0"
+                            conaffinity="0"
+                        />
+                    </body>
+                </body>
+                </body>
+            </body>
+
+            <!--
+            ==================================================================
+            RIGHT WHEEL-LEG
+            ==================================================================
+            Same mechanism, mirrored only in Y.
+            -->
+
+            <body
+                name="right_hip_roll_carrier"
+                pos="0 -0.094 -0.005"
+            >
+                <joint
+                    name="right_hip_roll_joint"
+                    type="hinge"
+                    axis="1 0 0"
+                    damping="0.030"
+                    armature="0.0010"
+                    limited="true"
+                    range="-10 10"
+                    solreflimit="0.006 1"
+                    solimplimit="0.98 0.999 0.001"
+                />
+                <!-- Coordinate carrier; bearing mass is included in base mass. -->
+                <inertial pos="0 0 0" mass="0.000001"
+                    diaginertia="1e-9 1e-9 1e-9"/>
+                <body
+                name="right_upper_leg"
+                euler="0 50 0"
+            >
+                <joint
+                    name="right_hip_joint"
+                    type="hinge"
+                    axis="0 1 0"
+                    damping="0.020"
+                    armature="0.0006"
+                    limited="true"
+                    range="-20 30"
+                    solreflimit="0.006 1"
+                    solimplimit="0.98 0.999 0.001"
+                />
+
+                <inertial
+                    pos="0 0 -0.050"
+                    mass="0.060"
+                    diaginertia="0.000095 0.000055 0.000095"
+                />
+
+                <geom
+                    name="right_upper_link_geom"
+                    type="capsule"
+                    fromto="0 0 0  0 0 -0.100"
+                    size="0.017"
+                    rgba="0.75 0.77 0.80 1"
+                />
+
+                <geom
+                    name="right_hip_pivot_visual"
+                    type="cylinder"
+                    size="0.026 0.009"
+                    euler="90 0 0"
+                    rgba="0.55 0.58 0.62 1"
+                    contype="0"
+                    conaffinity="0"
+                />
+
+                <body
+                    name="right_lower_leg"
+                    pos="0 0 -0.100"
+                    euler="0 -100 0"
+                >
+                    <joint
+                        name="right_knee_joint"
+                        type="hinge"
+                        axis="0 1 0"
+                        damping="0.020"
+                        armature="0.0006"
+                        limited="true"
+                        range="-62 26"
+                    solreflimit="0.006 1"
+                    solimplimit="0.98 0.999 0.001"
+                    />
+
+                    <inertial
+                        pos="0 0 -0.050"
+                        mass="0.060"
+                        diaginertia="0.000095 0.000055 0.000095"
+                    />
+
+                    <geom
+                        name="right_lower_link_geom"
+                        type="capsule"
+                        fromto="0 0 0  0 0 -0.100"
+                        size="0.017"
+                        rgba="0.75 0.77 0.80 1"
+                    />
+
+                    <geom
+                        name="right_knee_pivot_visual"
+                        type="cylinder"
+                        size="0.025 0.010"
+                        euler="90 0 0"
+                        rgba="0.50 0.53 0.57 1"
+                        contype="0"
+                        conaffinity="0"
+                    />
+
+                    <body
+                        name="right_wheel"
+                        pos="0 0 -0.100"
+                    >
+                        <joint
+                            name="right_wheel_joint"
+                            type="hinge"
+                            axis="0 1 0"
+                            damping="0.003"
+                            armature="0.0002"
+                            limited="false"
+                        />
+
+                        <inertial
+                            pos="0 -0.038 0"
+                            mass="0.150"
+                            diaginertia="0.00024 0.00044 0.00024"
+                        />
+
+                        <geom
+                            name="right_wheel_geom"
+                            type="cylinder"
+                            pos="0 -0.038 0"
+                            size="0.075 0.018"
+                            euler="90 0 0"
+                            rgba="0.16 0.16 0.17 1"
+                            friction="1.25 0.004 0.0001"
+                        />
+
+                        <!--
+                            v16: right hip/knee mechanism is at y=-0.086 m;
+                            wheel center remains y=-0.132 m using a -46 mm
+                            axle offset.
+                        -->
+                        <geom
+                            name="right_wheel_axle_spacer"
+                            type="cylinder"
+                            pos="0 -0.019 0"
+                            size="0.012 0.019"
+                            euler="90 0 0"
+                            rgba="0.48 0.50 0.54 1"
+                            contype="0"
+                            conaffinity="0"
+                        />
+
+                        <geom
+                            name="right_wheel_hub"
+                            type="cylinder"
+                            pos="0 -0.038 0"
+                            size="0.032 0.019"
+                            euler="90 0 0"
+                            rgba="0.62 0.64 0.68 1"
+                            contype="0"
+                            conaffinity="0"
+                        />
+                    </body>
+                </body>
+                </body>
+            </body>
+        </body>
+    </worldbody>
+
+    <!--
+    ========================================================================
+    COLLISION EXCLUSIONS
+    ========================================================================
+
+    Adjacent pieces are mechanically connected and geometrically very close.
+    Letting them collide with each other is usually meaningless and can create
+    exactly the "exploding / jittering robot" problem that motivated this
+    project.
+    -->
+    <contact>
+        <exclude body1="base" body2="left_hip_roll_carrier"/>
+        <exclude body1="left_hip_roll_carrier" body2="left_upper_leg"/>
+        <exclude body1="left_upper_leg" body2="left_lower_leg"/>
+        <exclude body1="left_lower_leg" body2="left_wheel"/>
+
+        <exclude body1="base" body2="right_hip_roll_carrier"/>
+        <exclude body1="right_hip_roll_carrier" body2="right_upper_leg"/>
+        <exclude body1="right_upper_leg" body2="right_lower_leg"/>
+        <exclude body1="right_lower_leg" body2="right_wheel"/>
+    </contact>
+
+    <!--
+    ========================================================================
+    ACTUATORS
+    ========================================================================
+
+    Seven actuators are torque motors.  The two measured hip-roll hinges are
+    mechanically coupled and driven by one common motor.
+
+    No built-in MuJoCo position servo is used.
+    Python PID controllers decide the torque explicitly.
+    -->
+    <actuator>
+        <motor
+            name="left_hip_motor"
+            joint="left_hip_joint"
+            gear="1"
+            ctrllimited="true"
+            ctrlrange="-4.0 4.0"
+        />
+        <motor
+            name="left_knee_motor"
+            joint="left_knee_joint"
+            gear="1"
+            ctrllimited="true"
+            ctrlrange="-4.0 4.0"
+        />
+        <motor
+            name="left_wheel_motor"
+            joint="left_wheel_joint"
+            gear="1"
+            ctrllimited="true"
+            ctrlrange="-2.2 2.2"
+        />
+        <motor
+            name="hip_roll_common_motor"
+            joint="left_hip_roll_joint"
+            gear="1"
+            ctrllimited="true"
+            ctrlrange="-1.5 1.5"
+        />
+
+        <motor
+            name="right_hip_motor"
+            joint="right_hip_joint"
+            gear="1"
+            ctrllimited="true"
+            ctrlrange="-4.0 4.0"
+        />
+        <motor
+            name="right_knee_motor"
+            joint="right_knee_joint"
+            gear="1"
+            ctrllimited="true"
+            ctrlrange="-4.0 4.0"
+        />
+        <motor
+            name="right_wheel_motor"
+            joint="right_wheel_joint"
+            gear="1"
+            ctrllimited="true"
+            ctrlrange="-2.2 2.2"
+        />
+    </actuator>
+
+    <equality>
+        <!-- Same signed X-axis rotation gives a parallel lateral lean. -->
+        <joint
+            name="hip_roll_common_linkage"
+            joint1="left_hip_roll_joint"
+            joint2="right_hip_roll_joint"
+            polycoef="0 1 0 0 0"
+            solref="0.004 1"
+            solimp="0.98 0.999 0.001"
+        />
+    </equality>
+
+    <!--
+    ========================================================================
+    SENSORS
+    ========================================================================
+
+    Every revolute joint has BOTH:
+        jointpos = encoder position
+        jointvel = angular velocity
+
+    That means the simulated "electrical connector" is explicit and mirrors
+    how a real robot would normally expose joint measurements.
+
+    The body also has IMU gyro + accelerometer + orientation.
+    -->
+    <sensor>
+        <jointpos name="left_hip_roll_position" joint="left_hip_roll_joint"/>
+        <jointvel name="left_hip_roll_velocity" joint="left_hip_roll_joint"/>
+        <jointpos name="right_hip_roll_position" joint="right_hip_roll_joint"/>
+        <jointvel name="right_hip_roll_velocity" joint="right_hip_roll_joint"/>
+        <!-- LEFT HIP -->
+        <jointpos
+            name="left_hip_position"
+            joint="left_hip_joint"
+        />
+        <jointvel
+            name="left_hip_velocity"
+            joint="left_hip_joint"
+        />
+
+        <!-- LEFT KNEE -->
+        <jointpos
+            name="left_knee_position"
+            joint="left_knee_joint"
+        />
+        <jointvel
+            name="left_knee_velocity"
+            joint="left_knee_joint"
+        />
+
+        <!-- LEFT WHEEL -->
+        <jointpos
+            name="left_wheel_position"
+            joint="left_wheel_joint"
+        />
+        <jointvel
+            name="left_wheel_velocity"
+            joint="left_wheel_joint"
+        />
+
+        <!-- RIGHT HIP -->
+        <jointpos
+            name="right_hip_position"
+            joint="right_hip_joint"
+        />
+        <jointvel
+            name="right_hip_velocity"
+            joint="right_hip_joint"
+        />
+
+        <!-- RIGHT KNEE -->
+        <jointpos
+            name="right_knee_position"
+            joint="right_knee_joint"
+        />
+        <jointvel
+            name="right_knee_velocity"
+            joint="right_knee_joint"
+        />
+
+        <!-- RIGHT WHEEL -->
+        <jointpos
+            name="right_wheel_position"
+            joint="right_wheel_joint"
+        />
+        <jointvel
+            name="right_wheel_velocity"
+            joint="right_wheel_joint"
+        />
+
+        <!--
+            v11 ROBOT-LEVEL ODOMETRY / STATE-ESTIMATOR OUTPUT
+
+            IMPORTANT: these are NOT wheel encoders.
+
+            framepos/framelinvel measure the regular chassis reference frame
+            (xbody) in world coordinates. The simulation controller uses them
+            for vehicle position/speed. On real hardware the same domain fields
+            should be supplied by an encoder+IMU odometry estimator.
+        -->
+        <framepos
+            name="base_world_position"
+            objtype="xbody"
+            objname="base"
+        />
+        <framelinvel
+            name="base_world_linear_velocity"
+            objtype="xbody"
+            objname="base"
+        />
+
+        <!-- BODY IMU -->
+        <gyro
+            name="imu_gyro"
+            site="imu_site"
+        />
+        <accelerometer
+            name="imu_accel"
+            site="imu_site"
+        />
+        <framequat
+            name="imu_orientation"
+            objtype="site"
+            objname="imu_site"
+        />
+    </sensor>
+</mujoco>

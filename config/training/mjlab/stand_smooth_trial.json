@@ -1,0 +1,6 @@
+{
+  "extends": "stand_stage1.json",
+  "rewards": {
+    "action_rate": -1.5
+  }
+}

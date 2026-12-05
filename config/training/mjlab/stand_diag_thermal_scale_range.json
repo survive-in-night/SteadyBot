@@ -1,0 +1,9 @@
+{
+  "extends": "stand_nominal_diagnostic.json",
+  "randomization": {
+    "thermal_scale_range": [
+      0.82,
+      1.0
+    ]
+  }
+}

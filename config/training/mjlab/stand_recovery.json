@@ -1,0 +1,7 @@
+{
+  "extends": "stand_delta.json",
+  "ppo": {
+    "rollout_steps": 48,
+    "num_mini_batches": 8
+  }
+}

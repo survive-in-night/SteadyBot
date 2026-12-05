@@ -1,0 +1,4 @@
+{
+  "extends": "stand_recovery_exploration.json",
+  "rewards": {"yaw_rate_error_l2": -2.0}
+}

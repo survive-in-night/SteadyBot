@@ -1,0 +1,766 @@
+"""CPU-only consumers for SteadyBot live training snapshots."""
+
+from __future__ import annotations
+
+from collections import deque
+from bisect import bisect_right
+import html
+import json
+import math
+import mmap
+import os
+from pathlib import Path
+import struct
+import time
+from typing import Any
+
+import mujoco
+import numpy as np
+
+_HEADER_SIZE = 64
+_HEADER = struct.Struct("<8sQQdQ")
+_MAGIC = b"STBTLIVE"
+
+
+def _process_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return False
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+class LiveSnapshotReader:
+    def __init__(self, session_path: Path) -> None:
+        self.session_path = session_path.resolve()
+        self.session: dict[str, Any] = {}
+        self._file = None
+        self._mmap: mmap.mmap | None = None
+        self.last_sequence = 0
+        self._metadata_refresh = 0.0
+        self._connect()
+
+    def _load_session(self) -> dict[str, Any]:
+        last_error: OSError | json.JSONDecodeError | None = None
+        for _ in range(20):
+            try:
+                self.session = json.loads(
+                    self.session_path.read_text(encoding="utf-8")
+                )
+                if self.session.get("status") in {"starting", "running"}:
+                    training_pid = int(self.session.get("training_pid", -1))
+                    if not _process_alive(training_pid):
+                        self.session["status"] = "fault"
+                        self.session["fault"] = (
+                            f"training process {training_pid} exited without a final descriptor"
+                        )
+                return self.session
+            except (OSError, json.JSONDecodeError) as exc:
+                # Windows can briefly deny a read while the publisher replaces
+                # the descriptor.  A dropped metadata refresh must never kill
+                # the viewer or freeze an otherwise healthy live stream.
+                last_error = exc
+                time.sleep(0.01)
+        if self.session:
+            return self.session
+        assert last_error is not None
+        raise last_error
+
+    def _connect(self) -> None:
+        session = self._load_session()
+        deadline = time.monotonic() + 30.0
+        while True:
+            buffer_value = session.get("buffer_path")
+            buffer_path = Path(buffer_value) if buffer_value else None
+            if buffer_path is not None and buffer_path.exists():
+                self._file = buffer_path.open("rb")
+                self._mmap = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
+                return
+            mapping_size = int(session.get("mapping_size", 0))
+            mapping_name = session.get("mapping_name")
+            if os.name == "nt" and mapping_name and mapping_size:
+                self._mmap = mmap.mmap(
+                    -1, mapping_size, tagname=mapping_name, access=mmap.ACCESS_READ
+                )
+                if self._mmap[: len(_MAGIC)] == _MAGIC:
+                    return
+                self._mmap.close()
+                self._mmap = None
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"live Windows memory mapping did not appear: {mapping_name}"
+                )
+            time.sleep(0.1)
+            session = self._load_session()
+
+    def read(self) -> tuple[dict[str, np.ndarray] | None, dict[str, Any]]:
+        assert self._mmap is not None
+        if time.monotonic() >= self._metadata_refresh:
+            self._load_session()
+            self._metadata_refresh = time.monotonic() + 0.5
+        session = self.session
+        magic, slot, sequence, timestamp, dropped = _HEADER.unpack_from(self._mmap, 0)
+        if magic != _MAGIC or sequence == 0 or sequence == self.last_sequence:
+            return None, session
+        slot_bytes = int(session["slot_bytes"])
+        base = _HEADER_SIZE + int(slot) * slot_bytes
+        arrays: dict[str, np.ndarray] = {}
+        for name, spec in session["fields"].items():
+            dtype = np.dtype(spec["dtype"])
+            start = base + int(spec["offset"])
+            count = int(np.prod(spec["shape"], dtype=np.int64))
+            arrays[name] = np.frombuffer(
+                self._mmap, dtype=dtype, count=count, offset=start
+            ).reshape(spec["shape"]).copy()
+        _, _, verify_sequence, _, verify_dropped = _HEADER.unpack_from(self._mmap, 0)
+        if verify_sequence != sequence:
+            return None, session
+        arrays["snapshot_time"] = arrays.get("captured_at", np.asarray([timestamp], dtype=np.float64))
+        arrays["dropped_frames"] = np.asarray([verify_dropped], dtype=np.int64)
+        self.last_sequence = sequence
+        return arrays, session
+
+    def close(self) -> None:
+        if self._mmap is not None:
+            self._mmap.close()
+        if self._file is not None:
+            self._file.close()
+
+
+def _matrix_to_wxyz(matrix: np.ndarray) -> np.ndarray:
+    from viser.transforms import SO3
+    return SO3.from_matrix(matrix).wxyz
+
+
+def _wxyz_to_matrix(quaternion: np.ndarray) -> np.ndarray:
+    q = quaternion / np.maximum(np.linalg.norm(quaternion, axis=-1, keepdims=True), 1e-12)
+    w, x, y, z = np.moveaxis(q, -1, 0)
+    result = np.empty(q.shape[:-1] + (3, 3), dtype=q.dtype)
+    result[..., 0, 0] = 1 - 2 * (y * y + z * z)
+    result[..., 0, 1] = 2 * (x * y - z * w)
+    result[..., 0, 2] = 2 * (x * z + y * w)
+    result[..., 1, 0] = 2 * (x * y + z * w)
+    result[..., 1, 1] = 1 - 2 * (x * x + z * z)
+    result[..., 1, 2] = 2 * (y * z - x * w)
+    result[..., 2, 0] = 2 * (x * z - y * w)
+    result[..., 2, 1] = 2 * (y * z + x * w)
+    result[..., 2, 2] = 1 - 2 * (x * x + y * y)
+    return result
+
+
+def _slerp_wxyz(left: np.ndarray, right: np.ndarray, alpha: float) -> np.ndarray:
+    dot = np.sum(left * right, axis=-1, keepdims=True)
+    right = np.where(dot < 0.0, -right, right)
+    dot = np.clip(np.abs(dot), 0.0, 1.0)
+    angle = np.arccos(dot)
+    sine = np.sin(angle)
+    linear = sine < 1e-6
+    a = np.where(linear, 1.0 - alpha, np.sin((1.0 - alpha) * angle) / np.maximum(sine, 1e-12))
+    b = np.where(linear, alpha, np.sin(alpha * angle) / np.maximum(sine, 1e-12))
+    result = a * left + b * right
+    return result / np.maximum(np.linalg.norm(result, axis=-1, keepdims=True), 1e-12)
+
+
+def interpolate_training_frame(
+    previous: dict[str, np.ndarray], current: dict[str, np.ndarray], alpha: float
+) -> dict[str, np.ndarray]:
+    """Interpolate display transforms only; telemetry remains exact/current."""
+    alpha = float(np.clip(alpha, 0.0, 1.0))
+    result = dict(current)
+    continuous = (
+        (previous["episode"] == current["episode"])
+        & ~current["done"].astype(bool)
+        & ~current["terminal"].astype(bool)
+    )
+    mask3 = continuous[:, None, None]
+    result["body_xpos"] = np.where(
+        mask3,
+        previous["body_xpos"] + alpha * (current["body_xpos"] - previous["body_xpos"]),
+        current["body_xpos"],
+    )
+    left_q = _matrix_to_wxyz(previous["body_xmat"])
+    right_q = _matrix_to_wxyz(current["body_xmat"])
+    body_q = _slerp_wxyz(left_q, right_q, alpha)
+    result["body_xmat"] = np.where(
+        continuous[:, None, None, None], _wxyz_to_matrix(body_q), current["body_xmat"]
+    )
+    if current["mocap_pos"].shape[1]:
+        result["mocap_pos"] = np.where(
+            mask3,
+            previous["mocap_pos"] + alpha * (current["mocap_pos"] - previous["mocap_pos"]),
+            current["mocap_pos"],
+        )
+        result["mocap_quat"] = np.where(
+            continuous[:, None, None],
+            _slerp_wxyz(previous["mocap_quat"], current["mocap_quat"], alpha),
+            current["mocap_quat"],
+        )
+    if "geom_world_pos" in current:
+        result["geom_world_pos"] = np.where(mask3,
+            previous["geom_world_pos"] + alpha*(current["geom_world_pos"]-previous["geom_world_pos"]),
+            current["geom_world_pos"])
+    if "geom_world_mat" in current:
+        shape = current["geom_world_mat"].shape
+        left = previous["geom_world_mat"].reshape(shape[0], -1, 3, 3)
+        right = current["geom_world_mat"].reshape(left.shape)
+        interp = _wxyz_to_matrix(_slerp_wxyz(_matrix_to_wxyz(left), _matrix_to_wxyz(right), alpha))
+        result["geom_world_mat"] = np.where(continuous[:, None, None, None], interp, right).reshape(shape)
+    return result
+
+
+def replay_clip(frames, world: int, overview: bool):
+    """Freeze a contiguous episode; slice costly transforms before interpolation."""
+    segments = []
+    current = []
+    for frame in frames:
+        episode = int(frame["episode"][world])
+        step = int(frame["episode_step"][world])
+        if current and (episode != current[-1][0] or step < current[-1][1]):
+            segments.append(current)
+            current = []
+        if current and step == current[-1][1]:
+            current.pop()
+        current.append((episode, step, frame))
+    # Prefer the last complete recording when the new episode has just reset.
+    candidates = [segment for segment in segments if len(segment) > 1]
+    chosen = candidates[-1] if candidates else current
+    if len(current) > 1 and (not candidates or current[-1][1]-current[0][1] >= chosen[-1][1]-chosen[0][1]):
+        chosen = current
+    result = []
+    for _, step, frame in chosen:
+        count = len(frame["env_ids"])
+        sample = frame if overview else {
+            name: value[world:world+1] if value.shape[0] == count else value
+            for name, value in frame.items()
+        }
+        result.append((step, sample))
+    return result
+
+
+def _visual_offsets(count: int, spacing: float = 2.5) -> np.ndarray:
+
+    columns = min(4, max(1, count))
+    rows = math.ceil(count / columns)
+    offsets = np.zeros((count, 3), dtype=np.float32)
+    for index in range(count):
+        row, column = divmod(index, columns)
+        offsets[index, :2] = ((column-(columns-1)/2)*spacing, ((rows-1)/2-row)*spacing)
+    return offsets
+
+
+def _is_task_geom(name: str) -> bool:
+    short_name = name.rsplit("/", 1)[-1]
+    return short_name.startswith(("dsl_", "rough_")) or short_name in {"obstacle","floor","platform","ramp"}
+
+
+def _sparkline(values: deque[float], width: int = 300, height: int = 90) -> str:
+    if not values:
+        return ""
+    data = np.asarray(values, dtype=float)
+    low = data.min()
+    span = max(data.max()-low, 1e-9)
+    points = " ".join(f"{i*width/max(1,len(data)-1):.1f},{height-(v-low)*height/span:.1f}" for i,v in enumerate(data))
+    return f'<svg width="100%" viewBox="0 0 {width} {height}" style="background:#15171c;border-radius:6px"><polyline points="{points}" fill="none" stroke="#63d2ff" stroke-width="2"/></svg>'
+
+
+class ViserLiveViewer:
+    def __init__(self, reader: LiveSnapshotReader, *, open_browser: bool) -> None:
+        import viser
+        from mjviser import ViserMujocoScene
+
+        self.reader = reader
+        session = reader.session
+        self.model = mujoco.MjModel.from_binary_path(session["model_path"])
+        self.base_id = self.model.body("robot/base").id
+        self.task_geom_ids = [
+            geom_id for geom_id in range(self.model.ngeom)
+            if (name := mujoco.mj_id2name(
+                self.model, mujoco.mjtObj.mjOBJ_GEOM, geom_id
+            )) is not None and _is_task_geom(name)
+        ]
+        for geom_id in self.task_geom_ids:
+            self.model.geom_group[geom_id] = 5
+        self.server = viser.ViserServer(
+            port=int(os.getenv("STEADYBOT_LIVE_PORT", "0")), label="STEADYBOT LIVE TRAINING"
+        )
+        self.scene = ViserMujocoScene(
+            self.server, self.model, len(session["sample_env_ids"])
+        )
+        self.scene.camera_tracking_enabled = False
+        self.scene.show_only_selected = False
+        options = tuple(
+            f"{local}: env {world}" for local, world in enumerate(session["sample_env_ids"])
+        )
+        self.mode = self.server.gui.add_dropdown(
+            "View", options=("Overview 4x4", "Selected world"), initial_value=os.getenv("STEADYBOT_LIVE_INITIAL_VIEW", "Selected world")
+        )
+        self.playback = self.server.gui.add_dropdown("Playback", options=("Live", "Replay 1×"), initial_value=os.getenv("STEADYBOT_LIVE_PLAYBACK", "Live"))
+        self._clip_version = 0
+        self.restart = self.server.gui.add_button("Replay latest episode fragment")
+        self.restart.on_click(self._restart_replay)
+        self.age = self.server.gui.add_markdown("Waiting for a snapshot")
+        self.world = self.server.gui.add_dropdown(
+            "Training world", options=options, initial_value=options[0]
+        )
+        with self.server.gui.add_folder("Camera"):
+            self.track_camera = self.server.gui.add_checkbox(
+                "Track selected", initial_value=False
+            )
+            self.show_pivot = self.server.gui.add_checkbox(
+                "Show camera pivot", initial_value=True
+            )
+            self.focus_button = self.server.gui.add_button("Focus selected")
+            self.fov = self.server.gui.add_slider(
+                "FOV (°)", min=20, max=120, step=1, initial_value=60
+            )
+        self.camera_pivot = self.server.scene.add_frame(
+            "/live/camera_pivot", show_axes=True, axes_length=0.12,
+            axes_radius=0.004,
+        )
+        self.stats = self.server.gui.add_html("Waiting for the first training snapshot…")
+        # A local iframe measures the tab animation cadence independently of Python.
+        self.server.gui.add_html("""<iframe title="Tab frame timing" sandbox="allow-scripts"
+            style="border:0;height:24px;width:100%" srcdoc="&lt;body style='margin:0;color:gray;font:14px sans-serif'&gt;Tab FPS …
+            &lt;script&gt;let start=performance.now(), n=0;function tick(t){n++;
+            if(t-start&gt;=1000){document.body.textContent='Tab FPS (rAF) '+Math.round(n*1000/(t-start));start=t;n=0;}
+            requestAnimationFrame(tick);}requestAnimationFrame(tick);&lt;/script&gt;"></iframe>""")
+        url = f"http://localhost:{self.server.get_port()}"
+        viewer_status = reader.session_path.with_name("viewer.json")
+        tmp = viewer_status.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"url": url, "pid": os.getpid(),
+                                   "training_pid": session.get("training_pid"),
+                                   "log": str(reader.session_path.with_name("viewer.log"))}), encoding="utf-8")
+        tmp.replace(viewer_status)
+        if extra := os.getenv("STEADYBOT_LIVE_STATUS"):
+            target = Path(extra)
+            temporary = target.with_suffix(".tmp")
+            temporary.write_bytes(viewer_status.read_bytes())
+            temporary.replace(target)
+        self.score = self.server.gui.add_html("")
+        self.labels = []
+        for local, world in enumerate(session["sample_env_ids"]):
+            self.labels.append(self.server.scene.add_label(
+                f"/live/label/{local}", f"env {world}", depth_test=False,
+                anchor="bottom-center", font_screen_scale=0.75,
+            ))
+        colors = [(75, 82, 92), (174, 64, 64), (55, 180, 100)]
+        self.boxes: list[list[Any]] = []
+        for local in range(len(session["sample_env_ids"])):
+            row = []
+            for geom_id in self.task_geom_ids:
+                name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, geom_id)
+                short_name = name.rsplit("/", 1)[-1]
+                color = colors[2] if short_name.endswith("_floor") or short_name == "floor" else colors[0 if "rough" in short_name or "cells" in short_name else 1]
+                row.append(self.server.scene.add_box(
+                    f"/live/task/{local}/{geom_id}", color=color,
+                    dimensions=(1.0, 1.0, 1.0), visible=False,
+                ))
+            self.boxes.append(row)
+        self.history: deque[float] = deque(maxlen=180)
+        self.last_episode = None
+        self.snapshot_fps = 0.0
+        self.display_fps = 0.0
+        self._last_display_time = time.monotonic()
+        self._camera_targets: dict[int, np.ndarray] = {}
+        self._dirty = False
+        self._last_frame: dict[str, np.ndarray] | None = None
+        self._display_frame: dict[str, np.ndarray] | None = None
+        self._last_session: dict[str, Any] | None = None
+        self.playback.on_update(self._view_changed)
+        self.mode.on_update(self._view_changed)
+        self.world.on_update(self._view_changed)
+        self.focus_button.on_click(lambda _: self._focus_clients(reset_position=True))
+        self.show_pivot.on_update(
+            lambda _: setattr(self.camera_pivot, "visible", self.show_pivot.value)
+        )
+        self.fov.on_update(lambda _: self._set_fov())
+        self.server.on_client_connect(self._client_connected)
+        if open_browser:
+            self._open_windows_browser(f"http://localhost:{self.server.get_port()}")
+
+    def _camera_target(self) -> np.ndarray:
+        if self._display_frame is None or self.mode.value == "Overview 4x4":
+            return np.asarray([0.0, 0.0, 0.10], dtype=np.float64)
+        frame = self._display_frame
+        selected = 0 if len(frame["env_ids"]) == 1 else int(str(self.world.value).split(":", 1)[0])
+        return (
+            frame["body_xpos"][selected, self.base_id]
+            - frame["env_origins"][selected]
+        ).astype(np.float64)
+
+    def _set_fov(self) -> None:
+        for client in self.server.get_clients().values():
+            client.camera.fov = math.radians(float(self.fov.value))
+
+    def _focus_clients(self, *, reset_position: bool) -> None:
+        target = self._camera_target()
+        self.camera_pivot.position = target
+        for client_id, client in self.server.get_clients().items():
+            if reset_position:
+                offset = (
+                    np.asarray([6.5, -6.5, 4.5])
+                    if self.mode.value == "Overview 4x4"
+                    else np.asarray([0.9, -0.9, 0.55])
+                )
+                client.camera.position = target + offset
+            elif self.track_camera.value:
+                previous = self._camera_targets.get(client_id, target)
+                client.camera.position = client.camera.position + (target - previous)
+            if reset_position or self.track_camera.value:
+                client.camera.look_at = target
+            self._camera_targets[client_id] = target.copy()
+
+    def _restart_replay(self, _):
+        self._clip_version += 1
+        self.playback.value = "Replay 1×"
+
+    def _view_changed(self, _) -> None:
+        self._dirty = True
+        self._focus_clients(reset_position=True)
+
+    def _client_connected(self, client) -> None:
+        print(f"[STEADYBOT LIVE] Browser connected to http://localhost:{self.server.get_port()}", flush=True)
+        client.camera.fov = math.radians(float(self.fov.value))
+        self._focus_clients(reset_position=True)
+
+    @staticmethod
+    def _open_windows_browser(url: str) -> None:
+        try:
+            import webbrowser
+
+            webbrowser.open(url)
+        except OSError as exc:
+            print(f"[STEADYBOT LIVE] Open {url} manually ({exc})", flush=True)
+
+    def update(
+        self, frame: dict[str, np.ndarray], session: dict[str, Any], *, exact: bool
+    ) -> None:
+        # Viser properties otherwise become hundreds of individual websocket
+        # flushes per display frame.  One atomic transaction preserves 30 FPS
+        # motion while keeping the renderer from starving the training process.
+        with self.server.atomic():
+            self._update_frame(frame, session, exact=exact)
+
+    def _update_frame(
+        self, frame: dict[str, np.ndarray], session: dict[str, Any], *, exact: bool
+    ) -> None:
+        if exact:
+            self._last_frame = frame
+            self._last_session = session
+        self._display_frame = frame
+        self._dirty = False
+        count = len(frame["env_ids"])
+        selected = int(str(self.world.value).split(":", 1)[0])
+        overview = self.mode.value == "Overview 4x4"
+        world_index = selected
+        selected = selected if count > 1 else 0
+        start = (selected // 16)*16 if overview else selected
+        end = min(count, start+16) if overview else selected+1
+        rows = slice(start, end)
+        offsets = np.zeros((count, 3), dtype=np.float32)
+        if overview:
+            offsets[rows] = _visual_offsets(end-start)
+        origins = frame["env_origins"]
+        body_xpos = frame["body_xpos"] - origins[:, None, :] + offsets[:, None, :]
+        mocap_pos = frame["mocap_pos"] - origins[:, None, :] + offsets[:, None, :]
+        scene_index = selected-start
+        self.scene.show_only_selected = not overview
+        self.scene.env_idx = scene_index
+        self.scene.update_from_arrays(
+            body_xpos[rows], frame["body_xmat"][rows], mocap_pos[rows], frame["mocap_quat"][rows],
+            scene_index, qpos=frame["qpos"][rows], qvel=frame["qvel"][rows], ctrl=frame["ctrl"][rows],
+        )
+        display_now = time.monotonic()
+        display_elapsed = display_now - self._last_display_time
+        if display_elapsed > 0:
+            self.display_fps = 0.9 * self.display_fps + 0.1 / display_elapsed
+        self._last_display_time = display_now
+        self._focus_clients(reset_position=False)
+        scenario_names = session.get("scenario_names", [])
+        scenario_ids = frame["task_parameters"][:, 0].astype(int)
+        geom_quat = frame["geom_quat"]
+        visible_worlds = set(range(start, end)) if overview else {world_index}
+        for hidden in getattr(self, "_visible_worlds", set(range(len(self.labels)))) - visible_worlds:
+            self.labels[hidden].visible = False
+            for box in self.boxes[hidden]:
+                box.visible = False
+        self._visible_worlds = visible_worlds
+        for slot in sorted(visible_worlds):
+            local = 0 if count == 1 else slot
+            scenario = (
+                scenario_names[scenario_ids[local]]
+                if 0 <= scenario_ids[local] < len(scenario_names) else "unknown"
+            )
+            terminal = bool(frame["terminal"][local])
+            reward = float(frame["episode_reward"][local])
+            icon = "🟠" if terminal else ("🔴" if bool(frame["done"][local]) else "🟢")
+            label = self.labels[slot]
+            label.visible = overview or local == selected
+            label.position = body_xpos[local, self.base_id] + np.asarray([0.0, 0.0, 0.65])
+            if exact:
+                label.text = (
+                    f"{icon} env {int(frame['env_ids'][local])} · {scenario}\n"
+                    f"episode {int(frame['episode'][local])} · score {reward:.2f}"
+                )
+            if not exact and "geom_world_mat" not in frame:
+                continue
+            for box, geom_id in zip(self.boxes[slot], self.task_geom_ids, strict=True):
+                visible = overview or local == selected
+                size = frame["geom_size"][local, geom_id]
+                geom_position = (
+                    frame.get("geom_world_pos",frame["geom_pos"])[local, geom_id] - origins[local] + offsets[local]
+                )
+                active = float(size.max()) > 0.011 and geom_position[2] > -5.0
+                box.visible = visible and active
+                if box.visible:
+                    box.position = geom_position
+                    if "geom_world_mat" in frame:
+                        quat = np.empty(4, dtype=np.float64)
+                        mujoco.mju_mat2Quat(quat, frame["geom_world_mat"][local,geom_id].reshape(9).astype(np.float64))
+                        box.wxyz = quat
+                    else:
+                        box.wxyz = geom_quat[local, geom_id]
+                    dimensions = 2.0 * size
+                    geom_name = mujoco.mj_id2name(
+                        self.model, mujoco.mjtObj.mjOBJ_GEOM, geom_id
+                    ).rsplit("/", 1)[-1]
+                    # A flat task uses a large physical floor in every independent
+                    # world.  Showing all full-size copies in the tiled overview
+                    # makes them overlap into one misleading plane.  Crop only the
+                    # display mesh; selected-world view retains the exact geometry.
+                    if overview and (
+                        geom_name == "floor" or geom_name.endswith("_floor")
+                    ):
+                        dimensions = dimensions.copy()
+                        dimensions[:2] = np.minimum(dimensions[:2], 2.4)
+                    box.dimensions = tuple(dimensions.tolist())
+        if not exact:
+            return
+        sid = scenario_ids[selected]
+        phases = session.get("phase_names", [])
+        phase = int(frame["phase_index"][selected]) if "phase_index" in frame else -1
+        phase_text = "—"
+        if 0 <= sid < len(phases) and 0 <= phase < len(phases[sid]):
+            until = session["phase_conditions"][sid][phase]
+            phase_text = html.escape(f"{phases[sid][phase]} · {json.dumps(until, ensure_ascii=False)}")
+
+        if bool(frame["terminal"][selected]) and "finished_phase" in frame:
+            previous_sid = int(frame["finished_scenario"][selected])
+            previous_phase = int(frame["finished_phase"][selected])
+            if 0 <= previous_sid < len(phases) and 0 <= previous_phase < len(phases[previous_sid]):
+                phase_text += " · previous episode ended in " + html.escape(phases[previous_sid][previous_phase])
+        selected_episode = int(frame["episode"][selected])
+        selected_reward = float(frame["episode_reward"][selected])
+        episode_key = (int(frame["env_ids"][selected]), selected_episode, self.playback.value)
+        if self.last_episode != episode_key or not self.history:
+            self.history.clear()
+            self.last_episode = episode_key
+        self.history.append(selected_reward)
+        term_rows = "".join(
+            f"<tr><td>{html.escape(name)}</td><td style='text-align:right'>{value:.3f}</td></tr>"
+            for name, value in zip(
+                session.get("reward_terms", []), frame["reward_terms"][selected], strict=False
+            )
+        )
+        selected_counter_values = (
+            frame["ppo_counters"][selected] if "ppo_counters" in frame else []
+        )
+        counter_rows = "".join(
+            f"<tr><td>{html.escape(name)}</td><td style='text-align:right'>{value:.3f}</td></tr>"
+            for name, value in zip(
+                session.get("counter_names", []), selected_counter_values,
+                strict=False,
+            )
+        )
+        status = html.escape(str(session.get("status", "running")))
+        if status == "finished":
+            state_notice = (
+                "<div style='padding:10px;margin-bottom:8px;background:#7a3f00;"
+                "color:white;border-radius:6px'><b>TRAINING FINISHED</b><br>"
+                "The live stream has ended. Start a "
+                "new steadybot-train run without <code>--max-iterations 1</code> to "
+                "watch continuous learning.</div>"
+            )
+        elif status == "fault":
+            state_notice = (
+                "<div style='padding:10px;margin-bottom:8px;background:#8b1e2d;"
+                "color:white;border-radius:6px'><b>TRAINING FAULTED</b><br>"
+                "The last valid frame is shown. Check the training terminal."
+                "</div>"
+            )
+        else:
+            state_notice = (
+                "<div style='padding:8px;margin-bottom:8px;background:#176b3a;"
+                "color:white;border-radius:6px'><b>LIVE · UPDATING</b></div>"
+            )
+        self.stats.content = (
+            state_notice
+            +
+            f"<b>LIVE TRAINING · {html.escape(session['task_id'])}</b><br>"
+            f"state: {status} · iteration: {int(frame['iteration'][0])}<br>"
+            f"total world steps: {int(frame['total_steps'][0]):,}<br>"
+            f"aggregate training steps/s: {float(frame['training_fps'][0]):,.0f}<br>"
+            f"sampled states/s per world: {self.snapshot_fps:.1f} · server scene updates/s: {self.display_fps:.1f}<br>"
+            f"world {int(frame['env_ids'][selected])} · episode {selected_episode} · phase {phase_text}<br>"
+            f"<span data-steadybot-timestamp='{frame['snapshot_time'][0]}' data-steadybot-step='{int(frame['total_steps'][0])}'>"
+            f"{self.playback.value}</span><br>"
+            f"dropped snapshots: "
+            f"{int(frame['dropped_frames'][0])}<br>"
+            f"env step: {float(frame.get('env_step_ms', [0])[0]):.1f} ms · "
+            f"PPO update: {float(frame.get('ppo_update_ms', [0])[0]):.1f} ms<br>"
+            f"snapshot copy: {float(frame.get('snapshot_copy_ms', [0])[0]):.1f} ms<br>"
+            f"completed episode mean: {float(frame['completed_mean'][0]):.3f}"
+        )
+        signals = ""
+        if "requested_action" in frame:
+            signals = (f"<p>Tilt {frame['tilt_deg'][selected]:.1f} deg | Height {frame['base_height'][selected]:.3f} m</p>"
+                       f"<p>Requested {np.round(frame['requested_action'][selected],2)}<br>"
+                       f"Applied {np.round(frame['applied_action'][selected],2)}</p>")
+        if "contact_points" in frame:
+            points = frame["contact_points"][selected][frame["contact_mask"][selected] > 0]
+            points = points - origins[selected] + offsets[selected]
+            self.server.scene.add_point_cloud("/selected_contacts", points=points.astype(np.float32),
+                colors=np.tile([255,90,35], (len(points),1)).astype(np.uint8), point_size=0.015)
+        if "fall" in frame and frame["fall"][selected]:
+            signals += "<p>Fall detected</p>"
+        if "target_speed" in frame:
+            signals += (f"<p>Surface speed m/s: target {np.round(frame['target_speed'][selected],2)}"
+                        f" / measured {np.round(frame['body_speed'][selected],2)}</p>")
+        self.score.content = (
+            f"<h3>env {int(frame['env_ids'][selected])}: score {selected_reward:.3f}</h3>"
+            + signals + _sparkline(self.history)
+            + f"<table style='width:100%'>{term_rows}</table>"
+            + (f"<h4>Custom PPO counters</h4><table style='width:100%'>{counter_rows}</table>"
+               if counter_rows else "")
+        )
+
+    def run(self) -> None:
+        print(
+            f"[STEADYBOT LIVE] Browser viewer: http://localhost:{self.server.get_port()}\n"
+            "[STEADYBOT LIVE] This process only renders shared-memory snapshots; CUDA is disabled.",
+            flush=True,
+        )
+        current = None
+        frames = deque()
+        clip = []
+        clip_times = []
+        replay_key = None
+        replay_index = -1
+        started = next_display = next_age = 0.0
+        last_status = None
+        arrivals = deque(maxlen=32)
+        terminal_without_clients_since = None
+        replay_path = self.reader.session_path.with_name("replay.npz")
+        try:
+            while True:
+                frame, session = self.reader.read()
+                now = time.monotonic()
+                if frame is not None:
+                    current = frame
+                    # Bound recording by both sample count and memory (64 MiB).
+                    capacity = min(300, max(2, (64 << 20) // sum(v.nbytes for v in frame.values())))
+                    frames.append(frame)
+                    while len(frames) > capacity:
+                        frames.popleft()
+                    arrivals.append(now)
+                    if len(arrivals) > 1:
+                        self.snapshot_fps = (len(arrivals)-1) / max(1e-6, now-arrivals[0])
+                status = session.get("status")
+                if status in {"finished", "fault"} and last_status != status and current is not None:
+                    if len(frames) >= 2:
+                        tmp = replay_path.with_suffix(f".{os.getpid()}.tmp")
+                        with tmp.open("wb") as file:
+                            np.savez(file, **{name: np.stack([f[name] for f in frames]) for name in current})
+                        tmp.replace(replay_path)
+                    elif replay_path.is_file():
+                        with np.load(replay_path, allow_pickle=False) as archive:
+                            fields = {name: archive[name] for name in archive.files}
+                        frames = deque({k: v[i] for k, v in fields.items()}
+                                       for i in range(len(fields["episode"])))
+                key = (self.playback.value, self.world.value, self.mode.value, self._clip_version)
+                changed = key != replay_key
+                replay_key = key
+                if current is not None and key[0] == "Live":
+                    if frame is not None or self._dirty or status != last_status:
+                        self.update(current, session, exact=True)
+                elif current is not None:
+                    world = int(key[1].split(":", 1)[0])
+                    if changed or not clip or len(clip) == 1 and frame is not None:
+                        samples = replay_clip(frames, world, key[2] == "Overview 4x4")
+                        clip = [sample for _, sample in samples]
+                        dt = float(session.get("step_dt", 0.02))
+                        clip_times = [(step-samples[0][0])*dt for step, _ in samples]
+                        started = next_display = now
+                        replay_index = -1
+                    if now >= next_display:
+                        duration = clip_times[-1]
+                        elapsed = (now-started) % duration if duration > 0 else 0.0
+                        idx = max(0, bisect_right(clip_times, elapsed)-1)
+                        shown = clip[idx]
+                        if idx+1 < len(clip):
+                            alpha = (elapsed-clip_times[idx])/(clip_times[idx+1]-clip_times[idx])
+                            shown = interpolate_training_frame(clip[idx], clip[idx+1], alpha)
+                        self.update(shown, session, exact=idx != replay_index or changed)
+                        replay_index = idx
+                        next_display = now+1/30 if idx+1 < len(clip) else math.inf
+                if now >= next_age and self._display_frame is not None:
+                    age = max(0, time.time()-float(self._display_frame["snapshot_time"][0]))
+                    if key[0] == "Live":
+                        self.age.content = f"Displayed snapshot age **{age:.1f} s**"
+                    elif len(clip) > 1:
+                        self.age.content = f"Replay 1× · looping **{clip_times[-1]:.2f} s** · {len(clip)} recorded states"
+                    else:
+                        self.age.content = "Replay requires two distinct recorded steps in one episode."
+                    next_age = now + .5
+                last_status = status
+                terminal = session.get("status") in {"finished", "fault"}
+                if (
+                    terminal
+                    and os.getenv("STEADYBOT_LIVE_AUTO_VIEWER") == "1"
+                    and not self.server.get_clients()
+                ):
+                    terminal_without_clients_since = terminal_without_clients_since or time.monotonic()
+                    if time.monotonic() - terminal_without_clients_since >= 30.0:
+                        print("[STEADYBOT LIVE] Auto viewer exited after terminal session.", flush=True)
+                        break
+                else:
+                    terminal_without_clients_since = None
+                if terminal and frame is None and self.playback.value == "Live":
+                    time.sleep(0.25)
+                else:
+                    time.sleep(0.005)
+        except KeyboardInterrupt:
+            pass
+
+
+
+
+def run_native(reader: LiveSnapshotReader) -> None:
+    import mujoco.viewer
+    model = mujoco.MjModel.from_binary_path(reader.session["model_path"])
+    data = mujoco.MjData(model)
+    try:
+        with mujoco.viewer.launch_passive(model, data) as viewer:
+            print("[STEADYBOT LIVE] Native viewer shows exact selected training world 0.", flush=True)
+            while viewer.is_running():
+                frame, _ = reader.read()
+                if frame is not None:
+                    for key in ("geom_pos","geom_quat","geom_size","geom_friction"):
+                        getattr(model,key)[:] = frame[key][0]
+                    for key in ("qpos","qvel","ctrl","mocap_pos","mocap_quat"):
+                        getattr(data,key)[:] = frame[key][0]
+                    mujoco.mj_forward(model,data)
+                viewer.sync()
+                time.sleep(0.01)
+    except Exception as exc:
+        raise RuntimeError("Native MuJoCo GLFW window could not be opened on Windows. Use the default Viser backend or update the GPU driver.") from exc

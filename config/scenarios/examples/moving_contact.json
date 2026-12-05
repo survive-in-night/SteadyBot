@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "steadybot-moving-contact-example",
+  "family": "drive",
+  "scenarios": [
+    {
+      "id": "moving_gate",
+      "weight": 1,
+      "topology": [
+        {
+          "id": "floor",
+          "type": "box",
+          "position": [0, 0, -0.05],
+          "size": [5, 5, 0.05]
+        },
+        {
+          "id": "gate",
+          "type": "box",
+          "position": [0.8, 0, 0.25],
+          "size": [0.04, 0.18, 0.25],
+          "motion": {
+            "operator": "waypoints",
+            "points": [[0, -0.25, 0], [0, 0.25, 0]],
+            "speed": 0.25,
+            "loop": "ping_pong",
+            "start_delay_s": 0.5
+          }
+        }
+      ],
+      "spawn": {},
+      "phases": [
+        {
+          "id": "cross",
+          "command": [0.25, 0, 0],
+          "until": {"operator": "timer", "value": 20}
+        }
+      ],
+      "counters": [
+        {
+          "id": "base_gate_hits",
+          "when": {
+            "operator": "contact",
+            "robot_parts": ["base"],
+            "objects": ["gate"]
+          },
+          "mode": "rising_edge",
+          "increment": 1,
+          "reward": -5,
+          "maximum": 10,
+          "cooldown_s": 0.2,
+          "debounce_s": 0.02,
+          "max_triggers": 10,
+          "aggregation": "sum",
+          "reset": "episode"
+        }
+      ],
+      "rewards": {
+        "camera_horizon": 7,
+        "angular_stability": 2.5,
+        "vertical_stability": 2,
+        "leg_symmetry": 1.5,
+        "velocity_tracking": 2.5,
+        "custom_counters": 1,
+        "action_rate": -0.03,
+        "torque": -0.002
+      },
+      "success": {"operator": "timer", "value": 20},
+      "termination": {"operator": "fallen"}
+    }
+  ]
+}

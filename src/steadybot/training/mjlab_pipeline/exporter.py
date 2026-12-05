@@ -1,0 +1,181 @@
+"""Export an rsl_rl checkpoint as a self-describing bounded ONNX policy."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+import json
+from pathlib import Path
+
+import numpy as np
+
+from steadybot.domain.motion import DEFAULT_MORPHOLOGY
+
+
+ACTOR_OBSERVATION_TERMS = (
+    ("gyro", 3),
+    ("accelerometer", 3),
+    ("projected_gravity", 3),
+    ("joint_position", 8),
+    ("joint_velocity", 8),
+    ("active_joint_mask", 8),
+    ("command", 3),
+    ("previous_applied_action", 8),
+    ("encoder_forward_speed", 1),
+)
+
+
+def export_rsl_checkpoint(
+    task_id: str, checkpoint: Path, output: Path, *, seed: int = 1234
+) -> dict[str, object]:
+    import onnxruntime as ort
+    import torch
+    import mjlab.tasks  # registers built-in and plugin tasks
+    from mjlab.envs import ManagerBasedRlEnv
+    from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
+    from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
+
+    class BoundedOnnxPolicy(torch.nn.Module):
+        def __init__(self, actor) -> None:
+            super().__init__()
+            self.actor = actor.as_onnx(verbose=False)
+
+        def forward(self, observation):
+            # The bound is part of the deployable graph and matches the 8D
+            # normalized torque contract used by MotionHandler.
+            return torch.tanh(self.actor(observation))
+
+    checkpoint = checkpoint.resolve()
+    output = output.resolve()
+    if not checkpoint.exists():
+        raise FileNotFoundError(checkpoint)
+    saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    if any(k in saved["actor_state_dict"] for k in ("blocks.0.relative_bias","blocks.0.gates.weight")):
+        return export_transformer_checkpoint(task_id, checkpoint, output, saved, seed)
+    if saved["actor_state_dict"]["mlp.0.weight"].shape[1] != 45:
+        raise ValueError("experimental observation layout is not supported by the 45-input deployment contract")
+    del saved
+    env_cfg = load_env_cfg(task_id, play=True)
+    env_cfg.scene.num_envs = 1
+    agent_cfg = load_rl_cfg(task_id)
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    env = ManagerBasedRlEnv(cfg=env_cfg, device=device)
+    wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+    runner_cls = load_runner_cls(task_id) or MjlabOnPolicyRunner
+    runner = runner_cls(wrapped, asdict(agent_cfg), device=device)
+    runner.load(
+        str(checkpoint), load_cfg={"actor": True}, strict=True, map_location=device
+    )
+    actor = runner.alg.get_policy()
+    policy = BoundedOnnxPolicy(actor).cpu().eval()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    dummy = torch.zeros((1, 45), dtype=torch.float32)
+    torch.onnx.export(
+        policy,
+        dummy,
+        str(output),
+        input_names=["observation"],
+        output_names=["normalized_torque"],
+        dynamic_axes={"observation": {0: "batch"}, "normalized_torque": {0: "batch"}},
+        opset_version=18,
+        dynamo=False,
+    )
+
+    rng = np.random.default_rng(seed)
+    corpus = rng.normal(0.0, 0.5, size=(257, 45)).astype(np.float32)
+    with torch.no_grad():
+        expected = policy(torch.from_numpy(corpus)).numpy()
+    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
+    actual = session.run(["normalized_torque"], {"observation": corpus})[0]
+    max_error = float(np.max(np.abs(expected - actual)))
+    if max_error > 1e-5:
+        env.close()
+        raise RuntimeError(f"ONNX parity failed: max error {max_error:.3g} > 1e-5")
+
+    manifest = {
+        "format_version": 1,
+        "backend": "mjlab-rsl-rl",
+        "task_id": task_id,
+        "checkpoint": str(checkpoint),
+        "status": "experimental",
+        "deployable": False,
+        "deployable_blocker": "actuator parameters are uncalibrated",
+        "morphology_schema_version": DEFAULT_MORPHOLOGY.schema_version,
+        "morphology_hash": DEFAULT_MORPHOLOGY.schema_hash,
+        "schema_hash": DEFAULT_MORPHOLOGY.schema_hash,
+        "observation_size": 45,
+        "input_size": 45,
+        "observation_terms": ACTOR_OBSERVATION_TERMS,
+        "action_size": 8,
+        "output_size": 8,
+        "action_order": [spec.actuator_id.value for spec in DEFAULT_MORPHOLOGY.actuators],
+        "inactive_action_indices": [7],
+        "hip_roll_common": {
+            "action_index": 3,
+            "working_range_deg": [-8.0, 8.0],
+            "hard_range_deg": [-10.0, 10.0],
+            "calibrated": False,
+        },
+        "input_name": "observation",
+        "output_name": "normalized_torque",
+        "output_activation": "tanh",
+        "parity_seed": seed,
+        "parity_max_abs_error": max_error,
+    }
+    manifest_path = output.with_suffix(".manifest.json")
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    env.close()
+    return {"onnx": str(output), "manifest": str(manifest_path), **manifest}
+
+def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
+    import torch
+    import onnxruntime as ort
+    from tensordict import TensorDict
+    from .transformer import RecurrentTransformer, StatefulTorquePolicy
+
+    if saved.get("infos", {}).get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash:
+        raise ValueError("checkpoint morphology mismatch")
+    obs = torch.zeros(1, 53)
+    from .delta_actor import DeltaActor, DeltaTorquePolicy
+    delta = "blocks.0.gates.weight" in saved["actor_state_dict"]
+    actor_type = DeltaActor if delta else RecurrentTransformer
+    actor = actor_type(TensorDict({"actor": obs}, batch_size=[1]),
+        {"actor": ["actor"]}, "actor", 8, hidden_dims=(128,128), activation="tanh",
+        distribution_cfg={"class_name":"GaussianDistribution","init_std":0.2})
+    actor.load_state_dict(saved["actor_state_dict"])
+    graph = (DeltaTorquePolicy(actor) if delta else StatefulTorquePolicy(actor)).eval()
+    memory = torch.zeros(2,4,16,16) if delta else torch.zeros(2,16,1,64)
+    length = torch.zeros(1, dtype=torch.long)
+    inputs = ["observation", "memory", "length"]
+    outputs = ["normalized_torque", "next_memory", "next_length"]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if delta:
+        inputs, outputs = inputs[:2], outputs[:2]
+    torch.onnx.export(graph, (obs, memory) if delta else (obs, memory, length), str(output), input_names=inputs,
+                      output_names=outputs, opset_version=18, dynamo=False)
+    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
+    generator = torch.Generator().manual_seed(seed)
+    error = 0.0
+    with torch.no_grad():
+        for episode_steps in (37, 5, 23):
+            h, n = memory, length
+            oh, on = memory.numpy(), length.numpy()
+            for _ in range(episode_steps):
+                x = torch.randn(1, 53, generator=generator)
+                if delta:
+                    y, h = graph(x,h)
+                    oy, oh = session.run(outputs, dict(zip(inputs,(x.numpy(),oh))))
+                else:
+                    y, h, n = graph(x, h, n)
+                    oy, oh, on = session.run(outputs, dict(zip(inputs, (x.numpy(), oh, on))))
+                error = max(error, float(np.max(np.abs(y.numpy()-oy))), float(np.max(np.abs(h.numpy()-oh))))
+                np.testing.assert_array_equal(n.numpy(), on)
+    if not np.isfinite(error) or error > 1e-5:
+        raise RuntimeError(f"recurrent ONNX parity error {error}")
+    manifest = dict(memory_length_input=not delta, format_version=3 if delta else 2, backend="mjlab-rsl-rl", task_id=task_id,
+                    checkpoint=str(checkpoint), deployable=False, status="experimental",
+                    schema_hash=DEFAULT_MORPHOLOGY.schema_hash, input_size=53, output_size=8,
+                    observation_terms=(*ACTOR_OBSERVATION_TERMS, ("previous_requested_action",8)),
+                    memory_shape=list(memory.shape), input_name=inputs[0], output_name=outputs[0],
+                    parity_seed=seed, parity_max_abs_error=error)
+    output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
+    return {"onnx":str(output), **manifest}

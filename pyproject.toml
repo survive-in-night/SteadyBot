@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "steadybot"
+version = "0.30.0"
+requires-python = ">=3.11"
+dependencies = ["mujoco>=3.3,<4", "numpy>=1.26", "glfw>=2.6"]
+
+[project.optional-dependencies]
+inference = ["onnxruntime>=1.19,<2"]
+training = [
+  "mjlab==1.3.0",
+  "mujoco>=3.7,<4",
+  "mujoco-warp>=3.8.1,<4",
+  "warp-lang==1.12.0",
+  "torch==2.9.1",
+  "rsl-rl-lib==5.0.1",
+  "scipy>=1.14,<2",
+  "onnx>=1.20.1,<2",
+  "onnxruntime>=1.24.4,<2",
+]
+
+[project.scripts]
+steadybot-sim = "steadybot.entrypoints.run_sim:main"
+steadybot-tune = "steadybot.entrypoints.auto_tune:main"
+steadybot-inspect = "steadybot.entrypoints.inspect_model:main"
+steadybot-balance-geometry = "steadybot.entrypoints.inspect_balance_geometry:main"
+steadybot-validate = "steadybot.entrypoints.validate:main"
+steadybot-train = "steadybot.entrypoints.train:main"
+steadybot-export = "steadybot.entrypoints.export_policy:main"
+steadybot-benchmark = "steadybot.entrypoints.benchmark_policy:main"
+steadybot-eval = "steadybot.entrypoints.eval_mjlab:main"
+steadybot-motion-eval = "steadybot.entrypoints.evaluate_motion:main"
+steadybot-watch-training = "steadybot.entrypoints.watch_training:main"
+steadybot-list-envs = "steadybot.entrypoints.list_envs:main"
+steadybot-play = "steadybot.entrypoints.play_mjlab:main"
+steadybot-live = "steadybot.entrypoints.live_training:main"
+steadybot-windows-check = "steadybot.entrypoints.windows_check:main"
+steadybot-scenario = "steadybot.entrypoints.scenario:main"
+
+[project.entry-points."mjlab.tasks"]
+steadybot = "steadybot.training.mjlab_pipeline.registration"
+
+[tool.setuptools.packages.find]
+where = ["src"]

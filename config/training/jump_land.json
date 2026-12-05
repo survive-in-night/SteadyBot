@@ -1,0 +1,6 @@
+{
+  "extends": "base.json",
+  "skill": "jump_land",
+  "scenarios": ["edge_landing", "jump_drive"],
+  "scenario_weights": {"edge_landing": 1.0, "jump_drive": 1.0}
+}

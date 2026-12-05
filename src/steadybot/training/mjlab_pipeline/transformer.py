@@ -1,0 +1,160 @@
+"""Segment-recurrent causal actor for 50 Hz SteadyBot control."""
+import os
+import torch
+from torch import nn
+from rsl_rl.models import MLPModel
+from rsl_rl.utils import unpad_trajectories
+
+
+class AttentionBlock(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.norm = nn.LayerNorm(64)
+        self.qkv = nn.Linear(64, 192)
+        self.out = nn.Linear(64, 64)
+        self.ff = nn.Sequential(nn.LayerNorm(64), nn.Linear(64, 128), nn.GELU(), nn.Linear(128, 64))
+        self.relative_bias = nn.Parameter(torch.zeros(4, 17))
+
+    def forward(self, tokens, past, valid):
+        # Both replay and inference use the same causal 16-step window.
+        context = torch.cat((past, tokens), dim=0)
+        q, k, v = self.qkv(self.norm(context)).reshape(context.size(0), -1, 4, 48).permute(1, 2, 0, 3).chunk(3, -1)
+        time = torch.arange(tokens.size(0), device=tokens.device)[:, None] + 16
+        age = time - torch.arange(context.size(0), device=tokens.device)
+        available = torch.cat((valid, torch.ones_like(tokens[:, :, 0], dtype=torch.bool)), 0)
+        mask = (age >= 0) & (age <= 16) & available.T[:, None, None, :]
+        scores = q[:, :, 16:] @ k.transpose(-2, -1) * 0.25
+        scores = scores + self.relative_bias[:, age.clamp(0, 16)]
+        attended = (scores.masked_fill(~mask, -1e9).softmax(-1) @ v).permute(2, 0, 1, 3).flatten(2)
+        x = tokens + self.out(attended)
+        return x + self.ff(x)
+
+
+class RecurrentTransformer(MLPModel):
+    is_recurrent = True
+
+    def _get_latent_dim(self):
+        return 64
+
+    def __init__(self, *args, **kwargs):
+        # Per-token LayerNorm keeps normalization identical during rollout and PPO replay.
+        kwargs["obs_normalization"] = False
+        super().__init__(*args, **kwargs)
+        self.embedding = nn.Sequential(nn.LayerNorm(self.obs_dim), nn.Linear(self.obs_dim, 64))
+        self.blocks = nn.ModuleList([AttentionBlock(), AttentionBlock()])
+        self._cache = None
+        self._memory = None
+        self.cache_backend = os.getenv("STEADYBOT_TRANSFORMER_CACHE", "reference")
+        if self.cache_backend not in {"reference", "torch", "fused", "graph"}:
+            raise ValueError(f"Unknown transformer cache backend: {self.cache_backend}")
+
+    @property
+    def memory(self):
+        return self._cache.snapshot() if self._cache is not None else self._memory
+
+    @memory.setter
+    def memory(self, value):
+        self._cache = None
+        self._memory = value
+
+    def _apply(self, fn, recurse=True):
+        state = self.memory
+        self.memory = None if state is None else fn(state)
+        return super()._apply(fn, recurse)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        if self._cache is not None:
+            self.memory = self._cache.snapshot()
+        return super()._load_from_state_dict(*args, **kwargs)
+
+    def forward(self, obs, masks=None, hidden_state=None, stochastic_output=False):
+        x = obs[self.obs_groups[0]]
+        if (self.cache_backend == "reference" or masks is not None or not x.is_cuda
+                or torch.is_grad_enabled() or x.dtype != torch.float32
+                or self.blocks[0].qkv.weight.dtype != torch.float32 or torch.jit.is_tracing()):
+            return super().forward(obs, masks, hidden_state, stochastic_output)
+        if len(self.obs_groups) > 1:
+            x = super().get_latent(obs)
+        output = self._cached_output(x)
+        if self.distribution is None:
+            return output
+        if stochastic_output:
+            self.distribution.update(output)
+            return self.distribution.sample()
+        return self.distribution.deterministic_output(output)
+
+    @torch.inference_mode()
+    def _cached_output(self, x):
+        from .transformer_cache import TransformerCache
+
+        if self._cache is None:
+            self._cache = TransformerCache(x, self._memory)
+            self._memory = None
+        cache = self._cache
+        cache.prepare(self.blocks)
+        if self.cache_backend == "graph" and cache.warmed:
+            if cache.graph is None:
+                cache.input = x.clone()
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.device(x.device), torch.cuda.graph(graph):
+                    cache.output = cache.step(self, cache.input, fused=True)
+                cache.graph = graph
+            cache.input.copy_(x)
+            cache.graph.replay()
+            return cache.output.clone()
+        output = cache.step(self, x, fused=self.cache_backend != "torch")
+        cache.warmed = True
+        return output
+
+    def sequence(self, observations, memory, lengths):
+        tokens = self.embedding(observations)
+        valid = torch.arange(16, device=tokens.device)[:, None] >= 16 - lengths
+        next_memory = []
+        for i, block in enumerate(self.blocks):
+            past = memory[i]
+            next_memory.append(torch.cat((past, tokens), 0)[-16:])
+            tokens = block(tokens, past, valid)
+        return tokens, torch.stack(next_memory), (lengths + observations.size(0)).clamp(max=16)
+
+    def get_latent(self, obs, masks=None, hidden_state=None):
+        if masks is None and self._cache is not None:
+            self.memory = self._cache.snapshot()
+        x = super().get_latent(obs)
+        batch = x.size(-2)
+        state = self.memory if masks is None else hidden_state
+        if state is None:
+            state = x.new_zeros(32, batch, 65)
+        memory = state[:, :, :64].reshape(2, 16, batch, 64)
+        lengths = state[0, :, 64]
+        tokens, next_memory, lengths = self.sequence(x.unsqueeze(0) if masks is None else x, memory, lengths)
+        if masks is not None:
+            return unpad_trajectories(tokens, masks)
+        self.memory = torch.cat((next_memory.reshape(32, batch, 64), lengths.expand(32, 1, batch).transpose(1, 2)), -1).detach()
+        return tokens[0]
+
+    def get_hidden_state(self):
+        return self.memory
+
+    def reset(self, dones=None, hidden_state=None):
+        if dones is None:
+            self.memory = hidden_state
+        elif self._cache is not None:
+            with torch.inference_mode():
+                self._cache.lengths.masked_fill_(dones.reshape(-1).bool(), 0)
+        elif self.memory is not None:
+            self.memory = self.memory.masked_fill(dones.reshape(1, -1, 1).bool(), 0)
+
+    def detach_hidden_state(self, dones=None):
+        if self._memory is not None:
+            self._memory = self._memory.detach()
+
+class StatefulTorquePolicy(nn.Module):
+    """Single-world ONNX step. The caller owns memory and resets it per episode."""
+
+    def __init__(self, actor):
+        super().__init__()
+        self.actor = actor
+
+    def forward(self, observation, memory, length):
+        latent, next_memory, next_length = self.actor.sequence(observation.unsqueeze(0), memory, length)
+        return torch.tanh(self.actor.mlp(latent[0])), next_memory, next_length

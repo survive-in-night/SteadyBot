@@ -1,0 +1,42 @@
+{
+  "extends": "base.json",
+  "environment": {
+    "episode_length_s": 30.0
+  },
+  "commands": {
+    "vx_range": [0.0, 0.0],
+    "vy_range": [0.0, 0.0],
+    "yaw_rate_range": [0.0, 0.0],
+    "standing_fraction": 1.0,
+    "resampling_time_range": [4.0, 8.0]
+  },
+  "rewards": {
+    "camera_horizon": 8.0,
+    "vertical_stability": 3.0,
+    "planar_drift": 2.5,
+    "leg_symmetry": 2.0,
+    "attitude_l2": -40.0,
+    "angular_motion_l2": -2.0,
+    "vertical_motion_l2": -4.0,
+    "planar_motion_l2": -7.0,
+    "leg_asymmetry_l2": -4.0,
+    "failure_termination": -50.0,
+    "linear_acceleration_l2": -0.35,
+    "linear_jerk_l2": -0.15,
+    "unintended_airborne": -3.0,
+    "action_rate": -0.75,
+    "support_height": 6.0,
+    "collapse": -100.0,
+    "joint_limit": -2.0,
+    "velocity_tracking": 0.2,
+    "yaw_tracking": 0.1,
+    "yaw_rate_error_l2": -2.0
+  },
+  "ppo": {
+    "initial_action_std": 0.20,
+    "minimum_action_std": 0.05,
+    "maximum_action_std": 0.35,
+    "entropy_coefficient": 0.0005,
+    "learning_rate": 0.0001
+  }
+}

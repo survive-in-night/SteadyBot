@@ -1,0 +1,9 @@
+{
+  "extends": "stand_stage1.json",
+  "randomization": {
+    "delay_jitter_steps": [
+      1,
+      1
+    ]
+  }
+}

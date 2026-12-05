@@ -1,0 +1,573 @@
+"""Non-blocking snapshots of the real MJLab training batch.
+
+The publisher deliberately lives on the training side and only copies selected
+rows.  The consumer is a separate, CPU-only process; it never owns a policy or
+steps physics.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import time
+from typing import Any
+
+import numpy as np
+import torch
+import warp as wp
+
+
+_HEADER_SIZE = 64
+_HEADER = struct.Struct("<8sQQdQ")
+_MAGIC = b"STBTLIVE"
+
+
+@wp.kernel
+def _accumulate_live_scores_kernel(
+    sample_ids: wp.array(dtype=wp.int64),
+    rewards: wp.array(dtype=wp.float32),
+    dones: wp.array(dtype=wp.int64),
+    term_rates: wp.array2d(dtype=wp.float32),
+    episode_reward: wp.array(dtype=wp.float32),
+    episode_terms: wp.array2d(dtype=wp.float32),
+    terminal_reward: wp.array(dtype=wp.float32),
+    terminal_terms: wp.array2d(dtype=wp.float32),
+    terminal_hold: wp.array(dtype=wp.int64),
+    completed_sum: wp.array(dtype=wp.float32),
+    completed_count: wp.array(dtype=wp.int64),
+    dt: float,
+    term_count: int,
+    terminal_frames: int,
+):
+    local = wp.tid()
+    world = sample_ids[local]
+    score = episode_reward[local] + rewards[world]
+    episode_reward[local] = score
+    for term in range(term_count):
+        value = episode_terms[local, term] + term_rates[world, term] * dt
+        episode_terms[local, term] = value
+    if dones[world] != wp.int64(0):
+        terminal_reward[local] = score
+        for term in range(term_count):
+            terminal_terms[local, term] = episode_terms[local, term]
+            episode_terms[local, term] = 0.0
+        terminal_hold[local] = wp.int64(terminal_frames)
+        wp.atomic_add(completed_sum, 0, score)
+        wp.atomic_add(completed_count, 0, wp.int64(1))
+        episode_reward[local] = 0.0
+    elif terminal_hold[local] > wp.int64(0):
+        terminal_hold[local] = terminal_hold[local] - wp.int64(1)
+
+
+@dataclass(frozen=True)
+class LiveViewConfig:
+    enabled: bool = True
+    backend: str = "viser"
+    sample_envs: int = 16
+    fps: int = 10
+    auto_open: bool = True
+
+    @classmethod
+    def from_environment(cls) -> "LiveViewConfig":
+        return cls(
+            enabled=os.getenv("STEADYBOT_LIVE_VIEW", "1") != "0",
+            backend=os.getenv("STEADYBOT_LIVE_BACKEND", "viser"),
+            sample_envs=int(os.getenv("STEADYBOT_LIVE_SAMPLE_ENVS", "16")),
+            fps=int(os.getenv("STEADYBOT_LIVE_FPS", "10")),
+            auto_open=os.getenv("STEADYBOT_LIVE_AUTO_OPEN", "1") != "0",
+        )
+
+
+class DoubleBufferWriter:
+    """Fixed-layout double buffer backed by a Windows named memory mapping."""
+
+    def __init__(self, mapping_name: str, arrays: dict[str, np.ndarray]) -> None:
+        if os.name != "nt":
+            raise RuntimeError("live training shared memory requires native Windows")
+        self.mapping_name = mapping_name
+        offset = 0
+        fields: dict[str, dict[str, Any]] = {}
+        for name, value in arrays.items():
+            value = np.ascontiguousarray(value)
+            fields[name] = {
+                "offset": offset,
+                "shape": list(value.shape),
+                "dtype": value.dtype.str,
+                "nbytes": value.nbytes,
+            }
+            offset += value.nbytes
+        self.slot_bytes = offset
+        self.fields = fields
+        self.mapping_size = _HEADER_SIZE + 2 * self.slot_bytes
+        self._mmap = mmap.mmap(
+            -1, self.mapping_size, tagname=self.mapping_name, access=mmap.ACCESS_WRITE
+        )
+        _HEADER.pack_into(self._mmap, 0, _MAGIC, 0, 0, 0.0, 0)
+        self.sequence = 0
+
+    def write(self, arrays: dict[str, np.ndarray], dropped: int) -> int:
+        slot = (self.sequence + 1) & 1
+        base = _HEADER_SIZE + slot * self.slot_bytes
+        for name, spec in self.fields.items():
+            value = np.ascontiguousarray(arrays[name])
+            if value.nbytes != spec["nbytes"]:
+                raise ValueError(f"live field {name!r} changed size")
+            start = base + int(spec["offset"])
+            self._mmap[start : start + value.nbytes] = value.view(np.uint8)
+        self.sequence += 1
+        _HEADER.pack_into(
+            self._mmap, 0, _MAGIC, slot, self.sequence, time.time(), dropped
+        )
+        return self.sequence
+
+    def close(self) -> None:
+        self._mmap.flush()
+        self._mmap.close()
+
+    def save(self, path: Path) -> None:
+        """Persist both slots so a completed run remains inspectable."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._mmap.seek(0)
+        path.write_bytes(self._mmap.read(self.mapping_size))
+
+
+class LiveTrainingBridge:
+    """Asynchronously publish exact sampled rows of a running GPU environment."""
+
+    def __init__(self, vec_env, log_dir: str, config: LiveViewConfig) -> None:
+        self.vec_env = vec_env
+        self.env = vec_env.unwrapped
+        self.log_dir = Path(log_dir).resolve()
+        self.config = config
+        self.task_id = os.getenv("STEADYBOT_LIVE_TASK_ID", "unknown")
+        self.live_dir = self.log_dir / "live"
+        self.live_dir.mkdir(parents=True, exist_ok=True)
+        self.session_path = self.live_dir / "session.json"
+        self.model_path = self.live_dir / "model.mjb"
+        token = hashlib.sha256(str(self.log_dir).encode()).hexdigest()[:16]
+        self.mapping_name = f"Local\\SteadyBotLive-{token}"
+        self.final_buffer_path = self.live_dir / "final-buffer.bin"
+        count = min(max(1, config.sample_envs), self.env.num_envs)
+        self.sample_ids = torch.linspace(
+            0, self.env.num_envs - 1, count, device=self.env.device
+        ).round().to(torch.long)
+        self.reward_names = tuple(self.env.reward_manager.active_terms)
+        device = torch.device(self.env.device)
+        self.episode_reward = torch.zeros(count, device=device)
+        self.episode_terms = torch.zeros((count, len(self.reward_names)), device=device)
+        self.terminal_reward = torch.zeros_like(self.episode_reward)
+        self.terminal_terms = torch.zeros_like(self.episode_terms)
+        self.terminal_hold = torch.zeros(count, dtype=torch.long, device=device)
+        self.completed_sum = torch.zeros((), device=device)
+        self.completed_count = torch.zeros((), dtype=torch.long, device=device)
+        self.iteration = 0
+        self.total_steps = 0
+        self.training_fps = 0.0
+        self.env_step_ms = 0.0
+        self.ppo_update_ms = 0.0
+        self.snapshot_copy_ms = 0.0
+        self.phase = "starting"
+        self.dropped = 0
+        self._last_request = 0.0
+        self._pending: dict[str, torch.Tensor] | None = None
+        self._staging: dict[str, torch.Tensor] = {}
+        self._control_ticks = 0
+        # A 4096-world control tick is slower than the requested wall-clock
+        # snapshot period on a 4 GiB laptop GPU.  Sampling every second tick
+        # halves gather/copy interference while the viewer still renders the
+        # two exact poses at 30 FPS by interpolation.
+        self._snapshot_tick_stride = 2 if self.env.num_envs >= 1024 else 1
+        self._copy_requested_at = 0.0
+        self._event: torch.cuda.Event | None = None
+        self._writer: DoubleBufferWriter | None = None
+        self._viewer: subprocess.Popen | None = None
+        self._closed = False
+        self._stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
+        self._save_model()
+        self._write_session("starting")
+
+    def _save_model(self) -> None:
+        import mujoco
+
+        mujoco.mj_saveModel(self.env.sim.mj_model, str(self.model_path))
+
+    def _write_session(self, status: str, *, fault: str | None = None) -> None:
+        program = getattr(self.env.cfg.commands["motion"], "scenario_program", None)
+        scenario_names = (
+            [item["id"] for item in program["scenarios"]]
+            if program is not None else list(_scenario_names(self.task_id))
+        )
+        counter_names = (
+            [
+                f"{scenario['id']}.{counter['id']}"
+                for scenario in program["scenarios"]
+                for counter in scenario.get("counters", [])
+            ] if program is not None else []
+        )
+        data = {
+            "schema_version": 2,
+            "platform": "windows",
+            "task_id": self.task_id,
+            "run_id": self.log_dir.name,
+            "status": status,
+            "fault": fault,
+            "training_pid": os.getpid(),
+            "num_envs": self.env.num_envs,
+            "step_dt": float(self.env.step_dt),
+            "phase_names": [[p["id"] for p in s["phases"]] for s in program["scenarios"]] if program else [],
+            "phase_conditions": [[p["until"] for p in s["phases"]] for s in program["scenarios"]] if program else [],
+            "mapping_name": self.mapping_name,
+            "mapping_size": self._writer.mapping_size if self._writer else 0,
+            "buffer_path": (
+                str(self.final_buffer_path)
+                if self.final_buffer_path.exists() else None
+            ),
+            "model_path": str(self.model_path),
+            "sample_env_ids": self.sample_ids.detach().cpu().tolist(),
+            "reward_terms": list(self.reward_names),
+            "scenario_names": scenario_names,
+            "counter_names": counter_names,
+            "iteration": self.iteration,
+            "snapshot_sequence": self._writer.sequence if self._writer else 0,
+            "fields": self._writer.fields if self._writer else {},
+            "slot_bytes": self._writer.slot_bytes if self._writer else 0,
+            "viewer_backend": self.config.backend,
+            "created_at": time.time(),
+        }
+        temporary = self.session_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        for attempt in range(20):
+            try:
+                os.replace(temporary, self.session_path)
+                break
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.01)
+
+    def update_training(self, iteration: int, phase: str, fps: float = 0.0) -> None:
+        self.iteration = int(iteration)
+        self.phase = phase
+        if fps > 0:
+            self.training_fps = float(fps)
+
+    def after_step(self, rewards: torch.Tensor, dones: torch.Tensor) -> None:
+        """Called after the real vector environment has stepped and autoreset."""
+        terminal_frames = max(2, round(50 / self.config.fps))
+        term_rate = self.env.reward_manager._step_reward  # noqa: SLF001
+        if rewards.is_cuda:
+            stream = wp.stream_from_torch(torch.cuda.current_stream(rewards.device))
+            wp.launch(
+                _accumulate_live_scores_kernel,
+                dim=len(self.sample_ids),
+                inputs=[
+                    wp.from_torch(self.sample_ids, dtype=wp.int64),
+                    wp.from_torch(rewards, dtype=wp.float32),
+                    wp.from_torch(dones, dtype=wp.int64),
+                    wp.from_torch(term_rate, dtype=wp.float32),
+                    wp.from_torch(self.episode_reward, dtype=wp.float32),
+                    wp.from_torch(self.episode_terms, dtype=wp.float32),
+                    wp.from_torch(self.terminal_reward, dtype=wp.float32),
+                    wp.from_torch(self.terminal_terms, dtype=wp.float32),
+                    wp.from_torch(self.terminal_hold, dtype=wp.int64),
+                    wp.from_torch(self.completed_sum.reshape(1), dtype=wp.float32),
+                    wp.from_torch(self.completed_count.reshape(1), dtype=wp.int64),
+                    float(self.env.step_dt),
+                    len(self.reward_names),
+                    terminal_frames,
+                ],
+                stream=stream,
+            )
+        else:
+            ids = self.sample_ids
+            self.episode_reward.add_(rewards[ids])
+            self.episode_terms.add_(term_rate[ids] * float(self.env.step_dt))
+            sampled_done_cpu = dones[ids].bool()
+            if torch.any(sampled_done_cpu):
+                self.terminal_reward[sampled_done_cpu] = self.episode_reward[sampled_done_cpu]
+                self.terminal_terms[sampled_done_cpu] = self.episode_terms[sampled_done_cpu]
+                self.terminal_hold[sampled_done_cpu] = terminal_frames
+                self.completed_sum.add_(self.episode_reward[sampled_done_cpu].sum())
+                self.completed_count.add_(sampled_done_cpu.sum())
+                self.episode_reward[sampled_done_cpu] = 0.0
+                self.episode_terms[sampled_done_cpu] = 0.0
+            self.terminal_hold.sub_(1).clamp_(min=0)
+        self.total_steps += self.env.num_envs
+        self._control_ticks += 1
+        self._finish_pending()
+        now = time.monotonic()
+        tick_due = self._control_ticks % self._snapshot_tick_stride == 0
+        if (
+            tick_due
+            and self._pending is None
+            and now - self._last_request >= 1.0 / self.config.fps
+        ):
+            self._request_snapshot(rewards[self.sample_ids], dones[self.sample_ids].bool())
+            self._last_request = now
+        elif self._pending is not None and now - self._last_request >= 1.0 / self.config.fps:
+            self.dropped += 1
+
+    def _snapshot_tensors(
+        self, instant_reward: torch.Tensor, sampled_done: torch.Tensor
+    ) -> dict[str, torch.Tensor]:
+        ids = self.sample_ids
+        data = self.env.sim.data
+        model = self.env.sim.model
+        command = self.env.command_manager.get_command("motion")
+        params = getattr(
+            self.env,
+            "steadybot_task_parameters",
+            torch.zeros((self.env.num_envs, 8), device=self.env.device),
+        )
+        counters = getattr(
+            self.env,
+            "steadybot_episode_counters",
+            torch.zeros(self.env.num_envs, device=self.env.device, dtype=torch.long),
+        )
+        ppo_counters = getattr(
+            self.env,
+            "steadybot_ppo_counter_values",
+            torch.zeros((self.env.num_envs, 1), device=self.env.device),
+        )
+        show_terminal = self.terminal_hold > 0
+        display_reward = torch.where(show_terminal, self.terminal_reward, self.episode_reward)
+        display_terms = torch.where(
+            show_terminal[:, None], self.terminal_terms, self.episode_terms
+        )
+        xmat = data.xmat[ids]
+        fields = {
+            "env_ids": ids,
+            "qpos": data.qpos[ids],
+            "qvel": data.qvel[ids],
+            "ctrl": data.ctrl[ids],
+            "body_xpos": data.xpos[ids],
+            "body_xmat": xmat.reshape(xmat.shape[0], xmat.shape[1], 3, 3),
+            "env_origins": self.env.scene.env_origins[ids],
+            "geom_size": model.geom_size[ids],
+            "geom_pos": model.geom_pos[ids],
+            "geom_quat": model.geom_quat[ids],
+            "geom_friction": model.geom_friction[ids],
+            "mocap_pos": data.mocap_pos[ids],
+            "mocap_quat": data.mocap_quat[ids],
+            "command": command[ids],
+            "task_parameters": params[ids],
+            "episode": counters[ids],
+            "ppo_counters": ppo_counters[ids],
+            "episode_step": self.env.episode_length_buf[ids],
+            "instant_reward": instant_reward,
+            "episode_reward": display_reward,
+            "reward_terms": display_terms,
+            "done": sampled_done.to(torch.uint8),
+            "terminal": show_terminal.to(torch.uint8),
+            "completed_mean": (
+                self.completed_sum / torch.clamp(self.completed_count, min=1)
+            ).reshape(1),
+            "iteration": torch.tensor([self.iteration], device=self.env.device),
+            "total_steps": torch.tensor([self.total_steps], device=self.env.device),
+            "training_fps": torch.tensor([self.training_fps], device=self.env.device),
+            "env_step_ms": torch.tensor([self.env_step_ms], device=self.env.device),
+            "ppo_update_ms": torch.tensor([self.ppo_update_ms], device=self.env.device),
+            "snapshot_copy_ms": torch.tensor([self.snapshot_copy_ms], device=self.env.device),
+        }
+        if hasattr(self.env, "steadybot_phase_index"):
+            fields["phase_index"] = self.env.steadybot_phase_index[ids]
+            fields["finished_phase"] = self.env.steadybot_finished_phase[ids]
+            fields["finished_scenario"] = self.env.steadybot_finished_scenario[ids]
+        torque = self.env.action_manager.get_term("torque")
+        robot = self.env.scene["robot"].data
+        fields.update(requested_action=torque.raw_action[ids], applied_action=torque.applied_normalized_action[ids],
+                      tilt_deg=torch.rad2deg(torch.acos((-robot.projected_gravity_b[ids,2]).clamp(-1,1))),
+                      base_height=robot.root_link_pos_w[ids,2]-self.env.scene.env_origins[ids,2])
+        fields["geom_world_pos"] = data.geom_xpos[ids]
+        fields["geom_world_mat"] = data.geom_xmat[ids]
+        bindings = getattr(self.env, "steadybot_motion_bindings", {})
+        if bindings:
+            slots = list(bindings)
+            geom_ids = self.env.steadybot_dsl_geom_ids[slots]
+            bodies = model.geom_bodyid.flatten()[geom_ids].long()
+            fields["target_speed"] = self.env.steadybot_motion_target_speed[ids][:,slots]
+            fields["body_speed"] = data.cvel[ids][:,bodies,3:].norm(dim=-1)
+        contact = data.contact
+        valid = (contact.geom[:,0] >= 0) & (contact.geom[:,1] >= 0) & (contact.dim > 0)
+        matches = (ids[:,None] == contact.worldid[None,:]) & valid
+        count = min(8, matches.size(1))
+        if count:
+            mask, indices = matches.float().topk(count, dim=1)
+            fields["contact_points"] = contact.pos[indices]
+            fields["contact_mask"] = mask
+        fields["fall"] = self.env.termination_manager.get_term("collapse")[ids].to(torch.uint8)
+        return {name: value.detach().contiguous() for name, value in fields.items()}
+
+    def _request_snapshot(
+        self, instant_reward: torch.Tensor, sampled_done: torch.Tensor
+    ) -> None:
+        self._capture_wall_time = time.time()
+        source = self._snapshot_tensors(instant_reward, sampled_done)
+        self._copy_requested_at = time.perf_counter()
+        pending: dict[str, torch.Tensor] = {}
+        if self._stream is None:
+            for name, value in source.items():
+                pending[name] = value.cpu()
+            self._pending = pending
+            self._finish_pending()
+            return
+        self._stream.wait_stream(torch.cuda.current_stream(self.env.device))
+        with torch.cuda.stream(self._stream):
+            for name, value in source.items():
+                target = self._staging.get(name)
+                if (
+                    target is None
+                    or target.shape != value.shape
+                    or target.dtype != value.dtype
+                    or (
+                        torch.is_inference(target)
+                        and not torch.is_inference_mode_enabled()
+                    )
+                ):
+                    target = torch.empty_like(value, device="cpu", pin_memory=True)
+                    self._staging[name] = target
+                value.record_stream(self._stream)
+                target.copy_(value, non_blocking=True)
+                pending[name] = target
+            self._event = torch.cuda.Event()
+            self._event.record(self._stream)
+        self._pending = pending
+
+    def _finish_pending(self) -> None:
+        if self._pending is None:
+            return
+        if self._event is not None and not self._event.query():
+            return
+        arrays = {name: value.numpy() for name, value in self._pending.items()}
+        arrays["captured_at"] = np.asarray([self._capture_wall_time], dtype=np.float64)
+        self.snapshot_copy_ms = (time.perf_counter() - self._copy_requested_at) * 1000.0
+        if self._writer is None:
+            self._writer = DoubleBufferWriter(self.mapping_name, arrays)
+        sequence = self._writer.write(arrays, self.dropped)
+        self._pending = None
+        self._event = None
+        if sequence == 1:
+            self._write_session("running")
+            self._launch_viewer()
+        elif sequence % max(1, self.config.fps) == 0:
+            self._write_session("running")
+
+    def _launch_viewer(self) -> None:
+        if os.getenv("RANK", "0") != "0":
+            return
+        command = [
+            sys.executable,
+            "-m",
+            "steadybot.entrypoints.live_training",
+            "--session",
+            str(self.session_path),
+            "--backend",
+            self.config.backend,
+        ]
+        if self.config.auto_open:
+            command.append("--open-browser")
+        viewer_env = os.environ.copy()
+        viewer_env["CUDA_VISIBLE_DEVICES"] = ""
+        viewer_env["STEADYBOT_LIVE_VIEWER_PROCESS"] = "1"
+        viewer_env["STEADYBOT_LIVE_AUTO_VIEWER"] = "1"
+        viewer_log = (self.live_dir / "viewer.log").open("a", encoding="utf-8")
+        creationflags = (
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            if os.name == "nt" else 0
+        )
+        self._viewer = subprocess.Popen(
+            command,
+            env=viewer_env,
+            stdin=subprocess.DEVNULL,
+            stdout=viewer_log,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+        )
+        if os.name == "nt":
+            # Isolate the 30 FPS websocket renderer from the latency-sensitive
+            # Warp launch thread.  The venv child inherits both settings.
+            try:
+                import psutil
+
+                viewer_process = psutil.Process(self._viewer.pid)
+                viewer_process.nice(psutil.IDLE_PRIORITY_CLASS)
+                logical_cpus = psutil.cpu_count(logical=True) or 1
+                if logical_cpus > 2:
+                    viewer_process.cpu_affinity([logical_cpus - 1])
+            except (ImportError, psutil.Error, ValueError):
+                pass
+        viewer_log.close()
+        print(
+            f"[STEADYBOT LIVE] exact training worlds: {self.session_path}\n"
+            f"[STEADYBOT LIVE] viewer process started ({self.config.backend})",
+            flush=True,
+        )
+
+    def close(self, *, fault: str | None = None) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        # A final frame is allowed to synchronize: PPO has already stopped,
+        # so this cannot reduce training throughput and ensures final FPS/
+        # iteration metadata is visible even for a one-iteration smoke run.
+        if self._event is not None:
+            self._event.synchronize()
+        self._finish_pending()
+        zeros = torch.zeros(len(self.sample_ids), device=self.env.device)
+        done = torch.zeros(
+            len(self.sample_ids), dtype=torch.bool, device=self.env.device
+        )
+        self._request_snapshot(zeros, done)
+        if self._event is not None:
+            self._event.synchronize()
+        self._finish_pending()
+        self._write_session("fault" if fault else "finished", fault=fault)
+        if self._writer is not None:
+            self._writer.save(self.final_buffer_path)
+            self._writer.close()
+            self._write_session("fault" if fault else "finished", fault=fault)
+
+
+class LiveVecEnvProxy:
+    """Transparent rsl_rl VecEnv proxy that observes real training steps."""
+
+    def __init__(self, env, bridge: LiveTrainingBridge) -> None:
+        object.__setattr__(self, "_env", env)
+        object.__setattr__(self, "bridge", bridge)
+
+    def __getattr__(self, name: str):
+        return getattr(self._env, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        if name in {"_env", "bridge"}:
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._env, name, value)
+
+    @property
+    def unwrapped(self):
+        return self._env.unwrapped
+
+    def step(self, actions):
+        started = time.perf_counter()
+        result = self._env.step(actions)
+        self.bridge.env_step_ms = (time.perf_counter() - started) * 1000.0
+        _, rewards, dones, _ = result
+        self.bridge.after_step(rewards, dones)
+        return result
+
+
+def _scenario_names(task_id: str) -> tuple[str, ...]:
+    try:
+        from .registry import task_definition
+
+        return task_definition(task_id).scenarios
+    except (ValueError, KeyError):
+        return ()

@@ -1,0 +1,15 @@
+{
+  "extends": "base.json",
+  "commands": {
+    "vx_range": [0.0, 0.6],
+    "vy_range": [0.0, 0.0],
+    "yaw_rate_range": [-0.3, 0.3],
+    "standing_fraction": 0.2,
+    "resampling_time_range": [3.0, 6.0]
+  },
+  "rewards": {
+    "support_height": 3.0,
+    "collapse": -10.0,
+    "joint_limit": -2.0
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "extends": "stand_stage1.json",
+  "rewards": {
+    "support_height": 0.0,
+    "camera_horizon": 2.0,
+    "stationary_support": 12.0
+  }
+}

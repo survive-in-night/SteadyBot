@@ -1,0 +1,6 @@
+{
+  "extends": "base.json",
+  "skill": "stand",
+  "scenarios": ["stand", "push_recovery"],
+  "scenario_weights": {"stand": 0.7, "push_recovery": 0.3}
+}

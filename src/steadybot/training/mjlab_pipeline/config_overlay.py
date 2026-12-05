@@ -1,0 +1,219 @@
+"""Strict JSON overlays for Python-defined MJLab task structure."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class AdaptiveConfig:
+    enabled: bool = True
+    num_envs: int = 256
+    minimum_envs: int = 16
+    maximum_envs: int = 4096
+    alignment: int = 8
+    headroom_fraction: float = 0.15
+    headroom_mib: int = 512
+
+
+_TOP_LEVEL = {
+    "extends", "seed", "adaptive", "environment", "simulation", "ppo",
+    "rewards", "commands", "actuator", "randomization", "logger", "live_view", "observations",
+}
+_ADAPTIVE = set(AdaptiveConfig.__dataclass_fields__)
+_ENVIRONMENT = {"num_envs", "episode_length_s"}
+_SIMULATION = {"timestep", "decimation", "iterations", "ls_iterations", "nconmax", "njmax"}
+_PPO = {
+    "learning_rate", "rollout_steps", "update_epochs", "num_mini_batches",
+    "gamma", "gae_lambda", "clip_epsilon", "entropy_coefficient",
+    "value_coefficient", "max_iterations", "checkpoint_every", "initial_action_std",
+    "minimum_action_std", "maximum_action_std",
+}
+_COMMANDS = {"vx_range", "vy_range", "yaw_rate_range", "standing_fraction", "resampling_time_range"}
+_ACTUATOR = {
+    "delay_steps", "dead_zone", "response_time_s", "max_slew_nm_s",
+    "battery_sag_fraction", "viscous_friction_nm_s_rad", "coulomb_friction_nm",
+    "stribeck_friction_nm", "stribeck_speed_rad_s", "backlash_rad",
+    "hip_roll_torque_limit_nm", "hip_roll_soft_limit_rad",
+    "hip_roll_hard_limit_rad", "hip_roll_damping", "hip_roll_armature",
+}
+_RANDOMIZATION = {
+    "strength_range", "battery_range", "response_time_scale_range",
+    "dead_zone_range", "thermal_scale_range", "delay_jitter_steps",
+}
+_LIVE_VIEW = {"enabled", "backend", "sample_envs", "fps", "auto_open"}
+
+
+def _reject_unknown(data: dict[str, Any], allowed: set[str], context: str) -> None:
+    unknown = set(data) - allowed
+    if unknown:
+        raise ValueError(f"unknown {context} keys: {sorted(unknown)}")
+
+
+def _merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    result = dict(base)
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def load_overlay(path: Path) -> dict[str, Any]:
+    path = path.resolve()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("training overlay must be a JSON object")
+    parent = data.pop("extends", None)
+    merged = load_overlay(path.parent / parent) if parent else {}
+    merged = _merge(merged, data)
+    _reject_unknown(merged, _TOP_LEVEL - {"extends"}, "top-level")
+    for key, allowed in (
+        ("adaptive", _ADAPTIVE), ("environment", _ENVIRONMENT),
+        ("simulation", _SIMULATION), ("ppo", _PPO),
+        ("commands", _COMMANDS), ("actuator", _ACTUATOR),
+        ("randomization", _RANDOMIZATION),
+        ("live_view", _LIVE_VIEW), ("observations", {"requested_action_history", "actor_architecture"}),
+    ):
+        if key in merged:
+            if not isinstance(merged[key], dict):
+                raise ValueError(f"{key} must be an object")
+            _reject_unknown(merged[key], allowed, key)
+    return merged
+
+
+def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig:
+    architecture = overlay.get("observations", {}).get("actor_architecture", "mlp")
+    if architecture == "recurrent_transformer":
+        agent_cfg.actor.class_name = "steadybot.training.mjlab_pipeline.transformer:RecurrentTransformer"
+    elif architecture == "gated_delta_rule":
+        agent_cfg.actor.class_name = "steadybot.training.mjlab_pipeline.delta_actor:DeltaActor"
+    elif architecture != "mlp":
+        raise ValueError(f"Unknown actor architecture {architecture!r}")
+    history = overlay.get("observations", {}).get("requested_action_history", False)
+    if not isinstance(history, bool):
+        raise ValueError("requested_action_history must be boolean")
+    if history:
+        from mjlab.managers.observation_manager import ObservationTermCfg
+        from . import mdp
+        for group in ("actor", "critic"):
+            env_cfg.observations[group].terms["previous_requested_action"] = ObservationTermCfg(
+                func=mdp.requested_previous_action
+            )
+    env_cfg.seed = int(overlay.get("seed", env_cfg.seed or 42))
+    agent_cfg.seed = env_cfg.seed
+    environment = overlay.get("environment", {})
+    if "num_envs" in environment:
+        env_cfg.scene.num_envs = int(environment["num_envs"])
+    if "episode_length_s" in environment:
+        env_cfg.episode_length_s = float(environment["episode_length_s"])
+
+    simulation = overlay.get("simulation", {})
+    for key in ("nconmax", "njmax"):
+        if key in simulation:
+            setattr(env_cfg.sim, key, int(simulation[key]))
+    if "decimation" in simulation:
+        env_cfg.decimation = int(simulation["decimation"])
+    for key in ("timestep", "iterations", "ls_iterations"):
+        if key in simulation:
+            setattr(env_cfg.sim.mujoco, key, type(getattr(env_cfg.sim.mujoco, key))(simulation[key]))
+
+    ppo = overlay.get("ppo", {})
+    runner_map = {
+        "rollout_steps": "num_steps_per_env",
+        "max_iterations": "max_iterations",
+        "checkpoint_every": "save_interval",
+    }
+    algorithm_map = {
+        "learning_rate": "learning_rate", "update_epochs": "num_learning_epochs",
+        "num_mini_batches": "num_mini_batches", "gamma": "gamma",
+        "gae_lambda": "lam", "clip_epsilon": "clip_param",
+        "entropy_coefficient": "entropy_coef", "value_coefficient": "value_loss_coef",
+    }
+    for source, target in runner_map.items():
+        if source in ppo:
+            setattr(agent_cfg, target, int(ppo[source]))
+    for source, target in algorithm_map.items():
+        if source in ppo:
+            current = getattr(agent_cfg.algorithm, target)
+            setattr(agent_cfg.algorithm, target, type(current)(ppo[source]))
+    if "initial_action_std" in ppo:
+        distribution = dict(agent_cfg.actor.distribution_cfg)
+        distribution["init_std"] = float(ppo["initial_action_std"])
+        agent_cfg.actor.distribution_cfg = distribution
+    initial_std = float(agent_cfg.actor.distribution_cfg.get("init_std", 1.0))
+    minimum_std = float(ppo.get("minimum_action_std", max(1.0e-6, initial_std * 0.1)))
+    maximum_std = float(ppo.get("maximum_action_std", initial_std * 4.0))
+    if minimum_std <= 0 or maximum_std < minimum_std or not minimum_std <= initial_std <= maximum_std:
+        raise ValueError("ppo action std requires 0 < minimum <= initial <= maximum")
+
+    rewards = overlay.get("rewards", {})
+    unknown_rewards = set(rewards) - set(env_cfg.rewards)
+    if unknown_rewards:
+        raise ValueError(f"unknown reward terms: {sorted(unknown_rewards)}")
+    scenario_program = getattr(env_cfg.commands["motion"], "scenario_program", None)
+    if scenario_program is not None:
+        # A training preset overrides the DSL's named weights, rather than
+        # multiplying them a second time in RewardManager.
+        for scenario in scenario_program["scenarios"]:
+            scenario_rewards = scenario.setdefault("rewards", {})
+            for name, weight in rewards.items():
+                scenario_rewards[name] = float(weight)
+        for term in env_cfg.rewards.values():
+            document = term.params.get("program_document")
+            if document is not None:
+                for scenario in document["scenarios"]:
+                    for name, weight in rewards.items():
+                        scenario.setdefault("rewards", {})[name] = float(weight)
+            if document is not None and "operator" in term.params:
+                from .mdp import reward_coefficients
+                name = term.params["operator"]
+                coefficients = reward_coefficients(name, document)
+                term.params["coefficients"] = coefficients
+                term.weight = float(name == "custom_counters" or any(coefficients))
+            else:
+                term.weight = 1.0
+    else:
+        for name, weight in rewards.items():
+            env_cfg.rewards[name].weight = float(weight)
+
+    command = overlay.get("commands", {})
+    motion = env_cfg.commands["motion"]
+    for key, value in command.items():
+        setattr(motion, key, tuple(value) if key.endswith("_range") else float(value))
+
+    actuator = overlay.get("actuator", {})
+    torque = env_cfg.actions["torque"]
+    for key, value in actuator.items():
+        if key == "hip_roll_torque_limit_nm":
+            limits = list(torque.torque_limits_nm)
+            limits[3] = float(value)
+            torque.torque_limits_nm = tuple(limits)
+        elif key in {"hip_roll_damping", "hip_roll_armature"}:
+            target = "damping" if key.endswith("damping") else "armature"
+            env_cfg.events["common_hip_roll"].params[target] = float(value)
+        else:
+            setattr(torque, key, int(value) if key == "delay_steps" else float(value))
+
+    randomization = overlay.get("randomization", {})
+    actuator_event = env_cfg.events["actuator_parameters"]
+    for key, value in randomization.items():
+        actuator_event.params[key] = tuple(value)
+
+    if "logger" in overlay:
+        logger = str(overlay["logger"])
+        if logger not in {"tensorboard", "wandb"}:
+            raise ValueError("logger must be tensorboard or wandb")
+        agent_cfg.logger = logger
+
+    adaptive_data = overlay.get("adaptive", {})
+    adaptive = AdaptiveConfig(**adaptive_data)
+    if adaptive.minimum_envs <= 0 or adaptive.maximum_envs < adaptive.minimum_envs:
+        raise ValueError("invalid adaptive environment bounds")
+    if adaptive.alignment <= 0:
+        raise ValueError("adaptive alignment must be positive")
+    return adaptive

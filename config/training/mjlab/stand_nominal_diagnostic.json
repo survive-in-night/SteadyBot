@@ -1,0 +1,11 @@
+{
+  "extends": "stand_stage1.json",
+  "randomization": {
+    "strength_range": [1.0, 1.0],
+    "battery_range": [1.0, 1.0],
+    "response_time_scale_range": [1.0, 1.0],
+    "dead_zone_range": [0.02, 0.02],
+    "thermal_scale_range": [1.0, 1.0],
+    "delay_jitter_steps": [0, 0]
+  }
+}

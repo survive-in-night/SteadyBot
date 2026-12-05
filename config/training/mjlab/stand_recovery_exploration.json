@@ -1,0 +1,8 @@
+{
+  "extends": "stand_recovery.json",
+  "rewards": {"yaw_rate_error_l2": 0.0},
+  "ppo": {
+    "initial_action_std": 0.18,
+    "maximum_action_std": 0.30
+  }
+}
