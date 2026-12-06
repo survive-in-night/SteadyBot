@@ -1,0 +1,19 @@
+{
+  "extends": "../../config/training/mjlab/stand_transformer_long.json",
+  "environment": {
+    "episode_length_s": 50
+  },
+  "ppo": {
+    "schedule": "fixed",
+    "learning_rate": 1e-05,
+    "initial_action_std": 0.16
+  },
+  "rewards": {
+    "follow_distance": 18,
+    "follow_distance_quartic": -0.02,
+    "follow_velocity": 4,
+    "level_chassis": 3,
+    "velocity_tracking": 2.5,
+    "yaw_tracking": 1.5
+  }
+}

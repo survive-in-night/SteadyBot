@@ -43,6 +43,8 @@ class SteadyBotTaskDefinition:
 
     @property
     def experiment_name(self) -> str:
+        if self.task_id == "Mjlab-FollowPoint-Flat-SteadyBot":
+            return "steadybot_follow_point_flat"
         return f"steadybot_{self.family.value.lower()}_{self.terrain.value.lower()}"
 
 
@@ -71,6 +73,11 @@ STEADYBOT_TASKS = {
     for terrain in TerrainVariant
     for task_id in (f"Mjlab-{family.value}-{terrain.value}-SteadyBot",)
 }
+
+
+STEADYBOT_TASKS["Mjlab-FollowPoint-Flat-SteadyBot"] = SteadyBotTaskDefinition(
+    "Mjlab-FollowPoint-Flat-SteadyBot", PolicyFamily.DRIVE, TerrainVariant.FLAT, ("follow_point",)
+)
 
 
 def task_definition(task_id: str) -> SteadyBotTaskDefinition:

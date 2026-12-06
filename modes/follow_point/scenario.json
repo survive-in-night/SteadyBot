@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "id": "follow-point-v1",
+  "family": "drive",
+  "scenarios": [
+    {
+      "id": "follow_point",
+      "weight": 1,
+      "topology": [
+        {
+          "id": "floor",
+          "type": "box",
+          "position": [
+            0,
+            0,
+            -0.05
+          ],
+          "size": [
+            28,
+            28,
+            0.05
+          ],
+          "friction": [
+            0.7,
+            1.0,
+            1.4
+          ]
+        }
+      ],
+      "spawn": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation_deg": [
+          0,
+          0,
+          0
+        ],
+        "linear_velocity": [
+          0,
+          0,
+          0
+        ],
+        "angular_velocity": [
+          0,
+          0,
+          0
+        ],
+        "ground_on": "floor"
+      },
+      "phases": [
+        {
+          "id": "pursue",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "timer",
+            "value": 49
+          }
+        }
+      ],
+      "rewards": {
+        "follow_distance": 18,
+        "follow_distance_quartic": -0.02,
+        "follow_velocity": 4,
+        "level_chassis": 3,
+        "support_height": 3,
+        "action_rate": -0.03
+      },
+      "success": {
+        "operator": "course_complete"
+      },
+      "termination": {
+        "operator": "all",
+        "conditions": [
+          {
+            "operator": "timer",
+            "value": 1.5
+          },
+          {
+            "operator": "fallen",
+            "max": 1.134
+          }
+        ]
+      }
+    }
+  ],
+  "curriculum": {
+    "operator": "success",
+    "promote": 0.8,
+    "demote": 0.45
+  },
+  "randomization": {
+    "difficulty": [
+      0.15,
+      1.0
+    ]
+  },
+  "collapse_dwell_s": 1.5
+}

@@ -347,6 +347,9 @@ class ViserLiveViewer:
             temporary.write_bytes(viewer_status.read_bytes())
             temporary.replace(target)
         self.score = self.server.gui.add_html("")
+        self.goals = [self.server.scene.add_icosphere(
+            f"/live/goal/{i}", radius=.09, color=(255, 65, 30))
+            for i in range(len(session["sample_env_ids"]))] if "goal_xy" in session["fields"] else []
         self.labels = []
         for local, world in enumerate(session["sample_env_ids"]):
             self.labels.append(self.server.scene.add_label(
@@ -491,6 +494,8 @@ class ViserLiveViewer:
         geom_quat = frame["geom_quat"]
         visible_worlds = set(range(start, end)) if overview else {world_index}
         for hidden in getattr(self, "_visible_worlds", set(range(len(self.labels)))) - visible_worlds:
+            if self.goals:
+                self.goals[hidden].visible = False
             self.labels[hidden].visible = False
             for box in self.boxes[hidden]:
                 box.visible = False
@@ -512,6 +517,13 @@ class ViserLiveViewer:
                     f"{icon} env {int(frame['env_ids'][local])} · {scenario}\n"
                     f"episode {int(frame['episode'][local])} · score {reward:.2f}"
                 )
+            if self.goals and "goal_xy" in frame:
+                marker = self.goals[slot]
+                marker.visible = True
+                xy = frame["goal_xy"][local] - origins[local,:2] + offsets[local,:2]
+                marker.position = (float(xy[0]), float(xy[1]), .09)
+                if exact:
+                    label.text += f" | target {frame['goal_error'][local]:.2f} m"
             if not exact and "geom_world_mat" not in frame:
                 continue
             for box, geom_id in zip(self.boxes[slot], self.task_geom_ids, strict=True):

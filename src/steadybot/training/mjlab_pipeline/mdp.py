@@ -581,7 +581,23 @@ def standing_time_reward(env) -> torch.Tensor:
     return reward
 
 
+def follow_distance(env):
+    return torch.exp(-env.pursuit.distance / .40)
+
+
+def follow_distance_quartic(env):
+    return env.pursuit.distance.pow(4)
+
+
+def follow_velocity(env):
+    actual = _robot(env).data.root_link_lin_vel_w[:, :2]
+    return torch.exp(-((actual - env.pursuit.velocity) / .30).square().sum(1))
+
+
 _REWARD_OPERATORS = {
+    "follow_distance": follow_distance,
+    "follow_distance_quartic": follow_distance_quartic,
+    "follow_velocity": follow_velocity,
     "standing_time": standing_time_reward,
     "camera_horizon": attitude_reward,
     "level_chassis": level_chassis_reward,

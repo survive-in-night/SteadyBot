@@ -66,7 +66,9 @@ def _acquire_task_lock(task_id: str) -> Path:
 
 def _default_overlay(task_id: str) -> Path:
     family = task_id.split("-")[1]
-    name = {"Stand": "stand", "Drive": "drive", "JumpLand": "jump_land", "GetUp": "get_up"}[family]
+    if family == "FollowPoint":
+        return Path(__file__).resolve().parents[3] / "modes/follow_point/training.json"
+    name = {"Stand": "stand", "Drive": "drive", "FollowPoint": "drive", "JumpLand": "jump_land", "GetUp": "get_up"}[family]
     return Path("config") / "training" / "mjlab" / f"{name}.json"
 
 
@@ -141,6 +143,8 @@ def main() -> None:
     default_course = args.scenario_config is None and args.resume is None
     if default_course:
         args.scenario_config = Path(__file__).resolve().parents[3] / "config/scenarios/courses" / _default_overlay(args.task_id).name
+        if args.task_id.split("-")[1] == "FollowPoint":
+            args.scenario_config = _default_overlay(args.task_id).with_name("scenario.json")
         if args.task_id.split("-")[1] == "Stand":
             args.scenario_config = args.scenario_config.with_name("stand_recovery.json")
     elif args.resume is not None and args.scenario_config is None:
@@ -153,7 +157,7 @@ def main() -> None:
     if args.scenario_config is not None:
         scenario_program = load_scenario_program(args.scenario_config)
         task_family = {
-            "Stand": "stand", "Drive": "drive",
+            "FollowPoint": "drive", "Stand": "stand", "Drive": "drive",
             "JumpLand": "jump_land", "GetUp": "get_up",
         }[args.task_id.split("-")[1]]
         if scenario_program.document["family"] != task_family:
@@ -317,6 +321,13 @@ def main() -> None:
         destination = log_root / run_name / "scenario.json"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+        if args.task_id.split("-")[1] == "FollowPoint":
+            import hashlib
+            source = args.initialize_actor or (resume_path if args.resume is not None else None)
+            provenance = {"seed": agent_cfg.seed, "scenario": scenario_program.digest,
+                          "source": str(source.resolve()) if source else None,
+                          "sha256": hashlib.sha256(source.read_bytes()).hexdigest() if source else None}
+            destination.with_name("provenance.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8")
     run_train(
         args.task_id,
         TrainConfig(env=env_cfg, agent=agent_cfg, gpu_ids=[0]),

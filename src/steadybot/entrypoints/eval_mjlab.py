@@ -72,7 +72,7 @@ def main() -> None:
         from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
         program = (load_scenario_program(args.scenario_config) if args.scenario_config
                    else default_scenario_program(task_definition(args.task_id)))
-        expected_family = {"Stand": "stand", "Drive": "drive", "JumpLand": "jump_land",
+        expected_family = {"FollowPoint": "drive", "Stand": "stand", "Drive": "drive", "JumpLand": "jump_land",
                            "GetUp": "get_up"}[args.task_id.split("-")[1]]
         if program.document["family"] != expected_family:
             parser.error(f"scenario family must be {expected_family}")
@@ -105,6 +105,8 @@ def main() -> None:
     invalid_physics_count = torch.zeros(args.num_envs, device=device)
     success_seen = torch.zeros(args.num_envs, device=device, dtype=torch.bool)
     episode_success = torch.zeros_like(success_seen)
+    pursuit_samples = []
+    first_episode = torch.ones_like(success_seen)
     attitude_sq = torch.zeros(args.num_envs, device=device)
     attitude_peak = torch.zeros(args.num_envs, device=device)
     saturation = torch.zeros(args.num_envs, device=device)
@@ -235,6 +237,12 @@ def main() -> None:
                 torch.cuda.synchronize()
             inference_ms.append((time.perf_counter_ns() - started) / 1e6)
             observations, reward, dones, _ = wrapped.step(actions)
+            if hasattr(env, "pursuit"):
+                path = env.pursuit
+                tilt = torch.rad2deg(torch.acos((-env.scene["robot"].data.projected_gravity_b[:, 2]).clamp(-1, 1)))
+                fell = dones.bool() & (env.episode_length_buf*env.step_dt < path.params[:, 0]+6)
+                pursuit_samples.append(torch.stack((path.phase, path.distance, tilt, fell, first_episode), dim=1))
+                first_episode = first_episode & ~dones.bool()
             valid_sample = torch.ones_like(dones, dtype=torch.bool)
             robot = env.scene["robot"]
             for sid, (easy, hard) in routes.items():
@@ -526,7 +534,7 @@ def main() -> None:
             "attitude_over_6deg_fraction": gate("attitude_over_6deg_fraction", attitude_over_6_fraction, "max", 0.001),
             "stable_stand_time_s": gate("stable_stand_time_s", float(max_stable_steps.float().mean() * env.step_dt), "min", 25.0),
         })
-    elif family == "Drive":
+    elif family in {"Drive", "FollowPoint"}:
         speed_rmse = float(torch.sqrt(speed_error_sq / args.steps).mean())
         gates.update({
             "speed_rmse_m_s": gate("speed_rmse_m_s", speed_rmse, "max", 0.15),
@@ -678,6 +686,21 @@ def main() -> None:
             item["passed"] is True for item in gates.values()
         ),
     }
+    if pursuit_samples:
+        samples = torch.cat(pursuit_samples)
+        valid = samples[:, 4].bool()
+        stages = {}
+        for stage, name in enumerate(("start", "straight", "turn", "stop")):
+            data = samples[valid & (samples[:, 0] == stage)]
+            stages[name] = {"samples": len(data)}
+            if len(data):
+                distances = data[:, 1]
+                stages[name].update(median_m=float(distances.median()),
+                                    p95_m=float(torch.quantile(distances, .95)),
+                                    within_20cm=float((distances <= .20).float().mean()),
+                                    tilt_rms_deg=float(data[:, 2].square().mean().sqrt()),
+                                    falls=int(data[:, 3].sum()))
+        report["follow_point_first_episode"] = stages
     if args.trajectory:
         import numpy as np
         args.trajectory.parent.mkdir(parents=True, exist_ok=True)

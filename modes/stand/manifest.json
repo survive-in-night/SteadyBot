@@ -1,0 +1,6 @@
+{
+  "source_checkpoint": "logs/rsl_rl/steadybot_stand_flat/2026-12-06_14-12-51/model_11299.pt",
+  "iteration": 11299,
+  "sha256": "8fd841891785a686b6b739530c589914e18b6d0b9f1f661e37d69bc5ce6a452f",
+  "seed": 42
+}

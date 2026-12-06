@@ -380,6 +380,10 @@ class LiveTrainingBridge:
             fields["phase_index"] = self.env.steadybot_phase_index[ids]
             fields["finished_phase"] = self.env.steadybot_finished_phase[ids]
             fields["finished_scenario"] = self.env.steadybot_finished_scenario[ids]
+        if hasattr(self.env, "pursuit"):
+            path = self.env.pursuit
+            fields["goal_xy"] = path.target[ids]
+            fields["goal_error"] = path.distance[ids]
         torque = self.env.action_manager.get_term("torque")
         robot = self.env.scene["robot"].data
         fields.update(requested_action=torque.raw_action[ids], applied_action=torque.applied_normalized_action[ids],

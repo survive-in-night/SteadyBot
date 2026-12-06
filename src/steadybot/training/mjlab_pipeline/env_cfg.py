@@ -45,6 +45,8 @@ _SCENARIO_ROOT = Path(__file__).resolve().parents[4] / "config" / "scenarios"
 
 
 def default_scenario_program(task: SteadyBotTaskDefinition) -> ScenarioProgram:
+    if task.task_id == "Mjlab-FollowPoint-Flat-SteadyBot":
+        return load_scenario_program(_SCENARIO_ROOT.parents[1] / "modes/follow_point/scenario.json")
     filename = {
         PolicyFamily.STAND: "stand.json",
         PolicyFamily.DRIVE: "drive.json",

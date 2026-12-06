@@ -29,7 +29,8 @@ from steadybot.training.mjlab_pipeline.scenario_runtime import (
 
 class MjlabPipelineTests(unittest.TestCase):
     def test_registry_contains_four_families_and_three_variants(self):
-        self.assertEqual(len(STEADYBOT_TASKS), 12)
+        self.assertEqual(len(STEADYBOT_TASKS), 13)
+        self.assertEqual(task_definition("Mjlab-FollowPoint-Flat-SteadyBot").experiment_name, "steadybot_follow_point_flat")
         self.assertEqual(task_definition("Mjlab-Drive-All-SteadyBot").action_size, 8)
         self.assertEqual(task_definition("Mjlab-Drive-All-SteadyBot").actor_observation_size, 45)
 

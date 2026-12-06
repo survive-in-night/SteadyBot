@@ -62,6 +62,10 @@ class SteadyBotMotionCommand(CommandTerm):
     def _update_command(self) -> None:
         if self.cfg.scenario_program is None or not hasattr(self._env, "steadybot_scenario_ids"):
             return
+        if hasattr(self._env, "pursuit"):
+            self._env.pursuit.refresh(self._env)
+            self._command.copy_(self._env.pursuit.command)
+            return
         scenarios = self.cfg.scenario_program["scenarios"]
         phase_index = self._env.steadybot_phase_index
         tick = self._env.episode_length_buf
