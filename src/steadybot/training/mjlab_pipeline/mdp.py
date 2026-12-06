@@ -165,6 +165,13 @@ def attitude_reward(env, std_rad: float = math.radians(8.0)) -> torch.Tensor:
     return torch.exp(-torch.sum(gravity_error * gravity_error, dim=1) / (std_rad**2))
 
 
+def level_chassis_reward(env) -> torch.Tensor:
+    """Reward a supported chassis level with the gravity horizon during stance."""
+    standing = torch.linalg.vector_norm(motion_command(env), dim=1) < 1e-3
+    supported = support_height(env) >= 0.12
+    return torch.where(standing & supported, attitude_reward(env, math.radians(2.0)), 0.0)
+
+
 def angular_stability_reward(env, std_rad_s: float = 1.0) -> torch.Tensor:
     gyro = imu_gyro(env)[:, :2]
     return torch.exp(-torch.sum(gyro * gyro, dim=1) / (std_rad_s**2))
@@ -195,6 +202,15 @@ def planar_drift_reward(env, speed_std_m_s: float = 0.08) -> torch.Tensor:
     standing = torch.linalg.vector_norm(command, dim=1) < 1.0e-3
     speed = torch.linalg.vector_norm(_robot(env).data.root_link_lin_vel_w[:, :2], dim=1)
     return torch.where(standing, torch.exp(-(speed / speed_std_m_s).square()), 0.0)
+
+
+def stand_position_error(env) -> torch.Tensor:
+    """Bounded distance cost outside a 3 cm balance allowance."""
+    xy = _robot(env).data.root_link_pos_w[:, :2]
+    distance = torch.linalg.vector_norm(xy - env.steadybot_episode_start_root_pos[:, :2], dim=1)
+    excess = (distance - 0.03).clamp_min(0.0)
+    stationary = torch.linalg.vector_norm(motion_command(env), dim=1) < 1e-3
+    return torch.where(stationary, torch.tanh(excess / 0.30), 0.0)
 
 
 def leg_symmetry_reward(env, std_rad: float = math.radians(6.0)) -> torch.Tensor:
@@ -568,6 +584,7 @@ def standing_time_reward(env) -> torch.Tensor:
 _REWARD_OPERATORS = {
     "standing_time": standing_time_reward,
     "camera_horizon": attitude_reward,
+    "level_chassis": level_chassis_reward,
     "angular_stability": angular_stability_reward,
     "body_height": body_height_reward,
     "support_height": support_height_reward,
@@ -581,6 +598,7 @@ _REWARD_OPERATORS = {
     "torque": torque_l2,
     "vertical_stability": vertical_stability_reward,
     "planar_drift": planar_drift_reward,
+    "stand_position_error": stand_position_error,
     "leg_symmetry": leg_symmetry_reward,
     "attitude_l2": attitude_l2,
     "angular_motion_l2": angular_motion_l2,

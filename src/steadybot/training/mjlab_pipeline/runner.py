@@ -37,6 +37,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         self._steadybot_action_std_min = float(os.getenv("STEADYBOT_ACTION_STD_MIN", "0.05"))
         self._steadybot_action_std_max = float(os.getenv("STEADYBOT_ACTION_STD_MAX", "1.0"))
         initial_action_std = float(os.getenv("STEADYBOT_INITIAL_ACTION_STD", "1.0"))
+        self.lr_decay = json.loads(os.getenv("STEADYBOT_LR_DECAY", "null"))
+        self.lr_decay_updates = 0
         warm_start = os.getenv("STEADYBOT_INITIALIZE_ACTOR")
         if warm_start:
             self.load(
@@ -64,7 +66,15 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     self.current_learning_iteration, "ppo_update"
                 )
             started = time.perf_counter()
+            if self.lr_decay:
+                initial, half_life, floor = self.lr_decay
+                rate = max(floor, initial * 2 ** (-self.lr_decay_updates / half_life))
+                self.alg.learning_rate = rate
+                for group in self.alg.optimizer.param_groups:
+                    group["lr"] = rate
             result = original_update()
+            if self.lr_decay:
+                self.lr_decay_updates += 1
             self._set_or_clamp_action_std()
             if self.live_bridge is not None:
                 self.live_bridge.ppo_update_ms = (time.perf_counter() - started) * 1000.0
@@ -134,6 +144,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         checkpoint_infos = dict(infos or {})
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
+            "lr_decay": self.lr_decay,
+            "lr_decay_updates": self.lr_decay_updates,
             "actor_observation_terms": list(self._steadybot_training_env.cfg.observations["actor"].terms),
             "morphology_hash": DEFAULT_MORPHOLOGY.schema_hash,
             "torch_rng_state": torch.get_rng_state(),
@@ -172,6 +184,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 raise ValueError("migrated checkpoint supports actor initialization only, not resume")
             del saved
         infos = super().load(path, load_cfg=load_cfg, strict=strict, map_location=map_location)
+        if load_cfg is None and self.alg.schedule == "fixed":
+            for group in self.alg.optimizer.param_groups:
+                group["lr"] = self.alg.learning_rate
         if not infos or infos.get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash:
             raise RuntimeError(
                 "checkpoint morphology is incompatible with the common hip-roll schema; "
@@ -179,6 +194,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             )
         if load_cfg is not None:
             return infos
+        if self.lr_decay and infos.get("lr_decay") == self.lr_decay:
+            self.lr_decay_updates = int(infos["lr_decay_updates"])
         if "torch_rng_state" in infos:
             torch.set_rng_state(infos["torch_rng_state"].cpu())
         if torch.cuda.is_available() and infos.get("cuda_rng_state"):

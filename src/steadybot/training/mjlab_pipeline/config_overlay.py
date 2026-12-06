@@ -30,7 +30,8 @@ _PPO = {
     "learning_rate", "rollout_steps", "update_epochs", "num_mini_batches",
     "gamma", "gae_lambda", "clip_epsilon", "entropy_coefficient",
     "value_coefficient", "max_iterations", "checkpoint_every", "initial_action_std",
-    "minimum_action_std", "maximum_action_std",
+    "minimum_action_std", "maximum_action_std", "schedule",
+    "lr_half_life_iterations", "minimum_learning_rate",
 }
 _COMMANDS = {"vx_range", "vy_range", "yaw_rate_range", "standing_fraction", "resampling_time_range"}
 _ACTUATOR = {
@@ -123,6 +124,14 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
             setattr(env_cfg.sim.mujoco, key, type(getattr(env_cfg.sim.mujoco, key))(simulation[key]))
 
     ppo = overlay.get("ppo", {})
+    if "schedule" in ppo:
+        if ppo["schedule"] not in {"fixed", "adaptive"}:
+            raise ValueError("ppo.schedule must be fixed or adaptive")
+        agent_cfg.algorithm.schedule = ppo["schedule"]
+    if "lr_half_life_iterations" in ppo or "minimum_learning_rate" in ppo:
+        if not (ppo.get("schedule") == "fixed" and ppo.get("lr_half_life_iterations", 0) > 0
+                and 0 < ppo.get("minimum_learning_rate", 0) <= ppo.get("learning_rate", 0)):
+            raise ValueError("LR decay requires fixed PPO scheduling, positive half-life and 0 < floor <= initial rate")
     runner_map = {
         "rollout_steps": "num_steps_per_env",
         "max_iterations": "max_iterations",

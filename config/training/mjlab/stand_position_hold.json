@@ -1,0 +1,14 @@
+{
+  "extends": "stand_transformer_long.json",
+  "rewards": {
+    "stand_position_error": -20.0,
+    "planar_drift": 6.0,
+    "planar_motion_l2": -10.0
+  },
+  "ppo": {
+    "schedule": "fixed",
+    "learning_rate": 1e-05,
+    "lr_half_life_iterations": 100,
+    "minimum_learning_rate": 2e-06
+  }
+}

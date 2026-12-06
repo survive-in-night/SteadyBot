@@ -1,0 +1,6 @@
+{
+  "extends": "stand_position_hold.json",
+  "rewards": {
+    "level_chassis": 15.0
+  }
+}

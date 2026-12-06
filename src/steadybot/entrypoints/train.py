@@ -172,6 +172,10 @@ def main() -> None:
         os.environ["STEADYBOT_SCENARIO_CONFIG"] = str(args.scenario_config.resolve())
     adaptive = apply_overlay(env_cfg, agent_cfg, overlay)
     ppo_overlay = overlay.get("ppo", {})
+    os.environ["STEADYBOT_LR_DECAY"] = json.dumps(
+        [ppo_overlay["learning_rate"], ppo_overlay["lr_half_life_iterations"], ppo_overlay["minimum_learning_rate"]]
+        if "lr_half_life_iterations" in ppo_overlay else None
+    )
     os.environ["STEADYBOT_ACTION_STD_MIN"] = str(ppo_overlay.get("minimum_action_std", 0.05))
     os.environ["STEADYBOT_ACTION_STD_MAX"] = str(ppo_overlay.get("maximum_action_std", 1.0))
     os.environ["STEADYBOT_INITIAL_ACTION_STD"] = str(
