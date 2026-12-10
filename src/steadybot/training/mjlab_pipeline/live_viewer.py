@@ -291,7 +291,7 @@ class ViserLiveViewer:
         for geom_id in self.task_geom_ids:
             self.model.geom_group[geom_id] = 5
         self.server = viser.ViserServer(
-            port=int(os.getenv("STEADYBOT_LIVE_PORT", "0")), label="STEADYBOT LIVE TRAINING"
+            port=int(os.getenv("STEADYBOT_LIVE_PORT", "0")) or 8080, label="STEADYBOT LIVE TRAINING"
         )
         self.scene = ViserMujocoScene(
             self.server, self.model, len(session["sample_env_ids"])
@@ -347,15 +347,14 @@ class ViserLiveViewer:
             temporary.write_bytes(viewer_status.read_bytes())
             temporary.replace(target)
         self.score = self.server.gui.add_html("")
+        self.show_labels = self.server.gui.add_checkbox("Robot labels", initial_value=True)
+        self.labels = [self.server.scene.add_label(
+            f"/live/label/{i}", f"env {world}", depth_test=False,
+            anchor="bottom-center", font_screen_scale=.75,
+        ) for i, world in enumerate(session["sample_env_ids"])]
         self.goals = [self.server.scene.add_icosphere(
             f"/live/goal/{i}", radius=.09, color=(255, 65, 30))
             for i in range(len(session["sample_env_ids"]))] if "goal_xy" in session["fields"] else []
-        self.labels = []
-        for local, world in enumerate(session["sample_env_ids"]):
-            self.labels.append(self.server.scene.add_label(
-                f"/live/label/{local}", f"env {world}", depth_test=False,
-                anchor="bottom-center", font_screen_scale=0.75,
-            ))
         colors = [(75, 82, 92), (174, 64, 64), (55, 180, 100)]
         self.boxes: list[list[Any]] = []
         for local in range(len(session["sample_env_ids"])):
@@ -493,37 +492,30 @@ class ViserLiveViewer:
         scenario_ids = frame["task_parameters"][:, 0].astype(int)
         geom_quat = frame["geom_quat"]
         visible_worlds = set(range(start, end)) if overview else {world_index}
-        for hidden in getattr(self, "_visible_worlds", set(range(len(self.labels)))) - visible_worlds:
+        for hidden in getattr(self, "_visible_worlds", set(range(len(self.boxes)))) - visible_worlds:
+            self.labels[hidden].visible = False
             if self.goals:
                 self.goals[hidden].visible = False
-            self.labels[hidden].visible = False
             for box in self.boxes[hidden]:
                 box.visible = False
         self._visible_worlds = visible_worlds
         for slot in sorted(visible_worlds):
             local = 0 if count == 1 else slot
-            scenario = (
-                scenario_names[scenario_ids[local]]
-                if 0 <= scenario_ids[local] < len(scenario_names) else "unknown"
-            )
-            terminal = bool(frame["terminal"][local])
-            reward = float(frame["episode_reward"][local])
-            icon = "🟠" if terminal else ("🔴" if bool(frame["done"][local]) else "🟢")
             label = self.labels[slot]
-            label.visible = overview or local == selected
-            label.position = body_xpos[local, self.base_id] + np.asarray([0.0, 0.0, 0.65])
-            if exact:
-                label.text = (
-                    f"{icon} env {int(frame['env_ids'][local])} · {scenario}\n"
-                    f"episode {int(frame['episode'][local])} · score {reward:.2f}"
-                )
+            label.visible = self.show_labels.value
+            if label.visible:
+                label.position = body_xpos[local, self.base_id] + np.array([0., 0., .65])
+                sid = scenario_ids[local]
+                scenario = scenario_names[sid] if 0 <= sid < len(scenario_names) else ""
+                label.text = (f"env {int(frame['env_ids'][local])} · {scenario}\n"
+                              f"episode {int(frame['episode'][local])} · score {frame['episode_reward'][local]:.1f}")
+                if "goal_error" in frame:
+                    label.text += f" · target {frame['goal_error'][local]:.2f} m"
             if self.goals and "goal_xy" in frame:
                 marker = self.goals[slot]
                 marker.visible = True
                 xy = frame["goal_xy"][local] - origins[local,:2] + offsets[local,:2]
                 marker.position = (float(xy[0]), float(xy[1]), .09)
-                if exact:
-                    label.text += f" | target {frame['goal_error'][local]:.2f} m"
             if not exact and "geom_world_mat" not in frame:
                 continue
             for box, geom_id in zip(self.boxes[slot], self.task_geom_ids, strict=True):
@@ -645,6 +637,16 @@ class ViserLiveViewer:
                 colors=np.tile([255,90,35], (len(points),1)).astype(np.uint8), point_size=0.015)
         if "fall" in frame and frame["fall"][selected]:
             signals += "<p>Fall detected</p>"
+        if "last_outcome" in frame:
+            from .mdp import OUTCOMES
+            signals += f"<p>Last reset: {OUTCOMES[int(frame['last_outcome'][selected])]}</p>"
+        if "goal_error" in frame:
+            signals += f"<p>Target distance: {frame['goal_error'][selected]:.2f} m</p>"
+        if "goal_phase" in frame:
+            phase = ("start", "straight", "turn", "stop", "burst")[int(frame["goal_phase"][selected])]
+            signals += (f"<p>{phase} | Target {frame['goal_speed'][selected]:.2f} m/s"
+                        f" | Approach {frame['approach_speed'][selected]:+.2f} m/s"
+                        f" | Lost {frame['lost_seconds'][selected]:.1f} s</p>")
         if "target_speed" in frame:
             signals += (f"<p>Surface speed m/s: target {np.round(frame['target_speed'][selected],2)}"
                         f" / measured {np.round(frame['body_speed'][selected],2)}</p>")

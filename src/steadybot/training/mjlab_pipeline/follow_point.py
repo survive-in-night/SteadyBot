@@ -82,11 +82,98 @@ def local_command(error, velocity, yaw):
                         torch.where(moving, (2*angle).clamp(-1.3,1.3), 0.)),1)
 
 
+def maneuver_route(time, params):
+    """Analytic integrals of linear speed ramps and a constant-speed circular arc."""
+    first, second, pause, cruise, peak, hold, heading, turn, turn_time = params.unbind(1)
+    def ramp(t, start, duration):
+        elapsed = (t - start).clamp_min(0)
+        fraction = (elapsed / duration).clamp(max=1)
+        return fraction, fraction * (elapsed - .5 * fraction * duration)
+
+    def straight(t, schedule):
+        distance = torch.zeros_like(t)
+        speed = torch.zeros_like(t)
+        for start, duration, change in schedule:
+            fraction, area = ramp(t, start, duration)
+            distance += change * area
+            speed += change * fraction
+        return distance, speed
+
+    t = (time - 3).clamp_min(0).minimum(first)
+    burst = 3.
+    d1, v1 = straight(t, ((0, 1, cruise), (burst, 1, peak-cruise),
+                           (burst+1+hold, 1, cruise-peak), (first-1, 1, -cruise)))
+    u = (time-3-first-pause).clamp_min(0).minimum(second)
+    arc_start = 4.
+    before, vb = straight(u.clamp(max=arc_start), ((0, 1, cruise), (3, 1, .25-cruise)))
+    angle = turn * ((u-arc_start)/turn_time).clamp(0, 1)
+    radius = .25 * turn_time / turn
+    after_time = (u-arc_start-turn_time).clamp_min(0)
+    after, va = straight(after_time, ((0, 1, cruise-.25), (second-arc_start-turn_time-1, 1, -cruise)))
+    after += .25 * after_time
+    x = d1 + before + radius*angle.sin() + after*turn.cos()
+    y = radius*(1-angle.cos()) + after*turn.sin()
+    c, s = heading.cos(), heading.sin()
+    position = torch.stack((c*x-s*y, s*x+c*y), 1)
+    speed = torch.where(u <= arc_start, vb, .25 + va)
+    velocity = torch.stack((v1*c + speed*(heading+angle).cos(), v1*s + speed*(heading+angle).sin()), 1)
+    stage = torch.ones_like(time, dtype=torch.long)
+    stage = torch.where((t >= burst) & (t < burst+2+hold), 4, stage)
+    stage = torch.where((u >= arc_start) & (u < arc_start+turn_time), 2, stage)
+    stage = torch.where(((t >= first) & (u == 0)) | (u >= second), 3, stage)
+    return position, velocity, torch.where(time <= 3, 0, stage)
+
+
+def target_lost(env):
+    path = env.pursuit
+    far = path.distance >= path.limits["lost_distance_m"]
+    if path.recovery:
+        # Update once per physics control step, before any individual reset.
+        index = path.window_index
+        closing = (path.previous_distance - path.distance) / env.step_dt
+        closing = torch.where(path.window_count == 0, 0., closing)
+        current = torch.stack((closing, path.approach_speed), 1)
+        path.window_sum += current - path.history[index]
+        path.history[index].copy_(current)
+        path.window_index = (index + 1) % len(path.history)
+        path.window_count.add_(1).clamp_(max=len(path.history))
+        path.previous_distance.copy_(path.distance)
+        mean = path.window_sum / path.window_count[:, None]
+        far &= (mean[:,0] < path.recovery["closing_speed_m_s"]) & (mean[:,1] < path.recovery["approach_speed_m_s"])
+    path.lost_steps = torch.where(far, path.lost_steps + 1, 0)
+    return path.lost_steps >= math.ceil(path.limits["lost_duration_s"] / env.step_dt)
+
+
+def target_lost_fraction(env):
+    return env.termination_manager.get_term("target_lost").float()
+
+
+def far_positive_reward_fraction(env):
+    path = env.pursuit
+    far = path.distance >= path.limits["fade_end_m"]
+    path.far_steps += far
+    path.far_positive_steps += far & (env.reward_buf > 0)
+    return path.far_positive_steps / path.far_steps.clamp_min(1)
+
+
 class Pursuit:
-    def __init__(self, env):
+    def __init__(self, env, limits=None, recovery=None):
+        self.limits = limits
+        self.recovery = recovery
+        self.lost_steps = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
+        self.far_steps = torch.zeros_like(self.lost_steps)
+        self.far_positive_steps = torch.zeros_like(self.lost_steps)
         self.table = path_table(env.device)
         self.params = torch.zeros((env.num_envs,8),device=env.device)
         self.params[:,2] = 1
+        if recovery:
+            self.maneuvers = torch.ones((env.num_envs, 9), device=env.device)
+            window = max(1, round(recovery["window_s"]/env.step_dt))
+            self.history = torch.zeros((window, env.num_envs, 2), device=env.device)
+            self.window_sum = torch.zeros_like(self.history[0])
+            self.window_count = torch.zeros_like(self.lost_steps)
+            self.previous_distance = torch.zeros_like(self.params[:,0])
+            self.window_index = 0
         self.origin = self.params[:,:2].clone()
         self.target = self.origin.clone()
         self.time_close = self.params[:,0].clone()
@@ -108,19 +195,42 @@ class Pursuit:
             sample(1606,3,6), sample(1607,.4,.6),
             turn_sign * sample(1608,math.pi/2,math.pi),
         ),1)
+        if self.recovery:
+            self.maneuvers[ids] = torch.stack((
+                sample(1610,10,14), sample(1611,10,14), sample(1606,3,6),
+                sample(1612,.25,.45), sample(1613,.55,.70), sample(1614,2,3),
+                sample(1605,-math.pi,math.pi), turn_sign*sample(1615,math.radians(60),math.radians(110)),
+                sample(1616,1.5,2.5)), 1)
+            self.history[:,ids] = 0
+            self.window_sum[ids] = 0
+            self.window_count[ids] = 0
         self.origin[ids] = positions[:,:2]
         self.target[ids] = positions[:,:2]
         self.time_close[ids] = 0
+        self.lost_steps[ids] = 0
+        self.far_steps[ids] = 0
+        self.far_positive_steps[ids] = 0
 
     def refresh(self, env):
         time = env.episode_length_buf * env.step_dt
-        delta,self.velocity,self.phase = route(self.table,time,self.params)
+        if self.recovery:
+            delta,self.velocity,self.phase = maneuver_route(time,self.maneuvers)
+            self.end_time = self.maneuvers[:,:3].sum(1) + 8
+        else:
+            delta,self.velocity,self.phase = route(self.table,time,self.params)
+            self.end_time = self.params[:,0] + 6
         robot = env.scene["robot"].data
         xy = robot.body_link_pos_w[:,self.wheels,:2].mean(1)
         self.origin = torch.where((time==0)[:,None],xy,self.origin)
         self.target = self.origin + delta
         self.error = self.target - xy
         self.distance = self.error.norm(dim=1)
+        if self.recovery:
+            velocity = robot.body_link_lin_vel_w[:,self.wheels,:2].mean(1)
+            self.approach_speed = (velocity*self.error).sum(1) / self.distance.clamp_min(1e-6)
+        if self.limits:
+            start, end = self.limits["fade_start_m"], self.limits["fade_end_m"]
+            self.positive_scale = ((end - self.distance) / (end - start)).clamp(0, 1)
         yaw = robot.heading_w
         self.command = local_command(self.error,self.velocity,yaw)
         self.command = torch.where((time<=3)[:,None],0.,self.command)

@@ -554,7 +554,7 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
     if program_document.get("id") == "follow-point-v1":
         from .follow_point import Pursuit
         if not hasattr(env, "pursuit"):
-            env.pursuit = Pursuit(env)
+            env.pursuit = Pursuit(env, program_document.get("pursuit_limits"), program_document.get("pursuit_recovery"))
         env.pursuit.reset(env, ids, positions)
     reset_traveled_distance(env, ids, positions)
 
@@ -916,10 +916,11 @@ def scenario_termination(env, program_document: dict[str, Any]) -> torch.Tensor:
         path = env.pursuit
         time = path.refresh(env)
         path.time_close += (path.distance <= .20).float() * env.step_dt
-        finished = time >= path.params[:,0] + 6
-        env.steadybot_course_complete.copy_(finished & (path.time_close >= .7*time) & (path.distance <= .20))
+        finished = time >= path.end_time
         fallen = scenario_condition(env, {"operator": "fallen"})
-        return finished | ((time >= 1.5) & fallen)
+        path.fallen = (time >= 1.5) & fallen
+        env.steadybot_course_complete.copy_(finished & ~path.fallen & (path.time_close >= .7*time) & (path.distance <= .20))
+        return finished | path.fallen
     update_traveled_distance(env)
     # Terminations run before RewardManager. Consume this frame's events here;
     # the reward callback reads the cached score without firing events twice.

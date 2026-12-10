@@ -245,7 +245,26 @@ def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
 def load_scenario_program(path: Path) -> ScenarioProgram:
     path = path.resolve()
     document = _load_inherited(path, set())
-    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s"}, "document")
+    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery"}, "document")
+    if "pursuit_limits" in document:
+        limits = document["pursuit_limits"]
+        keys = {"fade_start_m", "fade_end_m", "lost_distance_m", "lost_duration_s"}
+        if document.get("id") != "follow-point-v1" or not isinstance(limits, dict) or set(limits) != keys:
+            raise ScenarioValidationError("invalid follow-point pursuit_limits")
+        if not all(type(v) in (float, int) and math.isfinite(v) for v in limits.values()):
+            raise ScenarioValidationError("pursuit_limits must contain finite numbers")
+        if not (0 <= limits["fade_start_m"] < limits["fade_end_m"] <= limits["lost_distance_m"]
+                and limits["lost_duration_s"] > 0):
+            raise ScenarioValidationError("invalid pursuit distance thresholds or lost duration")
+    if "pursuit_recovery" in document:
+        settings = document["pursuit_recovery"]
+        keys = {"window_s", "closing_speed_m_s", "approach_speed_m_s", "full_bonus_speed_m_s",
+                "inner_radius_m", "max_penalty_refund"}
+        if ("pursuit_limits" not in document or not isinstance(settings, dict) or set(settings) != keys
+                or not all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in settings.values())
+                or settings["max_penalty_refund"] >= 1
+                or settings["inner_radius_m"] >= document["pursuit_limits"]["fade_end_m"]):
+            raise ScenarioValidationError("invalid pursuit_recovery settings")
     if document.get("schema_version") != SCHEMA_VERSION:
         raise ScenarioValidationError(
             f"unsupported schema_version {document.get('schema_version')}; expected {SCHEMA_VERSION}"

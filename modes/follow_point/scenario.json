@@ -2,6 +2,20 @@
   "schema_version": 1,
   "id": "follow-point-v1",
   "family": "drive",
+  "pursuit_recovery": {
+    "window_s": 1.0,
+    "closing_speed_m_s": 0.05,
+    "approach_speed_m_s": 0.25,
+    "full_bonus_speed_m_s": 0.6,
+    "inner_radius_m": 0.2,
+    "max_penalty_refund": 0.5
+  },
+  "pursuit_limits": {
+    "fade_start_m": 0.5,
+    "fade_end_m": 1.0,
+    "lost_distance_m": 5.0,
+    "lost_duration_s": 5.0
+  },
   "scenarios": [
     {
       "id": "follow_point",

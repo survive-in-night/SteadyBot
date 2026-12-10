@@ -240,7 +240,7 @@ def main() -> None:
             if hasattr(env, "pursuit"):
                 path = env.pursuit
                 tilt = torch.rad2deg(torch.acos((-env.scene["robot"].data.projected_gravity_b[:, 2]).clamp(-1, 1)))
-                fell = dones.bool() & (env.episode_length_buf*env.step_dt < path.params[:, 0]+6)
+                fell = dones.bool() & (env.last_episode_outcome == 4)
                 pursuit_samples.append(torch.stack((path.phase, path.distance, tilt, fell, first_episode), dim=1))
                 first_episode = first_episode & ~dones.bool()
             valid_sample = torch.ones_like(dones, dtype=torch.bool)
@@ -414,7 +414,10 @@ def main() -> None:
             episode_reward += reward
             reward_component_sum += env.reward_manager._step_reward
             done_count += dones
-            fall_count += env.termination_manager.get_term("scenario").float() + collapsed
+            if hasattr(env, "pursuit"):
+                fall_count += fell.float()
+            else:
+                fall_count += env.termination_manager.get_term("scenario").float() + collapsed
             invalid_physics_count += env.termination_manager.get_term("invalid_physics").float()
             from steadybot.training.mjlab_pipeline.scenario_runtime import scenario_success
             measured_success = scenario_success(
@@ -447,6 +450,7 @@ def main() -> None:
                 scenario_ids = env.steadybot_scenario_ids[reset_ids].cpu().tolist()
                 for offset, world_id in enumerate(ids_list):
                     completed_episode_records.append({
+                        "outcome": int(env.last_episode_outcome[world_id]),
                         "world_id": world_id,
                         "scenario": program_document["scenarios"][scenario_ids[offset]]["id"],
                         "end_step": step + 1,
@@ -689,8 +693,17 @@ def main() -> None:
     if pursuit_samples:
         samples = torch.cat(pursuit_samples)
         valid = samples[:, 4].bool()
+        report["first_episode_median_distance_m"] = float(samples[valid, 1].median())
+        from steadybot.training.mjlab_pipeline.mdp import OUTCOMES
+        first_outcomes = {}
+        for record in completed_episode_records:
+            first_outcomes.setdefault(record["world_id"], OUTCOMES[record["outcome"]])
+        report["first_episode_outcome_counts"] = {
+            name: sum(outcome == name for outcome in first_outcomes.values())
+            for name in OUTCOMES[1:]
+        }
         stages = {}
-        for stage, name in enumerate(("start", "straight", "turn", "stop")):
+        for stage, name in enumerate(("start", "straight", "turn", "stop", "burst")):
             data = samples[valid & (samples[:, 0] == stage)]
             stages[name] = {"samples": len(data)}
             if len(data):
@@ -701,6 +714,25 @@ def main() -> None:
                                     tilt_rms_deg=float(data[:, 2].square().mean().sqrt()),
                                     falls=int(data[:, 3].sum()))
         report["follow_point_first_episode"] = stages
+        if env.pursuit.recovery:
+            series = torch.stack(pursuit_samples).cpu()
+            recovery = {}
+            for stage, name in ((4, "burst"), (2, "turn")):
+                delays = []
+                exposed = 0
+                for episode in series.unbind(1):
+                    episode = episode[episode[:,4].bool()]
+                    during = (episode[:,0] == stage).nonzero().flatten()
+                    if len(during):
+                        exposed += 1
+                        after = episode[int(during[-1])+1:]
+                        close = (after[:,1] <= .20).nonzero().flatten()
+                        if len(close):
+                            delays.append(int(close[0])*env.step_dt)
+                recovery[name] = {"exposed_episodes": exposed, "returned_episodes": len(delays),
+                                  "returned_fraction": len(delays)/exposed if exposed else None,
+                                  "mean_return_time_s": sum(delays)/len(delays) if delays else None}
+            report["follow_point_recovery"] = recovery
     if args.trajectory:
         import numpy as np
         args.trajectory.parent.mkdir(parents=True, exist_ok=True)

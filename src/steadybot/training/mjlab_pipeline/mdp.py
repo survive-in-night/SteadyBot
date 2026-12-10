@@ -360,7 +360,50 @@ def torque_l2(env) -> torch.Tensor:
 
 def failure_termination_cost(env) -> torch.Tensor:
     """One-shot failure indicator normalized so its JSON weight is per event."""
+    if hasattr(env, "pursuit"):
+        outcome = episode_outcome(env)
+        return ((outcome == 3) | (outcome == 4)).float() / env.step_dt
     return env.termination_manager.terminated.float() / max(float(env.step_dt), 1.0e-6)
+
+
+OUTCOMES = ("none", "success", "route_incomplete", "target_lost", "fall",
+            "invalid_physics", "timeout", "scenario")
+
+
+def episode_outcome(env):
+    tm = env.termination_manager
+    result = torch.zeros_like(env.episode_length_buf)
+    result = torch.where(tm.time_outs, 6, result)
+    if hasattr(env, "pursuit"):
+        result = torch.where(tm.get_term("scenario"), 2, result)
+        result = torch.where(env.steadybot_course_complete, 1, result)
+        if "target_lost" in tm.active_terms:
+            result = torch.where(tm.get_term("target_lost"), 3, result)
+        result = torch.where(env.pursuit.fallen, 4, result)
+    else:
+        result = torch.where(tm.get_term("scenario"), 7, result)
+        program = env.cfg.commands["motion"].scenario_program
+        if program and program.get("family") == "stand":
+            from .scenario_runtime import scenario_condition
+            result = torch.where(tm.get_term("scenario") & scenario_condition(env, {"operator": "fallen"}), 4, result)
+    result = torch.where(tm.get_term("collapse"), 4, result)
+    return torch.where(tm.get_term("invalid_physics"), 5, result)
+
+
+def completed_episode_count(env):
+    outcome = episode_outcome(env)
+    if hasattr(env, "pursuit"):
+        env.steadybot_course_complete &= outcome == 1
+    if not hasattr(env, "last_episode_outcome"):
+        env.last_episode_outcome = torch.zeros_like(outcome)
+        env.outcome_counts = torch.zeros(len(OUTCOMES), device=outcome.device, dtype=torch.long)
+    env.last_episode_outcome = torch.where(outcome != 0, outcome, env.last_episode_outcome)
+    env.outcome_counts.scatter_add_(0, outcome, (outcome != 0).long())
+    return env.outcome_counts.sum().float().expand_as(outcome)
+
+
+def completed_outcome_fraction(env, code):
+    return (env.outcome_counts[code] / env.outcome_counts.sum().clamp_min(1)).expand_as(env.episode_length_buf)
 
 
 def camera_horizon_error(env) -> torch.Tensor:
@@ -577,7 +620,8 @@ def standing_time_reward(env) -> torch.Tensor:
         env.extras["standing_record_s"] = record * dt
         env.extras["episode_duration_s"] = env.episode_length_buf * dt
         tm = env.termination_manager
-        env.extras["physical_fall"] = tm.get_term("collapse") | tm.get_term("scenario")
+        env.extras["physical_fall"] = tm.get_term("collapse") | (
+            env.pursuit.fallen if hasattr(env, "pursuit") else tm.get_term("scenario"))
     return reward
 
 
@@ -586,7 +630,14 @@ def follow_distance(env):
 
 
 def follow_distance_quartic(env):
-    return env.pursuit.distance.pow(4)
+    path = env.pursuit
+    cost = path.distance.pow(4)
+    if path.recovery:
+        inner = path.recovery["inner_radius_m"]
+        weight = ((path.distance-inner)/(path.limits["fade_end_m"]-inner)).clamp(0, 1)
+        speed = (path.approach_speed/path.recovery["full_bonus_speed_m_s"]).clamp(-1, 1)
+        cost = cost * (1 - path.recovery["max_penalty_refund"] * weight * speed)
+    return cost
 
 
 def follow_velocity(env):
@@ -637,6 +688,13 @@ def reward_coefficients(operator, document):
 
 def scenario_reward(env, operator: str, program_document: dict, coefficients=None) -> torch.Tensor:
     """Apply the validated reward and its precomputed scenario coefficients."""
+    value = _weighted_scenario_reward(env, operator, program_document, coefficients)
+    if "pursuit_limits" in program_document:
+        return torch.where(value > 0, value * env.pursuit.positive_scale, value)
+    return value
+
+
+def _weighted_scenario_reward(env, operator, program_document, coefficients):
     if operator == "custom_counters":
         from .scenario_runtime import update_scenario_counters
         return update_scenario_counters(env, program_document)

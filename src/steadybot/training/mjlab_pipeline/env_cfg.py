@@ -143,6 +143,15 @@ def apply_scenario_program(cfg: ManagerBasedRlEnvCfg, program: ScenarioProgram) 
             params={"program_document": document},
         ),
     }
+    if "pursuit_limits" in document:
+        from .follow_point import far_positive_reward_fraction, target_lost, target_lost_fraction
+        # scenario_termination refreshes pursuit distance before this term runs.
+        cfg.terminations["target_lost"] = TerminationTermCfg(func=target_lost)
+        for metric in (target_lost_fraction, far_positive_reward_fraction):
+            cfg.metrics[metric.__name__] = MetricsTermCfg(func=metric, reduce="last")
+    else:
+        cfg.metrics.pop("target_lost_fraction", None)
+        cfg.metrics.pop("far_positive_reward_fraction", None)
     if any("timeout_s" in phase for sc in document["scenarios"] for phase in sc["phases"]):
         cfg.terminations["phase_timeout"] = TerminationTermCfg(
             func=phase_timeout, time_out=True, params={"program_document": document},
@@ -152,6 +161,11 @@ def apply_scenario_program(cfg: ManagerBasedRlEnvCfg, program: ScenarioProgram) 
         params={"program_document": document},
     )
     cfg.metrics["support_height"] = MetricsTermCfg(func=mdp.support_height)
+    cfg.metrics["completed_episode_count"] = MetricsTermCfg(func=mdp.completed_episode_count, reduce="last")
+    if document.get("id") == "follow-point-v1":
+        for code in (1, 3, 4):
+            cfg.metrics[f"completed_{mdp.OUTCOMES[code]}_fraction"] = MetricsTermCfg(
+                func=mdp.completed_outcome_fraction, params={"code": code}, reduce="last")
     cfg.metrics["joint_limit_occupancy"] = MetricsTermCfg(
         func=mdp.joint_limit_proximity_penalty
     )
