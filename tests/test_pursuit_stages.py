@@ -121,10 +121,29 @@ def test_reach_trajectories_and_mastery():
                           action_manager=SimpleNamespace(action=vel, prev_action=vel))
     path = SimpleNamespace(distance=zero + 1.6, velocity=vel[:, :2], end_time=zero + 30,
                            command=vel, stationary=settings["stationary_target"], fallen=zero.bool())
-    stage = PursuitStages(env, settings["group_weights"], adaptive_reach=True)
+    stage = PursuitStages(env, settings["group_weights"], adaptive_reach=settings["adaptive_reach_rewards"])
     stage.start_distance.fill_(1.6)
     stage.best_distance.fill_(1.6)
     stage.previous_angle[2] = math.pi
+    # Same bearing and forward speed as the dashboard, only closing speed varies.
+    data.heading_w.fill_(math.radians(62))
+    vel[:, 0] = .41
+    path.distance.fill_(2.14)
+    path.error = torch.stack((path.distance, zero), dim=1)
+    path.approach_speed = torch.tensor([.36, .12, .08, 0., -.1, .36])
+    probe = PursuitStages(env, settings["group_weights"], adaptive_reach=settings["adaptive_reach_rewards"])
+    for mix in (0., 1.):
+        probe.mix = mix
+        probe.previous_angle.fill_(math.radians(62))
+        probe.best_distance = path.distance + path.approach_speed * env.step_dt
+        probe.best_distance[-1] = 2.0  # Retracing an already rewarded stretch.
+        probe.update(env, path, zero + 4)
+        tracking = sum(probe.groups.values()) - probe.groups["balance"]
+        assert tracking[0] > tracking[1] > tracking[2] > 0 > tracking[3]
+        assert tracking[4] < 0 and tracking[-1] < tracking[0]
+    data.heading_w.zero_()
+    vel.zero_()
+    path.distance.fill_(1.6)
     sums = torch.zeros(2, 6)
     finished = zero.bool()
     for i in range(1, 1501):

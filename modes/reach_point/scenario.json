@@ -1,5 +1,5 @@
 {
-  "adaptive_reach_rewards": true,
+  "adaptive_reach_rewards": "progress_v2",
   "full_speed_distance_m": 2.0,
   "extends": "../follow_point_v2/scenario.json",
   "target_spawn_radius_m": [

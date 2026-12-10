@@ -164,13 +164,22 @@ class PursuitStages:
                 self.useful_start |= (at_five & upright & (self.start_distance - radius >= .5)) | (completed & (time <= 5))
                 desired = .08 + .77 * ((radius - stationary["radius_m"]) / .8).clamp(0, 1)
                 speed_match = 1 - 2 * ((path.approach_speed - desired).abs() / desired).clamp(max=1)
+                progress_reward = (gain / (.4 * env.step_dt)).clamp(0, 1) - .8
+                if self.adaptive_reach == "progress_v2":
+                    # Pay for newly covered metres. Fade the idle cost over the
+                    # first 8 cm/s instead of subtracting it at cruising speed.
+                    fresh_speed = gain / env.step_dt
+                    idle = (1 - fresh_speed / .08).clamp(0, 1)
+                    progress_reward = (fresh_speed / .85).clamp(max=1) - .8 * idle
+                    speed_match = 1 - ((path.approach_speed - desired).abs() / desired)
+                    speed_match = (speed_match - idle).clamp(-1, 1)
                 # A reverse approach cannot earn forward-speed credit.
                 speed_match = torch.minimum(speed_match, (speed / desired).clamp(-1, 1))
                 movement = torch.where(inside, torch.where(stopped & new_hold, 1., -1.),
                                        torch.where(angle > math.pi / 2, turning - 1, speed_match))
                 direction = torch.where(inside, 0., turn)
                 pursuit = torch.where(inside, torch.where(new_hold, 1., -.8),
-                                      (gain / (.4 * env.step_dt)).clamp(0, 1) - .8)
+                                      progress_reward)
                 delta = self.mix * self.weights["movement"][self.stage - 1]
                 raw = dict(balance=balance, movement=movement, direction=direction,
                            pursuit=pursuit, smoothness=smoothness)

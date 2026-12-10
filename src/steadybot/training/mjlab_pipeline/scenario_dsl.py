@@ -265,7 +265,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 or not 0 <= radius[0] <= radius[1]):
             raise ScenarioValidationError("target_spawn_radius_m requires [minimum, maximum] in metres")
     if "adaptive_reach_rewards" in document and (
-        type(document["adaptive_reach_rewards"]) is not bool
+        (type(document["adaptive_reach_rewards"]) is not bool and document["adaptive_reach_rewards"] != "progress_v2")
         or not {"stationary_target", "group_weights"} <= document.keys()
     ):
         raise ScenarioValidationError("adaptive_reach_rewards requires stationary_target and group_weights")
