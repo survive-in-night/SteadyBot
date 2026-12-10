@@ -107,6 +107,10 @@ def test_pursuit_rewards_and_terminal_transition_in_ppo_wrapper():
     try:
         wrapped = RslRlVecEnvWrapper(env)
         path = env.pursuit
+        assert ((path.distance >= .2) & (path.distance <= .6)).all()
+        assert env.scene["robot"].data.heading_w.std() > .1
+        offsets = path.spawn_offset.clone()
+        path.origin.copy_(env.scene["robot"].data.body_link_pos_w[:, path.wheels, :2].mean(1))
         # Tiny clearance keeps the sampled distance above each inclusive
         # threshold despite substep motion of the simulated wheels.
         path.origin[:, 0] += torch.tensor([0, .75, 1.001, 2, 5.001], device=device)
@@ -140,6 +144,8 @@ def test_pursuit_rewards_and_terminal_transition_in_ppo_wrapper():
         assert not extras["time_outs"][-1]
         assert torch.equal(env.steadybot_episode_counters[:4], episodes[:4])
         assert env.steadybot_episode_counters[-1] > episodes[-1]
+        torch.testing.assert_close(path.spawn_offset[:4], offsets[:4])
+        assert not torch.equal(path.spawn_offset[-1], offsets[-1])
         assert path.lost_steps.count_nonzero() == 0
         assert extras["log"]["Episode_Metrics/target_lost_fraction"] == 1
         assert extras["log"]["Episode_Metrics/far_positive_reward_fraction"] == 0

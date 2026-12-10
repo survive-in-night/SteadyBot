@@ -1,6 +1,7 @@
 {
   "extends": "../follow_point/scenario.json",
   "observe_target_bearing": false,
+  "vary_early_routes": true,
   "group_weights": {
     "balance": [
       0.35,

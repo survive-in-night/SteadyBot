@@ -245,7 +245,15 @@ def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
 def load_scenario_program(path: Path) -> ScenarioProgram:
     path = path.resolve()
     document = _load_inherited(path, set())
-    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture"}, "document")
+    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m"}, "document")
+    if "target_spawn_radius_m" in document:
+        radius = document["target_spawn_radius_m"]
+        if (document.get("id") != "follow-point-v1" or not isinstance(radius, list) or len(radius) != 2
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in radius)
+                or not 0 <= radius[0] <= radius[1]):
+            raise ScenarioValidationError("target_spawn_radius_m requires [minimum, maximum] in metres")
+    if "vary_early_routes" in document and (type(document["vary_early_routes"]) is not bool or "group_weights" not in document):
+        raise ScenarioValidationError("vary_early_routes requires a staged scenario and a boolean")
     if "leg_posture" in document:
         p = document["leg_posture"]
         if not (isinstance(p, dict) and set(p) == {"weight","neutral_deg","maneuver_deg"} and all(type(v) in (float,int) and math.isfinite(v) for v in p.values()) and 0 <= p["weight"] <= 1 and 0 <= p["neutral_deg"] < p["maneuver_deg"] <= 10 and "group_weights" in document):

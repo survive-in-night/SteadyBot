@@ -554,10 +554,10 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
     if program_document.get("id") == "follow-point-v1":
         from .follow_point import Pursuit
         if not hasattr(env, "pursuit"):
-            env.pursuit = Pursuit(env, program_document.get("pursuit_limits"), program_document.get("pursuit_recovery"))
+            env.pursuit = Pursuit(env, program_document.get("pursuit_limits"), program_document.get("pursuit_recovery"), program_document.get("target_spawn_radius_m"))
             if "group_weights" in program_document:
                 from .pursuit_stages import PursuitStages
-                env.pursuit.stages = PursuitStages(env, program_document["group_weights"], program_document.get("leg_posture"))
+                env.pursuit.stages = PursuitStages(env, program_document["group_weights"], program_document.get("leg_posture"), program_document.get("vary_early_routes", False))
         env.pursuit.reset(env, ids, positions, orientations)
     reset_traveled_distance(env, ids, positions)
 

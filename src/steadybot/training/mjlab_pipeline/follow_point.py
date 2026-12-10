@@ -159,7 +159,8 @@ def far_positive_reward_fraction(env):
 
 
 class Pursuit:
-    def __init__(self, env, limits=None, recovery=None):
+    def __init__(self, env, limits=None, recovery=None, spawn_radius=None):
+        self.spawn_radius = spawn_radius
         self.limits = limits
         self.recovery = recovery
         self.lost_steps = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
@@ -177,6 +178,7 @@ class Pursuit:
             self.previous_distance = torch.zeros_like(self.params[:,0])
             self.window_index = 0
         self.origin = self.params[:,:2].clone()
+        self.spawn_offset = torch.zeros_like(self.origin)
         self.target = self.origin.clone()
         self.time_close = self.params[:,0].clone()
         self.wheels, _ = env.scene["robot"].find_bodies(("left_wheel","right_wheel"),preserve_order=True)
@@ -210,10 +212,14 @@ class Pursuit:
             self.history[:,ids] = 0
             self.window_sum[ids] = 0
             self.window_count[ids] = 0
-        self.origin[ids] = positions[:,:2]
+        if self.spawn_radius is not None:
+            angle = sample(1617, -math.pi, math.pi)
+            radius = sample(1618, *self.spawn_radius)
+            self.spawn_offset[ids] = radius[:, None] * torch.stack((angle.cos(), angle.sin()), 1)
+        self.origin[ids] = positions[:,:2] + self.spawn_offset[ids]
         if hasattr(self, "stages"):
             self.stages.assign(env, ids, self, sample, orientations)
-        self.target[ids] = positions[:,:2]
+        self.target[ids] = self.origin[ids]
         self.time_close[ids] = 0
         self.lost_steps[ids] = 0
         self.far_steps[ids] = 0
@@ -229,7 +235,7 @@ class Pursuit:
             self.end_time = self.params[:,0] + 6
         robot = env.scene["robot"].data
         xy = robot.body_link_pos_w[:,self.wheels,:2].mean(1)
-        self.origin = torch.where((time==0)[:,None],xy,self.origin)
+        self.origin = torch.where((time==0)[:,None],xy + self.spawn_offset,self.origin)
         self.target = self.origin + delta
         self.error = self.target - xy
         self.distance = self.error.norm(dim=1)

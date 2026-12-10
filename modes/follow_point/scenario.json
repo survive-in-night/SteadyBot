@@ -3,6 +3,7 @@
   "id": "follow-point-v1",
   "family": "drive",
   "observe_target_bearing": true,
+  "target_spawn_radius_m": [0.20, 0.60],
   "pursuit_recovery": {
     "burst_ramp_s": 0.3,
     "burst_min_m_s": 1.0,
@@ -55,7 +56,7 @@
         "rotation_deg": [
           0,
           0,
-          0
+          [-180, 0, 180]
         ],
         "linear_velocity": [
           0,

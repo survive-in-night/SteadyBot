@@ -13,7 +13,8 @@ def leg_posture_cost(roll_deg, commanded_yaw, recovery_time, settings):
 
 
 class PursuitStages:
-    def __init__(self, env, weights, posture=None):
+    def __init__(self, env, weights, posture=None, vary_early_routes=False):
+        self.vary_early_routes = vary_early_routes
         self.posture = posture
         self.recovery_time = torch.zeros_like(env.episode_length_buf, dtype=torch.float)
         if posture:
@@ -75,6 +76,15 @@ class PursuitStages:
                 ),
             ),
         )
+        if self.vary_early_routes:
+            early = stage <= 2
+            # Keep approach routes in front during the introductory lessons.
+            spread = torch.where(stage == 1, math.pi / 6, math.pi / 3)
+            m[:, 6] += torch.where(early, sample(1720, -1, 1) * spread, 0.)
+            m[:, 4] += torch.where(early, sample(1721, 0., .12), 0.)
+            bend = sample(1722, -math.pi / 6, math.pi / 6)
+            m[:, 7] = torch.where((stage == 1) & (sample(1723, 0, 1) > .25), bend, m[:, 7])
+            m[:, 0] = torch.where(early, sample(1724, 7., 14.), m[:, 0])
         path.maneuvers[ids] = m
 
     def update(self, env, path, time):
