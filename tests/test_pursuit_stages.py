@@ -105,3 +105,57 @@ def test_leg_posture_allows_both_directions_in_turns_and_after_external_push():
     for yaw in (-1., 1.):
         assert not leg_posture_cost(angles, zeros + yaw, zeros, cfg).any()
     assert not leg_posture_cost(angles, zeros, zeros + .6, cfg).any()
+
+def test_reach_trajectories_and_mastery():
+    import math
+    settings = json.loads(Path("modes/reach_point/scenario.json").read_text())
+    # Successful drive, idle, useful turn, transverse motion, rocking, repeated entries.
+    zero = torch.zeros(6)
+    vel = torch.zeros(6, 3)
+    gravity = torch.stack((zero, zero, zero - 1), dim=1)
+    data = SimpleNamespace(heading_w=zero.clone(), projected_gravity_b=gravity,
+                           root_link_lin_vel_b=vel, root_link_lin_vel_w=vel,
+                           root_link_ang_vel_b=torch.zeros_like(vel))
+    env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)}, step_dt=.02,
+                          num_envs=6, device="cpu", episode_length_buf=torch.ones(6, dtype=torch.long),
+                          action_manager=SimpleNamespace(action=vel, prev_action=vel))
+    path = SimpleNamespace(distance=zero + 1.6, velocity=vel[:, :2], end_time=zero + 30,
+                           command=vel, stationary=settings["stationary_target"], fallen=zero.bool())
+    stage = PursuitStages(env, settings["group_weights"], adaptive_reach=True)
+    stage.start_distance.fill_(1.6)
+    stage.best_distance.fill_(1.6)
+    stage.previous_angle[2] = math.pi
+    sums = torch.zeros(2, 6)
+    finished = zero.bool()
+    for i in range(1, 1501):
+        t = i * env.step_dt
+        previous = path.distance.clone()
+        path.distance[0] = max(.18, 1.6 - .7*t)
+        path.distance[4] = 1.6 + .1*math.sin(4*t)
+        path.distance[5] = max(.18, 1.6 - .7*t) if t < 2 else .2 + .03*math.sin(4*t)
+        path.approach_speed = (previous - path.distance) / env.step_dt
+        vel[:, 0] = path.approach_speed
+        vel[3, 0] = .7
+        data.heading_w[2] = max(0., math.pi - t)
+        data.root_link_ang_vel_b[2, 2] = -1 if t < math.pi else 0
+        path.error = torch.stack((path.distance, zero), dim=1)
+        done = stage.update(env, path, zero + t)
+        total = sum(stage.groups.values())
+        tracking = total - stage.groups["balance"]
+        sums += torch.stack((total, tracking)) * ~finished * env.step_dt
+        finished |= done
+        if i == 30:
+            assert stage.groups["direction"][2] > 0
+    assert finished.tolist() == [True, False, False, False, False, False]
+    assert (sums[:, :1] > sums[:, 1:]).all()
+    assert (sums[:, 1] < 0).all()
+    assert stage.useful_start[0]
+    ids = torch.arange(2048)
+    env.episode_length_buf = ids + 1
+    stage.useful_start = torch.ones_like(ids, dtype=torch.bool)
+    stage.record(env, ids[:1024])
+    stage.record(env, ids[1024:])
+    assert stage.start_rate == 1 and stage.pending_mix == .1 and stage.mix == 0
+    stage.useful_start.zero_()
+    stage.record(env, ids)
+    assert stage.pending_mix == 0

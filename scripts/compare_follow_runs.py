@@ -44,6 +44,11 @@ def load_report(run, iteration):
 def values(report):
     world_count = report["num_independent_worlds"]
     outcomes = report["first_episode_outcome_counts"]
+    if reach := report.get("reach_point_first_episode"):
+        first = reach["mean_first_entry_s_among_successes"]
+        approach = reach.get("mean_far_approach_m_s")
+        return [str(outcomes["success"]), str(outcomes["fall"]), f"{first:.2f}" if first is not None else "—",
+                f"{reach['exited_after_entry']}/{reach['entered']}", f"{approach:.3f}" if approach is not None else "—"]
     phases = report["follow_point_first_episode"]
     result = [outcomes[key] / world_count * 100 for key in ("success", "fall", "target_lost")]
     result.extend([report["first_episode_median_distance_m"], 100 * report["first_episode_reverse_fraction"],
@@ -79,6 +84,11 @@ def main():
                 break
             time.sleep(45)
         a, b = reports
+        if "reach_point_first_episode" in a:
+            title = "# ReachPoint A/B\n\n"
+            header = ("128 одинаковых стартов, seed 742. Успех требует двух секунд удержания.\n\n"
+                      "| Итераций | Модель | Успехов | Падений | До входа у успешных, с | Выехали / вошли | Сближение вдали, м/с |\n"
+                      "|---:|:---|---:|---:|---:|---:|---:|\n")
         for key in ("initial_state", "effective_overlay", "num_independent_worlds", "seed", "steps", "step_dt_s"):
             if a[key] != b[key]:
                 raise ValueError(f"Unmatched {key} at {iteration}")

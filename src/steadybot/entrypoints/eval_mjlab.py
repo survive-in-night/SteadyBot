@@ -272,7 +272,10 @@ def main() -> None:
                     if step * env.step_dt >= 1.12:
                         hold = torch.where(alive & (tilt <= 3), hold + 1, 0)
                         recovery_steps = torch.where((recovery_steps < 0) & (hold >= round(.2/env.step_dt)), step, recovery_steps)
-                pursuit_samples.append(torch.stack((path.phase, path.distance, tilt, fell, first_episode, reverse, roll), dim=1))
+                columns = [path.phase, path.distance, tilt, fell, first_episode, reverse, roll]
+                if path.stationary:
+                    columns.append(path.approach_speed)
+                pursuit_samples.append(torch.stack(columns, dim=1))
                 first_episode = first_episode & ~dones.bool()
             valid_sample = torch.ones_like(dones, dtype=torch.bool)
             robot = env.scene["robot"]
@@ -753,6 +756,21 @@ def main() -> None:
                                     tilt_rms_deg=float(data[:, 2].square().mean().sqrt()),
                                     falls=int(data[:, 3].sum()))
         report["follow_point_first_episode"] = stages
+        if env.pursuit.stationary:
+            series = torch.stack(pursuit_samples)
+            active = series[:, :, 4].bool()
+            inside = active & (series[:, :, 1] <= env.pursuit.stationary["radius_m"])
+            entered = inside.any(dim=0)
+            exited = (inside[:-1] & active[1:] & ~inside[1:]).any(dim=0)
+            success_ids = [i for i, outcome in first_outcomes.items() if outcome == "success"]
+            first_entry_s = (inside.int().argmax(dim=0) + 1) * env.step_dt
+            far = active & (series[:, :, 1] >= 1.)
+            report["reach_point_first_episode"] = {
+                "mean_far_approach_m_s": float(series[:, :, 7][far].mean()) if far.any() else None,
+                "entered": int(entered.sum()), "exited_after_entry": int(exited.sum()),
+                "exit_fraction_among_entered": float(exited.sum() / entered.sum()) if entered.any() else None,
+                "mean_first_entry_s_among_successes": float(first_entry_s[success_ids].mean()) if success_ids else None,
+            }
         if env.pursuit.recovery:
             series = torch.stack(pursuit_samples).cpu()
             recovery = {}

@@ -1,0 +1,140 @@
+{
+  "seed": 42,
+  "logger": "tensorboard",
+  "live_view": {
+    "enabled": true,
+    "backend": "viser",
+    "sample_envs": 16,
+    "fps": 10,
+    "auto_open": true
+  },
+  "adaptive": {
+    "enabled": false,
+    "num_envs": 8192,
+    "minimum_envs": 16,
+    "maximum_envs": 4096,
+    "alignment": 8,
+    "headroom_fraction": 0.15,
+    "headroom_mib": 512
+  },
+  "environment": {
+    "num_envs": 8192,
+    "episode_length_s": 30.0
+  },
+  "simulation": {
+    "timestep": 0.002,
+    "decimation": 10,
+    "iterations": 20,
+    "ls_iterations": 10,
+    "nconmax": 48,
+    "njmax": 512
+  },
+  "ppo": {
+    "learning_rate": 5e-05,
+    "rollout_steps": 48,
+    "update_epochs": 3,
+    "num_mini_batches": 32,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_epsilon": 0.1,
+    "entropy_coefficient": 0.0,
+    "value_coefficient": 1.0,
+    "initial_action_std": 0.18,
+    "minimum_action_std": 0.02,
+    "maximum_action_std": 0.3,
+    "max_iterations": 10000,
+    "checkpoint_every": 25,
+    "schedule": "fixed"
+  },
+  "rewards": {
+    "camera_horizon": 8.0,
+    "angular_stability": 2.5,
+    "vertical_stability": 3.0,
+    "planar_drift": 2.5,
+    "leg_symmetry": 2.0,
+    "attitude_l2": -40.0,
+    "angular_motion_l2": -2.0,
+    "vertical_motion_l2": -4.0,
+    "planar_motion_l2": -7.0,
+    "leg_asymmetry_l2": -4.0,
+    "custom_counters": 1.0,
+    "failure_termination": -50.0,
+    "linear_acceleration_l2": -0.35,
+    "linear_jerk_l2": -0.15,
+    "unintended_airborne": -3.0,
+    "action_rate": -0.75,
+    "torque": -0.002,
+    "support_height": 6.0,
+    "collapse": -100.0,
+    "joint_limit": -2.0,
+    "velocity_tracking": 0.2,
+    "yaw_tracking": 0.1,
+    "yaw_rate_error_l2": -2.0
+  },
+  "actuator": {
+    "delay_steps": 1,
+    "dead_zone": 0.02,
+    "response_time_s": 0.015,
+    "max_slew_nm_s": 20.0,
+    "battery_sag_fraction": 0.08,
+    "viscous_friction_nm_s_rad": 0.01,
+    "coulomb_friction_nm": 0.015,
+    "stribeck_friction_nm": 0.01,
+    "stribeck_speed_rad_s": 0.5,
+    "backlash_rad": 0.002,
+    "hip_roll_torque_limit_nm": 1.5,
+    "hip_roll_soft_limit_rad": 0.1396263402,
+    "hip_roll_hard_limit_rad": 0.1745329252,
+    "hip_roll_damping": 0.03,
+    "hip_roll_armature": 0.001
+  },
+  "randomization": {
+    "strength_range": [
+      0.75,
+      1.15
+    ],
+    "battery_range": [
+      0.8,
+      1.05
+    ],
+    "response_time_scale_range": [
+      0.5,
+      2.0
+    ],
+    "dead_zone_range": [
+      0.0,
+      0.08
+    ],
+    "thermal_scale_range": [
+      0.82,
+      1.0
+    ],
+    "delay_jitter_steps": [
+      0,
+      1
+    ]
+  },
+  "commands": {
+    "vx_range": [
+      0.0,
+      0.0
+    ],
+    "vy_range": [
+      0.0,
+      0.0
+    ],
+    "yaw_rate_range": [
+      0.0,
+      0.0
+    ],
+    "standing_fraction": 1.0,
+    "resampling_time_range": [
+      4.0,
+      8.0
+    ]
+  },
+  "observations": {
+    "requested_action_history": true,
+    "actor_architecture": "spatial_stand_transformer"
+  }
+}

@@ -712,6 +712,11 @@ class ViserLiveViewer:
                         f"Command {frame['command'][selected,0]:+.2f} m/s | "
                         f"Turn {frame['command'][selected,2]:+.2f} rad/s | "
                         f"Target bearing {bearing_deg:+.0f}°</p>")
+        if "reach_speed_weight" in frame:
+            signals += (f"<p>Progress weight {frame['reach_progress_weight'][selected]:.2f} | "
+                        f"Speed weight {frame['reach_speed_weight'][selected]:.2f} | "
+                        f"Useful starts {frame['reach_start_rate'][0]:.1%} | "
+                        f"Optimizer LR {frame['optimizer_lr'][0]:.2g}</p>")
         if "goal_phase" in frame:
             phase = ("start", "straight", "turn", "stop", "burst")[int(frame["goal_phase"][selected])]
             signals += (f"<p>{phase} | Target {frame['goal_speed'][selected]:.2f} m/s"

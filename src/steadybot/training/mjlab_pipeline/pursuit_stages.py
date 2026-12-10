@@ -13,7 +13,7 @@ def leg_posture_cost(roll_deg, commanded_yaw, recovery_time, settings):
 
 
 class PursuitStages:
-    def __init__(self, env, weights, posture=None, vary_early_routes=False):
+    def __init__(self, env, weights, posture=None, vary_early_routes=False, adaptive_reach=False):
         self.vary_early_routes = vary_early_routes
         self.posture = posture
         self.recovery_time = torch.zeros_like(env.episode_length_buf, dtype=torch.float)
@@ -34,6 +34,14 @@ class PursuitStages:
             (round(0.3 / env.step_dt), env.num_envs), device=env.device
         )
         self.index = 0
+        self.adaptive_reach = adaptive_reach
+        if adaptive_reach:
+            self.start_distance = torch.zeros_like(self.previous_angle)
+            self.best_distance = torch.zeros_like(self.previous_angle)
+            self.best_hold = torch.zeros_like(self.good)
+            self.useful_start = torch.zeros_like(self.good, dtype=torch.bool)
+            self.mix = self.pending_mix = self.start_rate = 0.
+            self.mastery_window = [0, 0]
 
     def assign(self, env, ids, path, sample, orientations):
         level = self.level if env.cfg.auto_reset else 4
@@ -53,6 +61,13 @@ class PursuitStages:
         # World-space trajectories originate at the yaw written by the reset event.
         w, x, y, z = orientations.unbind(1)
         yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+        if self.adaptive_reach:
+            offset = path.spawn_offset[ids]
+            self.best_distance[ids] = self.start_distance[ids] = offset.norm(dim=1)
+            relative = torch.atan2(offset[:, 1], offset[:, 0]) - yaw
+            self.previous_angle[ids] = torch.atan2(relative.sin(), relative.cos()).abs()
+            self.best_hold[ids] = 0
+            self.useful_start[ids] = False
         m[:, 6] = yaw + torch.where(stage <= 2, 0.0, m[:, 6])
         m[:, 3] = torch.where(
             stage == 1,
@@ -137,6 +152,33 @@ class PursuitStages:
             holding = inside & stopped & ~path.fallen
             self.good = torch.where(holding, self.good + 1, 0)
             success = self.good >= math.ceil(stationary["hold_s"] / env.step_dt)
+            if self.adaptive_reach:
+                threshold = math.ceil(stationary["hold_s"] / env.step_dt)
+                gain = (self.best_distance - radius).clamp_min(0)
+                self.best_distance = torch.minimum(self.best_distance, radius)
+                new_hold = self.good > self.best_hold
+                completed = success & (self.best_hold < threshold)
+                self.best_hold = torch.maximum(self.best_hold, self.good)
+                at_five = (time >= 5 - 1e-5) & (time < 5 + env.step_dt - 1e-5)
+                upright = -data.projected_gravity_b[:, 2] > math.cos(math.radians(20))
+                self.useful_start |= (at_five & upright & (self.start_distance - radius >= .5)) | (completed & (time <= 5))
+                desired = .08 + .77 * ((radius - stationary["radius_m"]) / .8).clamp(0, 1)
+                speed_match = 1 - 2 * ((path.approach_speed - desired).abs() / desired).clamp(max=1)
+                # A reverse approach cannot earn forward-speed credit.
+                speed_match = torch.minimum(speed_match, (speed / desired).clamp(-1, 1))
+                movement = torch.where(inside, torch.where(stopped & new_hold, 1., -1.),
+                                       torch.where(angle > math.pi / 2, turning - 1, speed_match))
+                direction = torch.where(inside, 0., turn)
+                pursuit = torch.where(inside, torch.where(new_hold, 1., -.8),
+                                      (gain / (.4 * env.step_dt)).clamp(0, 1) - .8)
+                delta = self.mix * self.weights["movement"][self.stage - 1]
+                raw = dict(balance=balance, movement=movement, direction=direction,
+                           pursuit=pursuit, smoothness=smoothness)
+                self.groups = {name: self.weights[name][self.stage - 1] * value.clamp(-1, 1)
+                               for name, value in raw.items()}
+                self.groups["movement"] += delta * movement.clamp(-1, 1)
+                self.groups["pursuit"] += completed.float() / env.step_dt - delta * pursuit
+                return success
             progress = (path.approach_speed / .4).clamp(-1, 1)
             credit = torch.where(inside, 1., torch.maximum(progress.clamp_min(0), turning))
             # Positive closing speed already measures progress. Compensate for
@@ -183,6 +225,19 @@ class PursuitStages:
         return (self.samples > 0) & (self.good >= threshold * self.samples) & end_ok
 
     def record(self, env, ids):
+        if self.adaptive_reach:
+            ids = ids[env.episode_length_buf[ids] > 0]
+            while len(ids):
+                count = min(len(ids), 2048 - self.mastery_window[0])
+                self.mastery_window[0] += count
+                self.mastery_window[1] += int(self.useful_start[ids[:count]].sum())
+                ids = ids[count:]
+                if self.mastery_window[0] == 2048:
+                    self.start_rate = self.mastery_window[1] / 2048
+                    target = min(1., max(0., (self.start_rate - .4) / .4))
+                    self.pending_mix += min(.1, max(-.1, target - self.pending_mix))
+                    self.mastery_window = [0, 0]
+            return
         ids = ids[(self.stage[ids] == self.level) & (env.episode_length_buf[ids] > 0)]
         if not len(ids):
             return

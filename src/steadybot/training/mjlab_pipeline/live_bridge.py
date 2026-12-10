@@ -387,6 +387,13 @@ class LiveTrainingBridge:
             path = self.env.pursuit
             if hasattr(path, "stages"):
                 fields["leg_roll_deg"] = self.env.scene["robot"].data.joint_pos[ids][:, path.stages.roll_ids].mean(1).rad2deg() if path.stages.posture else torch.zeros_like(path.stages.stage[ids])
+                if path.stages.adaptive_reach:
+                    stages = path.stages
+                    delta = stages.mix * stages.weights["movement"][stages.stage[ids] - 1]
+                    fields["reach_speed_weight"] = stages.weights["movement"][stages.stage[ids] - 1] + delta
+                    fields["reach_progress_weight"] = stages.weights["pursuit"][stages.stage[ids] - 1] - delta
+                    fields["reach_start_rate"] = torch.tensor([stages.start_rate], device=self.env.device)
+                    fields["optimizer_lr"] = torch.tensor([getattr(stages, "learning_rate", float("nan"))], device=self.env.device)
                 fields["training_stage"] = path.stages.stage[ids]
                 fields["forward_speed"] = self.env.scene["robot"].data.root_link_lin_vel_b[ids,0]
             fields["goal_xy"] = path.target[ids]

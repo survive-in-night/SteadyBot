@@ -88,6 +88,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if self.live_bridge is not None:
                 self.live_bridge.ppo_update_ms = (time.perf_counter() - started) * 1000.0
             result["learning_rate"] = float(self.alg.optimizer.param_groups[0]["lr"])
+            stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
+            if stages is not None and stages.adaptive_reach:
+                result["reach_speed_mix"] = stages.mix
+                result["reach_useful_start_rate"] = stages.start_rate
+                stages.mix = stages.pending_mix
+                stages.learning_rate = result["learning_rate"]
             return result
 
         self.alg.update = update_with_metrics
@@ -160,6 +166,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         stages = getattr(getattr(self._steadybot_training_env.unwrapped,"pursuit",None),"stages",None)
         if stages is not None:
             checkpoint_infos["pursuit_curriculum"] = (stages.level, stages.window.copy(), stages.streak)
+            if stages.adaptive_reach:
+                checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, stages.mastery_window.copy())
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
             "lr_decay": self.lr_decay,
@@ -240,6 +248,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if state := infos.get("pursuit_curriculum"):
             stages = self._steadybot_training_env.unwrapped.pursuit.stages
             stages.level, stages.window, stages.streak = state
+            if stages.adaptive_reach and "reach_mastery" in infos:
+                stages.mix, stages.pending_mix, stages.start_rate, stages.mastery_window = infos["reach_mastery"]
         if self.lr_decay and infos.get("lr_decay") == self.lr_decay:
             self.lr_decay_updates = int(infos["lr_decay_updates"])
         if "torch_rng_state" in infos:

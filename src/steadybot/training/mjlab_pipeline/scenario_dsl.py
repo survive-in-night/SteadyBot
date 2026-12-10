@@ -245,7 +245,7 @@ def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
 def load_scenario_program(path: Path) -> ScenarioProgram:
     path = path.resolve()
     document = _load_inherited(path, set())
-    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m"}, "document")
+    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m", "adaptive_reach_rewards"}, "document")
     if "stationary_target" in document:
         goal = document["stationary_target"]
         if (document.get("id") != "follow-point-v1" or "group_weights" not in document or not isinstance(goal, dict)
@@ -264,6 +264,11 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 or not all(type(v) in (int, float) and math.isfinite(v) for v in radius)
                 or not 0 <= radius[0] <= radius[1]):
             raise ScenarioValidationError("target_spawn_radius_m requires [minimum, maximum] in metres")
+    if "adaptive_reach_rewards" in document and (
+        type(document["adaptive_reach_rewards"]) is not bool
+        or not {"stationary_target", "group_weights"} <= document.keys()
+    ):
+        raise ScenarioValidationError("adaptive_reach_rewards requires stationary_target and group_weights")
     if "vary_early_routes" in document and (type(document["vary_early_routes"]) is not bool or "group_weights" not in document):
         raise ScenarioValidationError("vary_early_routes requires a staged scenario and a boolean")
     if "leg_posture" in document:
