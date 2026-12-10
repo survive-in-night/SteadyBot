@@ -159,7 +159,8 @@ def far_positive_reward_fraction(env):
 
 
 class Pursuit:
-    def __init__(self, env, limits=None, recovery=None, spawn_radius=None):
+    def __init__(self, env, limits=None, recovery=None, spawn_radius=None, stationary=None):
+        self.stationary = stationary
         self.spawn_radius = spawn_radius
         self.limits = limits
         self.recovery = recovery
@@ -227,7 +228,12 @@ class Pursuit:
 
     def refresh(self, env):
         time = env.episode_length_buf * env.step_dt
-        if self.recovery:
+        if self.stationary:
+            delta = torch.zeros_like(self.origin)
+            self.velocity = delta
+            self.end_time = torch.full_like(time, self.stationary["deadline_s"])
+            self.phase = torch.ones_like(env.episode_length_buf)
+        elif self.recovery:
             delta,self.velocity,self.phase = maneuver_route(time,self.maneuvers,self.recovery.get("burst_ramp_s", 1.0))
             self.end_time = self.maneuvers[:,:3].sum(1) + 8
         else:
@@ -247,5 +253,14 @@ class Pursuit:
             self.positive_scale = ((end - self.distance) / (end - start)).clamp(0, 1)
         yaw = robot.heading_w
         self.command = local_command(self.error,self.velocity,yaw)
-        self.command = torch.where((time<=3)[:,None],0.,self.command)
+        if self.stationary:
+            inside = self.distance <= self.stationary["radius_m"]
+            # Brake towards the edge of the stopping zone.
+            remaining = (self.distance - self.stationary["radius_m"]).clamp_min(0.)
+            self.command[:, 0] *= ((remaining + self.stationary["max_speed_m_s"] / 1.4)
+                                   / self.distance.clamp_min(1e-6)).clamp(max=1.)
+            self.command = torch.where(inside[:, None], 0., self.command)
+            self.phase = torch.where(inside, 3, 1)
+        else:
+            self.command = torch.where((time<=3)[:,None],0.,self.command)
         return time

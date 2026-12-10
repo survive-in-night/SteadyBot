@@ -328,7 +328,7 @@ def main() -> None:
         destination = log_root / run_name / "scenario.json"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
-        if "group_weights" in snapshot:
+        if "group_weights" in snapshot or overlay.get("observations", {}).get("actor_architecture") == "spatial_stand_transformer":
             destination.with_name("training.json").write_text(json.dumps(overlay, indent=2), encoding="utf-8")
         if args.task_id.split("-")[1] == "FollowPoint":
             import hashlib

@@ -91,6 +91,8 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
     architecture = overlay.get("observations", {}).get("actor_architecture", "mlp")
     if architecture == "recurrent_transformer":
         agent_cfg.actor.class_name = "steadybot.training.mjlab_pipeline.transformer:RecurrentTransformer"
+    elif architecture == "spatial_stand_transformer":
+        agent_cfg.actor.class_name = "steadybot.training.mjlab_pipeline.transformer:SpatialPursuitTransformer"
     elif architecture == "gated_delta_rule":
         agent_cfg.actor.class_name = "steadybot.training.mjlab_pipeline.delta_actor:DeltaActor"
     elif architecture != "mlp":
@@ -105,6 +107,14 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
             env_cfg.observations[group].terms["previous_requested_action"] = ObservationTermCfg(
                 func=mdp.requested_previous_action
             )
+    if architecture == "spatial_stand_transformer":
+        from mjlab.managers.observation_manager import ObservationTermCfg
+        from .pursuit_stages import target_features, travel_direction_xyz
+        for group in env_cfg.observations.values():
+            group.terms["encoder_forward_speed"].params["forward_sign"] = 1.
+            group.terms["target_features"] = ObservationTermCfg(func=target_features)
+            group.terms["travel_direction_xyz"] = ObservationTermCfg(func=travel_direction_xyz,
+                params={"full_speed_distance_m": 2.0})
     env_cfg.seed = int(overlay.get("seed", env_cfg.seed or 42))
     agent_cfg.seed = env_cfg.seed
     environment = overlay.get("environment", {})
@@ -228,6 +238,12 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
             group.terms["encoder_forward_speed"].params["forward_sign"] = 1.
             group.terms["target_features"] = ObservationTermCfg(func=target_features)
         agent_cfg.actor.class_name = "steadybot.training.mjlab_pipeline.transformer:PursuitTransformer"
+        if "full_speed_distance_m" in scenario_program:
+            from .pursuit_stages import travel_direction_xyz
+            for group in env_cfg.observations.values():
+                group.terms["travel_direction_xyz"] = ObservationTermCfg(func=travel_direction_xyz,
+                    params={"full_speed_distance_m": scenario_program["full_speed_distance_m"]})
+            agent_cfg.actor.class_name = "steadybot.training.mjlab_pipeline.transformer:SpatialPursuitTransformer"
         for term in env_cfg.rewards.values():
             term.weight = 0.
         env_cfg.rewards["failure_termination"].weight = 1.

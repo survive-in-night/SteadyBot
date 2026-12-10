@@ -40,6 +40,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if objectives:
             train_cfg["critic"]["objectives"] = len(objectives)
         super().__init__(env, train_cfg, log_dir, device, **kwargs)
+        self.alg.staged_pursuit = bool((program or {}).get("group_weights"))
         if objectives:
             self.alg.configure_objectives(self._steadybot_training_env.unwrapped, objectives, program["ppo_passes"])
         self._steadybot_action_std_min = float(os.getenv("STEADYBOT_ACTION_STD_MIN", "0.05"))

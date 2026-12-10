@@ -7,18 +7,19 @@ from rsl_rl.utils import unpad_trajectories
 
 
 class AttentionBlock(nn.Module):
-    def __init__(self):
+    def __init__(self, width=64):
         super().__init__()
-        self.norm = nn.LayerNorm(64)
-        self.qkv = nn.Linear(64, 192)
-        self.out = nn.Linear(64, 64)
-        self.ff = nn.Sequential(nn.LayerNorm(64), nn.Linear(64, 128), nn.GELU(), nn.Linear(128, 64))
-        self.relative_bias = nn.Parameter(torch.zeros(4, 17))
+        self.heads = width // 16
+        self.norm = nn.LayerNorm(width)
+        self.qkv = nn.Linear(width, 3 * width)
+        self.out = nn.Linear(width, width)
+        self.ff = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * width), nn.GELU(), nn.Linear(2 * width, width))
+        self.relative_bias = nn.Parameter(torch.zeros(self.heads, 17))
 
     def forward(self, tokens, past, valid):
         # Both replay and inference use the same causal 16-step window.
         context = torch.cat((past, tokens), dim=0)
-        q, k, v = self.qkv(self.norm(context)).reshape(context.size(0), -1, 4, 48).permute(1, 2, 0, 3).chunk(3, -1)
+        q, k, v = self.qkv(self.norm(context)).reshape(context.size(0), -1, self.heads, 48).permute(1, 2, 0, 3).chunk(3, -1)
         time = torch.arange(tokens.size(0), device=tokens.device)[:, None] + 16
         age = time - torch.arange(context.size(0), device=tokens.device)
         available = torch.cat((valid, torch.ones_like(tokens[:, :, 0], dtype=torch.bool)), 0)
@@ -33,15 +34,17 @@ class AttentionBlock(nn.Module):
 class RecurrentTransformer(MLPModel):
     is_recurrent = True
 
+    width = 64
+
     def _get_latent_dim(self):
-        return 64
+        return self.width
 
     def __init__(self, *args, **kwargs):
         # Per-token LayerNorm keeps normalization identical during rollout and PPO replay.
         kwargs["obs_normalization"] = False
         super().__init__(*args, **kwargs)
-        self.embedding = nn.Sequential(nn.LayerNorm(self.obs_dim), nn.Linear(self.obs_dim, 64))
-        self.blocks = nn.ModuleList([AttentionBlock(), AttentionBlock()])
+        self.embedding = nn.Sequential(nn.LayerNorm(self.obs_dim), nn.Linear(self.obs_dim, self.width))
+        self.blocks = nn.ModuleList([AttentionBlock(self.width), AttentionBlock(self.width)])
         self._cache = None
         self._memory = None
         self.cache_backend = os.getenv("STEADYBOT_TRANSFORMER_CACHE", "reference")
@@ -88,7 +91,7 @@ class RecurrentTransformer(MLPModel):
         from .transformer_cache import TransformerCache
 
         if self._cache is None:
-            self._cache = TransformerCache(x, self._memory)
+            self._cache = TransformerCache(x, self._memory, self.width)
             self._memory = None
         cache = self._cache
         cache.prepare(self.blocks)
@@ -123,13 +126,13 @@ class RecurrentTransformer(MLPModel):
         batch = x.size(-2)
         state = self.memory if masks is None else hidden_state
         if state is None:
-            state = x.new_zeros(32, batch, 65)
-        memory = state[:, :, :64].reshape(2, 16, batch, 64)
-        lengths = state[0, :, 64]
+            state = x.new_zeros(32, batch, self.width + 1)
+        memory = state[:, :, :self.width].reshape(2, 16, batch, self.width)
+        lengths = state[0, :, self.width]
         tokens, next_memory, lengths = self.sequence(x.unsqueeze(0) if masks is None else x, memory, lengths)
         if masks is not None:
             return unpad_trajectories(tokens, masks)
-        self.memory = torch.cat((next_memory.reshape(32, batch, 64), lengths.expand(32, 1, batch).transpose(1, 2)), -1).detach()
+        self.memory = torch.cat((next_memory.reshape(32, batch, self.width), lengths.expand(32, 1, batch).transpose(1, 2)), -1).detach()
         return tokens[0]
 
     def get_hidden_state(self):
@@ -149,13 +152,14 @@ class RecurrentTransformer(MLPModel):
             self._memory = self._memory.detach()
 
 class PursuitEmbedding(nn.Sequential):
-    def __init__(self, base_dim):
-        super().__init__(nn.LayerNorm(base_dim), nn.Linear(base_dim, 64))
-        self.target = nn.Linear(6,64,bias=False)
+    def __init__(self, base_dim, features=6, width=64):
+        super().__init__(nn.LayerNorm(base_dim), nn.Linear(base_dim, width))
+        self.features = features
+        self.target = nn.Linear(features, width, bias=False)
         nn.init.zeros_(self.target.weight)
 
     def forward(self, observations):
-        return self[1](self[0](observations[..., :-6])) + self.target(observations[..., -6:])
+        return self[1](self[0](observations[..., :-self.features])) + self.target(observations[..., -self.features:])
 
 
 class PursuitTransformer(RecurrentTransformer):
@@ -168,6 +172,14 @@ class PursuitTransformer(RecurrentTransformer):
             state_dict = dict(state_dict)
             state_dict["embedding.target.weight"] = torch.zeros_like(self.embedding.target.weight)
         return super().load_state_dict(state_dict, strict=strict, **kwargs)
+
+
+class SpatialPursuitTransformer(RecurrentTransformer):
+    width = 128
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.embedding = nn.Sequential(nn.Linear(self.obs_dim, self.width), nn.LayerNorm(self.width))
 
 
 class StatefulTorquePolicy(nn.Module):

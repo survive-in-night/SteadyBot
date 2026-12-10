@@ -107,7 +107,7 @@ class SteadyBotPPO(PPO):
     def update(self):
         valid = self.valid_transitions
         excluded = int((~valid).sum())
-        if not excluded and self.pass_heads is None and not hasattr(getattr(self.actor,"embedding",None),"target"):
+        if not excluded and self.pass_heads is None and not getattr(self, "staged_pursuit", False):
             result = super().update()
         else:
             result = self._update_filtered()
@@ -129,7 +129,7 @@ class SteadyBotPPO(PPO):
         recurrent = self.actor.is_recurrent or self.critic.is_recurrent
         generator = st.recurrent_mini_batch_generator if recurrent else st.mini_batch_generator
         count = 0
-        staged = hasattr(getattr(self.actor,"embedding",None),"target")
+        staged = getattr(self, "staged_pursuit", False)
         epoch_kl = 0.
         completed_batches = 0
         totals = dict(value=0., surrogate=0., entropy=0.)

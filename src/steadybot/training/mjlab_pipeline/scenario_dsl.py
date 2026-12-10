@@ -245,7 +245,19 @@ def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
 def load_scenario_program(path: Path) -> ScenarioProgram:
     path = path.resolve()
     document = _load_inherited(path, set())
-    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m"}, "document")
+    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m"}, "document")
+    if "stationary_target" in document:
+        goal = document["stationary_target"]
+        if (document.get("id") != "follow-point-v1" or "group_weights" not in document or not isinstance(goal, dict)
+                or set(goal) != {"radius_m","max_speed_m_s","max_yaw_rate_rad_s","hold_s","deadline_s"}
+                or not all(type(v) in (float,int) and math.isfinite(v) and v > 0 for v in goal.values())
+                or goal["hold_s"] >= goal["deadline_s"]):
+            raise ScenarioValidationError("invalid stationary_target settings")
+    if "full_speed_distance_m" in document:
+        distance = document["full_speed_distance_m"]
+        if ("stationary_target" not in document or type(distance) not in (float, int)
+                or not math.isfinite(distance) or distance <= document["stationary_target"]["radius_m"]):
+            raise ScenarioValidationError("full_speed_distance_m must exceed the stationary target radius")
     if "target_spawn_radius_m" in document:
         radius = document["target_spawn_radius_m"]
         if (document.get("id") != "follow-point-v1" or not isinstance(radius, list) or len(radius) != 2

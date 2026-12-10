@@ -130,20 +130,28 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
     import torch
     import onnxruntime as ort
     from tensordict import TensorDict
-    from .transformer import RecurrentTransformer, StatefulTorquePolicy
+    from .transformer import RecurrentTransformer, StatefulTorquePolicy, PursuitTransformer, SpatialPursuitTransformer
 
     if saved.get("infos", {}).get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash:
         raise ValueError("checkpoint morphology mismatch")
-    obs = torch.zeros(1, 53)
+    extra_terms = []
     from .delta_actor import DeltaActor, DeltaTorquePolicy
     delta = "blocks.0.gates.weight" in saved["actor_state_dict"]
     actor_type = DeltaActor if delta else RecurrentTransformer
+    target_projection = saved["actor_state_dict"].get("embedding.target.weight")
+    if target_projection is not None:
+        extra_terms.append(("target_features", 6))
+        actor_type = PursuitTransformer
+    elif "embedding.0.weight" in saved["actor_state_dict"] and saved["actor_state_dict"]["embedding.0.weight"].ndim == 2 and not delta:
+        extra_terms.extend((("target_features", 6), ("travel_direction_xyz", 3)))
+        actor_type = SpatialPursuitTransformer
+    obs = torch.zeros(1, 53 + sum(size for _, size in extra_terms))
     actor = actor_type(TensorDict({"actor": obs}, batch_size=[1]),
         {"actor": ["actor"]}, "actor", 8, hidden_dims=(128,128), activation="tanh",
         distribution_cfg={"class_name":"GaussianDistribution","init_std":0.2})
     actor.load_state_dict(saved["actor_state_dict"])
     graph = (DeltaTorquePolicy(actor) if delta else StatefulTorquePolicy(actor)).eval()
-    memory = torch.zeros(2,4,16,16) if delta else torch.zeros(2,16,1,64)
+    memory = torch.zeros(2,4,16,16) if delta else torch.zeros(2,16,1,actor.width)
     length = torch.zeros(1, dtype=torch.long)
     inputs = ["observation", "memory", "length"]
     outputs = ["normalized_torque", "next_memory", "next_length"]
@@ -160,7 +168,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
             h, n = memory, length
             oh, on = memory.numpy(), length.numpy()
             for _ in range(episode_steps):
-                x = torch.randn(1, 53, generator=generator)
+                x = torch.randn(obs.shape, generator=generator)
                 if delta:
                     y, h = graph(x,h)
                     oy, oh = session.run(outputs, dict(zip(inputs,(x.numpy(),oh))))
@@ -173,8 +181,8 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
         raise RuntimeError(f"recurrent ONNX parity error {error}")
     manifest = dict(memory_length_input=not delta, format_version=3 if delta else 2, backend="mjlab-rsl-rl", task_id=task_id,
                     checkpoint=str(checkpoint), deployable=False, status="experimental",
-                    schema_hash=DEFAULT_MORPHOLOGY.schema_hash, input_size=53, output_size=8,
-                    observation_terms=(*ACTOR_OBSERVATION_TERMS, ("previous_requested_action",8)),
+                    schema_hash=DEFAULT_MORPHOLOGY.schema_hash, input_size=obs.shape[-1], output_size=8,
+                    observation_terms=(*ACTOR_OBSERVATION_TERMS, ("previous_requested_action",8), *extra_terms),
                     memory_shape=list(memory.shape), input_name=inputs[0], output_name=outputs[0],
                     parity_seed=seed, parity_max_abs_error=error)
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))

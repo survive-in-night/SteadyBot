@@ -129,6 +129,20 @@ class PursuitStages:
             .mean(1)
         )
         smoothness = -torch.tanh(jerk)
+        stationary = getattr(path, "stationary", None)
+        if stationary:
+            inside = radius <= stationary["radius_m"]
+            stopped = ((data.root_link_lin_vel_w[:, :2].norm(dim=1) <= stationary["max_speed_m_s"])
+                       & (data.root_link_ang_vel_b[:, 2].abs() <= stationary["max_yaw_rate_rad_s"]))
+            holding = inside & stopped & ~path.fallen
+            self.good = torch.where(holding, self.good + 1, 0)
+            success = self.good >= math.ceil(stationary["hold_s"] / env.step_dt)
+            progress = (path.approach_speed / .4).clamp(-1, 1)
+            credit = torch.where(inside, 1., torch.maximum(progress.clamp_min(0), turning))
+            # Positive closing speed already measures progress. Compensate for
+            # the shared positive-reward gate so this signal is counted once.
+            outside_reward = torch.where(progress > 0, progress / credit.clamp_min(1e-6), progress - .2)
+            pursuit = torch.where(inside, torch.where(stopped, 1., .15), outside_reward)
         raw = dict(
             balance=balance,
             movement=movement,
@@ -141,6 +155,8 @@ class PursuitStages:
             * (value.clamp(-1, 0) + credit * value.clamp(0, 1))
             for name, value in raw.items()
         }
+        if stationary:
+            return success
         moving = path.velocity.norm(dim=1) > 0.05
         measure = torch.where(self.stage <= 2, active & moving, time > 0)
         good = torch.where(
@@ -195,6 +211,19 @@ class PursuitStages:
                     self.streak = 0
                     if self.level != old:
                         break
+
+
+def travel_direction_xyz(env, full_speed_distance_m):
+    """Heading-relative planar travel command, in units of maximum speed."""
+    path = getattr(env, "pursuit", None)
+    if path is None or not hasattr(path, "error"):
+        return torch.zeros((env.num_envs, 3), device=env.device)
+    yaw = env.scene["robot"].data.heading_w
+    x, y = path.error.unbind(1)
+    local = torch.stack((yaw.cos()*x + yaw.sin()*y, yaw.cos()*y - yaw.sin()*x, torch.zeros_like(x)), 1)
+    radius = path.stationary["radius_m"]
+    magnitude = ((path.distance - radius) / (full_speed_distance_m - radius)).clamp(0, 1)
+    return local * (magnitude / path.distance.clamp_min(1e-8)).unsqueeze(1)
 
 
 def target_features(env):

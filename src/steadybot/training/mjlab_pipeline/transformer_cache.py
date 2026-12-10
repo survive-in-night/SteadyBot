@@ -39,7 +39,7 @@ def _snapshot(history: wp.array4d(dtype=float), cursor: wp.array(dtype=int),
     age_slot = token % 16
     length = lengths[world]
     value = float(0.0)
-    if feature == 64:
+    if feature == history.shape[3]:
         value = float(length)
     elif age_slot >= 16 - length:
         value = history[token // 16, (cursor[0] + age_slot) % 16, world, feature]
@@ -47,7 +47,7 @@ def _snapshot(history: wp.array4d(dtype=float), cursor: wp.array(dtype=int),
 
 
 def fused_attention(ring, qkv, bias, cursor, lengths):
-    output = torch.empty(qkv.shape[0], 4, 16, device=qkv.device, dtype=torch.float32)
+    output = torch.empty(qkv.shape[0], qkv.shape[1], 16, device=qkv.device, dtype=torch.float32)
     # Rollout reads the learned bias. Let PyTorch allocate its gradient during PPO replay.
     wp.launch(_attend, dim=output.shape[:2], inputs=[
         wp.from_torch(ring, dtype=HalfHead), wp.from_torch(qkv, dtype=HalfHead),
@@ -58,24 +58,24 @@ def fused_attention(ring, qkv, bias, cursor, lengths):
 
 
 class TransformerCache:
-    def __init__(self, x, state):
+    def __init__(self, x, state, width=64):
         wp.init()
         batch = x.size(0)
         self.position = torch.zeros(1, device=x.device, dtype=torch.int32)
         self.slots = torch.arange(16, device=x.device)
         self.lengths = torch.zeros(batch, device=x.device, dtype=torch.int32)
-        self.history = x.new_zeros(2, 16, batch, 64)
-        self.kv = torch.zeros(2, batch, 4, 16, 2, 16, device=x.device, dtype=torch.float16)
+        self.history = x.new_zeros(2, 16, batch, width)
+        self.kv = torch.zeros(2, batch, width // 16, 16, 2, 16, device=x.device, dtype=torch.float16)
         self.graph = None
         self.warmed = False
         self.versions = None
         if state is not None:
-            self.history.copy_(state[:, :, :64].reshape_as(self.history))
-            self.lengths.copy_(state[0, :, 64])
+            self.history.copy_(state[:, :, :width].reshape_as(self.history))
+            self.lengths.copy_(state[0, :, width])
         self.restored = state is not None
 
     def snapshot(self):
-        result = self.history.new_empty((32, self.history.size(2), 65))
+        result = self.history.new_empty((32, self.history.size(2), self.history.size(3) + 1))
         wp.launch(_snapshot, dim=result.shape, inputs=[
             wp.from_torch(self.history), wp.from_torch(self.position),
             wp.from_torch(self.lengths), wp.from_torch(result),
@@ -87,7 +87,7 @@ class TransformerCache:
                          for p in m.parameters())
         if self.versions != versions and (self.restored or self.versions is not None):
             for i, block in enumerate(blocks):
-                projected = block.qkv(block.norm(self.history[i])).unflatten(-1, (4, 3, 16))
+                projected = block.qkv(block.norm(self.history[i])).unflatten(-1, (block.heads, 3, 16))
                 self.kv[i].copy_(projected[:, :, :, 1:].permute(1, 2, 0, 3, 4))
         self.versions = versions
 
@@ -111,7 +111,7 @@ class TransformerCache:
         position = self.position.long()
         for i, block in enumerate(actor.blocks):
             self.history[i].index_copy_(0, position, tokens.unsqueeze(0))
-            qkv = block.qkv(block.norm(tokens)).unflatten(-1, (4, 3, 16)).half()
+            qkv = block.qkv(block.norm(tokens)).unflatten(-1, (block.heads, 3, 16)).half()
             attended = self.attention(i, qkv, block.relative_bias, fused)
             tokens = tokens + block.out(attended.flatten(1))
             tokens = tokens + block.ff(tokens)

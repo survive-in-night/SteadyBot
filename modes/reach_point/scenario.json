@@ -1,0 +1,48 @@
+{
+  "full_speed_distance_m": 2.0,
+  "extends": "../follow_point_v2/scenario.json",
+  "target_spawn_radius_m": [
+    1.5,
+    8.0
+  ],
+  "pursuit_limits": {"lost_distance_m": 9.0},
+  "stationary_target": {
+    "radius_m": 0.2,
+    "max_speed_m_s": 0.08,
+    "max_yaw_rate_rad_s": 0.25,
+    "hold_s": 2,
+    "deadline_s": 30
+  },
+  "group_weights": {
+    "balance": [
+      0.2,
+      0.2,
+      0.2,
+      0.2
+    ],
+    "movement": [
+      0.2,
+      0.2,
+      0.2,
+      0.2
+    ],
+    "direction": [
+      0.15,
+      0.15,
+      0.15,
+      0.15
+    ],
+    "pursuit": [
+      0.4,
+      0.4,
+      0.4,
+      0.4
+    ],
+    "smoothness": [
+      0.05,
+      0.05,
+      0.05,
+      0.05
+    ]
+  }
+}

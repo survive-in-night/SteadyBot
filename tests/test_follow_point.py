@@ -202,3 +202,44 @@ def test_stand_reset_has_no_pursuit_metrics():
         assert env.last_episode_outcome.tolist() == [0, 4]
     finally:
         env.close()
+
+def test_stationary_target_hold_and_independent_reset():
+    from mjlab.envs import ManagerBasedRlEnv
+    from mjlab.rl import RslRlVecEnvWrapper
+    from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+    from steadybot.training.mjlab_pipeline.registration import register_steadybot_tasks
+    from steadybot.training.mjlab_pipeline.config_overlay import apply_overlay, load_overlay
+    from steadybot.training.mjlab_pipeline.env_cfg import apply_scenario_program
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    register_steadybot_tasks()
+    task = "Mjlab-FollowPoint-Flat-SteadyBot"
+    cfg, agent = load_env_cfg(task), load_rl_cfg(task)
+    apply_scenario_program(cfg, load_scenario_program(Path("modes/reach_point/scenario.json")))
+    apply_overlay(cfg, agent, load_overlay(Path("modes/follow_point_v2/training.json")))
+    cfg.scene.num_envs = 2
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    env = ManagerBasedRlEnv(cfg=cfg, device=device)
+    try:
+        wrapped = RslRlVecEnvWrapper(env)
+        path = env.pursuit
+        initial = path.target.clone()
+        env.episode_length_buf[:] = round(5 / env.step_dt)
+        path.refresh(env)
+        torch.testing.assert_close(path.target, initial)
+        assert not path.velocity.any()
+        assert ((path.distance >= 1.5) & (path.distance <= 8.)).all()
+        assert path.limits["lost_distance_m"] > 8.
+        wheels = env.scene["robot"].data.body_link_pos_w[:, path.wheels, :2].mean(1)
+        path.origin[0] = wheels[0]
+        path.stages.good.fill_(round(2 / env.step_dt) - 1)
+        episodes = env.steadybot_episode_counters.clone()
+        _, _, dones, _ = wrapped.step(torch.zeros((2, wrapped.num_actions), device=device))
+        assert dones.tolist() == [1, 0]
+        assert env.last_episode_outcome[0] == 1
+        assert path.stages.good.tolist() == [0, 0]
+        assert env.steadybot_episode_counters.tolist() == (episodes + dones).tolist()
+        assert not torch.equal(path.target[0], initial[0])
+        torch.testing.assert_close(path.target[1], initial[1])
+    finally:
+        env.close()
