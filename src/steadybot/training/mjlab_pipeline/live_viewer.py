@@ -273,6 +273,19 @@ def _sparkline(values: deque[float], width: int = 300, height: int = 90) -> str:
     return f'<svg width="100%" viewBox="0 0 {width} {height}" style="background:#15171c;border-radius:6px"><polyline points="{points}" fill="none" stroke="#63d2ff" stroke-width="2"/></svg>'
 
 
+def objective_columns(session, session_path):
+    program = session
+    if "ppo_objectives" not in session:
+        snapshot = session_path.parent.parent / "scenario.json"
+        program = json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.exists() else {}
+    objectives = program.get("ppo_objectives", {})
+    terms = session.get("reward_terms", [])
+    return {
+        name: [terms.index(term) for term in objectives[name]]
+        for name in dict.fromkeys(program.get("ppo_passes", objectives))
+    }
+
+
 class ViserLiveViewer:
     def __init__(self, reader: LiveSnapshotReader, *, open_browser: bool) -> None:
         import viser
@@ -376,6 +389,8 @@ class ViserLiveViewer:
             self.boxes.append(row)
         self.trail_key = None
         self.trails = [deque(maxlen=32), deque(maxlen=32)]
+        self.objective_columns = objective_columns(session, reader.session_path)
+        self.objective_history = {name: deque(maxlen=180) for name in self.objective_columns}
         self.history: deque[float] = deque(maxlen=180)
         self.last_episode = None
         self.snapshot_fps = 0.0
@@ -600,8 +615,18 @@ class ViserLiveViewer:
         episode_key = (int(frame["env_ids"][selected]), selected_episode, self.playback.value)
         if self.last_episode != episode_key or not self.history:
             self.history.clear()
+            for history in self.objective_history.values():
+                history.clear()
             self.last_episode = episode_key
         self.history.append(selected_reward)
+        charts = ""
+        for name, columns in self.objective_columns.items():
+            value = float(frame["reward_terms"][selected, columns].sum())
+            history = self.objective_history[name]
+            history.append(value)
+            charts += f"<h4>{html.escape(name)}  /  episode reward {value:.3f}</h4>" + _sparkline(history)
+        if not charts:
+            charts = _sparkline(self.history)
         term_rows = "".join(
             f"<tr><td>{html.escape(name)}</td><td style='text-align:right'>{value:.3f}</td></tr>"
             for name, value in zip(
@@ -697,7 +722,7 @@ class ViserLiveViewer:
                         f" / measured {np.round(frame['body_speed'][selected],2)}</p>")
         self.score.content = (
             f"<h3>env {int(frame['env_ids'][selected])}: score {selected_reward:.3f}</h3>"
-            + signals + _sparkline(self.history)
+            + signals + charts
             + f"<table style='width:100%'>{term_rows}</table>"
             + (f"<h4>Custom PPO counters</h4><table style='width:100%'>{counter_rows}</table>"
                if counter_rows else "")

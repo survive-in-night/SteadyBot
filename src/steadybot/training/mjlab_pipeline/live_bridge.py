@@ -232,6 +232,8 @@ class LiveTrainingBridge:
             "model_path": str(self.model_path),
             "sample_env_ids": self.sample_ids.detach().cpu().tolist(),
             "reward_terms": list(self.reward_names),
+            "ppo_objectives": (program or {}).get("ppo_objectives", {}),
+            "ppo_passes": (program or {}).get("ppo_passes", []),
             "scenario_names": scenario_names,
             "counter_names": counter_names,
             "iteration": self.iteration,
