@@ -107,6 +107,12 @@ def main() -> None:
     )
     if not checkpoint.exists():
         raise FileNotFoundError(checkpoint)
+    if (checkpoint.parent / "training.json").exists():
+        from steadybot.training.mjlab_pipeline.config_overlay import apply_overlay, load_overlay
+        from steadybot.training.mjlab_pipeline.env_cfg import apply_scenario_program
+        from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+        apply_scenario_program(env_cfg, load_scenario_program(checkpoint.parent / "scenario.json"))
+        apply_overlay(env_cfg, agent_cfg, load_overlay(checkpoint.parent / "training.json"))
     env_cfg.scene.num_envs = args.num_envs
     device = args.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
     env = ManagerBasedRlEnv(cfg=env_cfg, device=device)

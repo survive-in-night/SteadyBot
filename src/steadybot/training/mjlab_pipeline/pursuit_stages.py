@@ -1,0 +1,218 @@
+"""Staged pursuit with bounded task rewards and per-episode success criteria."""
+
+import math
+import torch
+
+
+def leg_posture_cost(roll_deg, commanded_yaw, recovery_time, settings):
+    release = torch.maximum(commanded_yaw.abs().clamp(0, 1),
+                            (recovery_time / .3).clamp(0, 1))
+    span = settings["maneuver_deg"] - settings["neutral_deg"]
+    excess = ((roll_deg.abs() - settings["neutral_deg"]) / span - release).clamp(0, 1)
+    return settings["weight"] * excess.square()
+
+
+class PursuitStages:
+    def __init__(self, env, weights, posture=None):
+        self.posture = posture
+        self.recovery_time = torch.zeros_like(env.episode_length_buf, dtype=torch.float)
+        if posture:
+            self.roll_ids, _ = env.scene['robot'].find_joints(('left_hip_roll_joint','right_hip_roll_joint'), preserve_order=True)
+        self.level = 1
+        self.window = [0, 0, 0]
+        self.streak = 0
+        self.stage = torch.ones_like(env.episode_length_buf)
+        self.good = torch.zeros_like(self.stage)
+        self.samples = torch.zeros_like(self.stage)
+        self.previous_angle = torch.zeros_like(self.stage, dtype=torch.float)
+        self.weights = {
+            name: torch.tensor(values, device=env.device)
+            for name, values in weights.items()
+        }
+        self.history = torch.zeros(
+            (round(0.3 / env.step_dt), env.num_envs), device=env.device
+        )
+        self.index = 0
+
+    def assign(self, env, ids, path, sample, orientations):
+        level = self.level if env.cfg.auto_reset else 4
+        prior = (sample(1710, 0, 1) * (level - 1)).long() + 1
+        replay = (
+            (sample(1711, 0, 1) < 0.20)
+            if env.cfg.auto_reset
+            else torch.zeros_like(ids, dtype=torch.bool)
+        )
+        stage = torch.where(replay, prior, level)
+        self.stage[ids] = stage
+        self.good[ids] = self.samples[ids] = 0
+        self.previous_angle[ids] = 0
+        self.history[:, ids] = 0
+        self.recovery_time[ids] = 0
+        m = path.maneuvers[ids]
+        # World-space trajectories originate at the yaw written by the reset event.
+        w, x, y, z = orientations.unbind(1)
+        yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+        m[:, 6] = yaw + torch.where(stage <= 2, 0.0, m[:, 6])
+        m[:, 3] = torch.where(
+            stage == 1,
+            sample(1712, 0.10, 0.35),
+            torch.where(stage == 2, sample(1712, 0.20, 0.40), m[:, 3]),
+        )
+        m[:, 4] = torch.where(
+            stage <= 2,
+            m[:, 3],
+            torch.where(stage == 3, sample(1713, 0.45, 0.65), m[:, 4]),
+        )
+        signed = m[:, 7].sign()
+        m[:, 7] = torch.where(
+            stage == 1,
+            0.0,
+            torch.where(
+                stage == 2,
+                signed * sample(1714, math.pi / 12, math.pi / 2),
+                torch.where(
+                    stage == 3, signed * sample(1714, math.pi / 4, math.pi), m[:, 7]
+                ),
+            ),
+        )
+        path.maneuvers[ids] = m
+
+    def update(self, env, path, time):
+        data = env.scene["robot"].data
+        c, s = data.heading_w.cos(), data.heading_w.sin()
+        x, y = path.error.unbind(1)
+        bearing = torch.atan2(c * y - s * x, c * x + s * y)
+        vx, vy = path.velocity.unbind(1)
+        radius = path.distance
+        active = (time > 3) & (time < path.end_time - 5)
+        speed = data.root_link_lin_vel_b[:, 0]
+        self.speed = speed
+        self.history[self.index].copy_(speed)
+        self.index = (self.index + 1) % len(self.history)
+        reverse = ((-self.history.mean(0) - 0.05) / 0.25).clamp(0, 1)
+        commanded = path.command[:, 0]
+        tracking = (speed - commanded).abs()
+        angle = bearing.abs()
+        turn = ((self.previous_angle - angle) / env.step_dt).clamp(-1, 1)
+        self.previous_angle.copy_(angle)
+        close = ((radius - 0.2) / 0.8).clamp(0, 1)
+        approach = (path.approach_speed / 0.6).clamp(-1, 1) * close
+        toward_yaw = data.root_link_ang_vel_b[:, 2] * bearing.sign()
+        turning = turn.clamp_min(0) * (angle > 0.2) * (toward_yaw > 0.05)
+        far = radius >= 1
+        credit = torch.where(far, torch.maximum(approach.clamp_min(0), turning), 1.0)
+        balance = 2 * (-data.projected_gravity_b[:, 2]).clamp(0, 1).pow(8) - 1
+        if self.posture:
+            p = self.posture
+            roll_deg = data.joint_pos[:, self.roll_ids].abs().amax(1).rad2deg()
+            wrench = env.sim.data.xfrc_applied
+            lateral_force = wrench[..., :2].abs().amax(dim=(1, 2))
+            self.recovery_time = torch.where(lateral_force > .1, 0.6, (self.recovery_time - env.step_dt).clamp_min(0))
+            balance -= leg_posture_cost(roll_deg, path.command[:, 2], self.recovery_time, p)
+        movement = 2 * torch.exp(-(tracking / 0.20).square()) - 1 - reverse
+        direction = torch.where(radius > 0.2, 0.5 * bearing.cos() + 0.5 * turn, 0.0)
+        cost = radius.pow(4) / (radius.pow(4) + 16)
+        pursuit = torch.exp(-radius / 0.4) + approach - cost
+        jerk = (
+            (env.action_manager.action - env.action_manager.prev_action)
+            .square()
+            .mean(1)
+        )
+        smoothness = -torch.tanh(jerk)
+        raw = dict(
+            balance=balance,
+            movement=movement,
+            direction=direction,
+            pursuit=pursuit,
+            smoothness=smoothness,
+        )
+        self.groups = {
+            name: self.weights[name][self.stage - 1]
+            * (value.clamp(-1, 0) + credit * value.clamp(0, 1))
+            for name, value in raw.items()
+        }
+        moving = path.velocity.norm(dim=1) > 0.05
+        measure = torch.where(self.stage <= 2, active & moving, time > 0)
+        good = torch.where(
+            self.stage == 1,
+            (speed - path.velocity.norm(dim=1)).abs() <= 0.12,
+            torch.where(
+                self.stage == 2,
+                (angle < math.radians(25)) | (radius < 0.20),
+                radius <= torch.where(self.stage == 3, 0.4, 0.2),
+            ),
+        )
+        self.samples += measure
+        self.good += good & measure
+        threshold = torch.where(
+            self.stage == 1, 0.80, torch.where(self.stage == 2, 0.75, 0.70)
+        )
+        end_ok = torch.where(
+            self.stage == 1,
+            data.root_link_lin_vel_w[:, :2].norm(dim=1) < 0.08,
+            torch.where(
+                self.stage == 2, True, radius <= torch.where(self.stage == 3, 0.4, 0.2)
+            ),
+        )
+        return (self.samples > 0) & (self.good >= threshold * self.samples) & end_ok
+
+    def record(self, env, ids):
+        ids = ids[(self.stage[ids] == self.level) & (env.episode_length_buf[ids] > 0)]
+        if not len(ids):
+            return
+        outcomes = env.last_episode_outcome[ids]
+        for batch in (
+            outcomes[: 2048 - self.window[0]],
+            outcomes[2048 - self.window[0] :],
+        ):
+            self.window[0] += len(batch)
+            self.window[1] += int((batch == 1).sum())
+            self.window[2] += int((batch == 4).sum())
+            if self.window[0] == 2048:
+                _, success, fall = self.window
+                vote = (
+                    1
+                    if success >= 0.75 * 2048 and fall < 0.1 * 2048
+                    else -1
+                    if success < 0.35 * 2048
+                    else 0
+                )
+                self.streak = self.streak + vote if vote * self.streak > 0 else vote
+                self.window = [0, 0, 0]
+                if abs(self.streak) >= 3:
+                    old = self.level
+                    self.level = min(4, max(1, self.level + vote))
+                    self.streak = 0
+                    if self.level != old:
+                        break
+
+
+def target_features(env):
+    stages = getattr(getattr(env, "pursuit", None), "stages", None)
+    if stages is None or not hasattr(env.pursuit, "error"):
+        return torch.zeros((env.num_envs, 6), device=env.device)
+    # Observations are generated after reset and command refresh.
+    path = env.pursuit
+    c, s = (
+        env.scene["robot"].data.heading_w.cos(),
+        env.scene["robot"].data.heading_w.sin(),
+    )
+    x, y = path.error.unbind(1)
+    a = torch.atan2(c * y - s * x, c * x + s * y)
+    vx, vy = path.velocity.unbind(1)
+    target_radial = (vx * x + vy * y) / path.distance.clamp_min(1e-6)
+    return torch.stack(
+        (
+            path.distance,
+            a.sin(),
+            a.cos(),
+            c * vx + s * vy,
+            c * vy - s * vx,
+            path.approach_speed - target_radial,
+        ),
+        1,
+    )
+
+
+def reward_group(env, name):
+    return env.pursuit.stages.groups[name]

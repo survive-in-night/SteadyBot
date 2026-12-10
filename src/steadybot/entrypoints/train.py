@@ -76,6 +76,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("task_id")
     parser.add_argument("--config", type=Path)
+    parser.add_argument("--experiment", help="separate log directory and training lock for a parallel experiment")
     parser.add_argument(
         "--scenario-config", type=Path,
         default=Path(os.environ["STEADYBOT_SCENARIO_CONFIG"]) if os.environ.get("STEADYBOT_SCENARIO_CONFIG") else None,
@@ -101,6 +102,8 @@ def main() -> None:
     parser.add_argument("--no-open-browser", action="store_true")
     parser.add_argument("--_probe-envs", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.experiment and not (args.experiment.isascii() and args.experiment.isidentifier()):
+        parser.error("--experiment must be an ASCII identifier")
 
     if os.name != "nt":
         parser.error("SteadyBot GPU training is supported only on native Windows")
@@ -114,7 +117,7 @@ def main() -> None:
 
     if args._probe_envs is None:
         try:
-            _acquire_task_lock(args.task_id)
+            _acquire_task_lock(f"{args.task_id}_{args.experiment}" if args.experiment else args.task_id)
         except RuntimeError as exc:
             parser.error(str(exc))
 
@@ -136,9 +139,10 @@ def main() -> None:
     if args.task_id not in list_tasks() or not args.task_id.endswith("-SteadyBot"):
         parser.error(f"unknown SteadyBot task {args.task_id!r}; run steadybot-list-envs")
     config_path = (args.config or _default_overlay(args.task_id)).resolve()
-    overlay = load_overlay(config_path)
     env_cfg = load_env_cfg(args.task_id)
     agent_cfg = load_rl_cfg(args.task_id)
+    if args.experiment:
+        agent_cfg.experiment_name += "_" + args.experiment
     # New runs use skill courses. Older checkpoints retain their original DSL.
     default_course = args.scenario_config is None and args.resume is None
     if default_course:
@@ -147,12 +151,15 @@ def main() -> None:
             args.scenario_config = _default_overlay(args.task_id).with_name("scenario.json")
         if args.task_id.split("-")[1] == "Stand":
             args.scenario_config = args.scenario_config.with_name("stand_recovery.json")
-    elif args.resume is not None and args.scenario_config is None:
+    elif args.resume is not None:
         from .play_mjlab import _latest_checkpoint
         previous = _latest_checkpoint(agent_cfg.experiment_name) if args.resume == "latest" else Path(args.resume)
         snapshot = previous.parent / "scenario.json"
-        if snapshot.exists():
+        if snapshot.exists() and args.scenario_config is None:
             args.scenario_config = snapshot
+        if args.config is None and (previous.parent / "training.json").exists():
+            config_path = previous.parent / "training.json"
+    overlay = load_overlay(config_path)
     scenario_program = None
     if args.scenario_config is not None:
         scenario_program = load_scenario_program(args.scenario_config)
@@ -321,6 +328,8 @@ def main() -> None:
         destination = log_root / run_name / "scenario.json"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+        if "group_weights" in snapshot:
+            destination.with_name("training.json").write_text(json.dumps(overlay, indent=2), encoding="utf-8")
         if args.task_id.split("-")[1] == "FollowPoint":
             import hashlib
             source = args.initialize_actor or (resume_path if args.resume is not None else None)

@@ -119,6 +119,10 @@ def apply_scenario_program(cfg: ManagerBasedRlEnvCfg, program: ScenarioProgram) 
             if name != "reset_joints":
                 cfg.events[name] = term
     cfg.commands["motion"].scenario_program = document
+    for group in ("actor", "critic"):
+        cfg.observations[group].terms["command"].func = (
+            mdp.pursuit_observation if document.get("observe_target_bearing") else mdp.motion_command
+        )
     # Keep the manager term surface stable so strict JSON training overlays can
     # tune any supported operator. Per-scenario absent terms still evaluate to 0.
     reward_names = sorted(REWARD_OPERATORS)

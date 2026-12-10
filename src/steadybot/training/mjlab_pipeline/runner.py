@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import random
 import shutil
+import subprocess
+import sys
 import time
 
 import numpy as np
@@ -31,9 +33,15 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             self.live_bridge = LiveTrainingBridge(env, log_dir, live_cfg)
             env = LiveVecEnvProxy(env, self.live_bridge)
         # Per-world validation in SteadyBotPPO precedes normalization and losses.
-        if train_cfg["algorithm"]["class_name"].endswith("SteadyBotPPO"):
+        if train_cfg["algorithm"]["class_name"].endswith(("SteadyBotPPO", "ObjectivePPO")):
             train_cfg["check_for_nan"] = False
+        program = self._steadybot_training_env.unwrapped.cfg.commands["motion"].scenario_program
+        objectives = (program or {}).get("ppo_objectives")
+        if objectives:
+            train_cfg["critic"]["objectives"] = len(objectives)
         super().__init__(env, train_cfg, log_dir, device, **kwargs)
+        if objectives:
+            self.alg.configure_objectives(self._steadybot_training_env.unwrapped, objectives, program["ppo_passes"])
         self._steadybot_action_std_min = float(os.getenv("STEADYBOT_ACTION_STD_MIN", "0.05"))
         self._steadybot_action_std_max = float(os.getenv("STEADYBOT_ACTION_STD_MAX", "1.0"))
         initial_action_std = float(os.getenv("STEADYBOT_INITIAL_ACTION_STD", "1.0"))
@@ -96,7 +104,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 )
                 assert self.live_bridge is not None
                 self.live_bridge.update_training(iteration, "rollout", fps)
-                return original_log(*args, **log_kwargs)
+                value = original_log(*args, **log_kwargs)
+                if (iteration + 1) % 500 == 0 and self.logger.log_dir:
+                    self.log_checkpoint_for_comparison(iteration)
+                return value
 
             self.logger.log = log_with_live_metrics
 
@@ -140,8 +151,14 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if self.live_bridge is not None:
                 self.live_bridge.close()
 
+    def log_checkpoint_for_comparison(self, iteration):
+        self.save(str(Path(self.logger.log_dir) / f"model_{iteration}.pt"))
+
     def save(self, path: str, infos=None) -> None:
         checkpoint_infos = dict(infos or {})
+        stages = getattr(getattr(self._steadybot_training_env.unwrapped,"pursuit",None),"stages",None)
+        if stages is not None:
+            checkpoint_infos["pursuit_curriculum"] = (stages.level, stages.window.copy(), stages.streak)
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
             "lr_decay": self.lr_decay,
@@ -156,11 +173,28 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             "episode_counters": getattr(self._steadybot_training_env, "steadybot_episode_counters", None),
         })
         super().save(path, infos=checkpoint_infos)
+        if getattr(self,"_evaluated_path",None) == path:
+            return
         checkpoint = Path(path)
         latest = checkpoint.parent / "latest.pt"
         temporary = checkpoint.parent / ".latest.pt.tmp"
         shutil.copyfile(checkpoint, temporary)
         os.replace(temporary, latest)
+        iteration = self.current_learning_iteration
+        if stages is not None and (iteration + 1) % 500 == 0:
+            output = checkpoint.parent / "evaluations"
+            output.mkdir(exist_ok=True)
+            settings = checkpoint.parent / "training.json"
+            command = [sys.executable, "-u", "-m", "steadybot.entrypoints.eval_mjlab",
+                       "Mjlab-FollowPoint-Flat-SteadyBot", "--checkpoint", str(checkpoint),
+                       "--config", str(settings), "--scenario-config", str(checkpoint.parent/"scenario.json"),
+                       "--num-envs","128","--steps","2200","--seed","742",
+                       "--output",str(output/f"{iteration}.json")]
+            if settings.exists():
+                self._evaluated_path = path
+                with (output/f"{iteration}.log").open("w") as stream:
+                    subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
+                                     creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         status = checkpoint.parent / "policy_status.json"
         status.write_text(
             json.dumps(
@@ -183,6 +217,14 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if saved.get("infos", {}).get("actor_only_migration"):
                 raise ValueError("migrated checkpoint supports actor initialization only, not resume")
             del saved
+            # Critic columns and optimizer state are meaningful only with the
+            # same grouping. Actor-only transfers are independent of this.
+            snapshot = Path(path).parent / "scenario.json"
+            previous = json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.is_file() else {}
+            current = self._steadybot_training_env.unwrapped.cfg.commands["motion"].scenario_program or {}
+            for key in ("ppo_objectives", "ppo_passes"):
+                if current.get(key) != previous.get(key):
+                    raise ValueError("PPO objectives differ from the checkpoint; use --initialize-actor for transfer")
         infos = super().load(path, load_cfg=load_cfg, strict=strict, map_location=map_location)
         if load_cfg is None and self.alg.schedule == "fixed":
             for group in self.alg.optimizer.param_groups:
@@ -194,6 +236,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             )
         if load_cfg is not None:
             return infos
+        if state := infos.get("pursuit_curriculum"):
+            stages = self._steadybot_training_env.unwrapped.pursuit.stages
+            stages.level, stages.window, stages.streak = state
         if self.lr_decay and infos.get("lr_decay") == self.lr_decay:
             self.lr_decay_updates = int(infos["lr_decay_updates"])
         if "torch_rng_state" in infos:

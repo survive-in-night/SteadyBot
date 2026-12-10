@@ -1,8 +1,11 @@
 """SteadyBot PPO with per-world validity checks and batched GAE."""
 
+from types import SimpleNamespace
+
 import torch
 import warp as wp
 from rsl_rl.algorithms import PPO
+from rsl_rl.models import MLPModel
 
 
 @wp.kernel
@@ -53,6 +56,8 @@ def masked_returns(st, valid, bootstrap, gamma, lam, per_batch):
 
 
 class SteadyBotPPO(PPO):
+    pass_heads = None
+
     def act(self, obs):
         self.input_valid = finite_rows(*obs.values())
         if not self.input_valid.all():
@@ -102,7 +107,7 @@ class SteadyBotPPO(PPO):
     def update(self):
         valid = self.valid_transitions
         excluded = int((~valid).sum())
-        if not excluded:
+        if not excluded and self.pass_heads is None and not hasattr(getattr(self.actor,"embedding",None),"target"):
             result = super().update()
         else:
             result = self._update_filtered()
@@ -124,17 +129,24 @@ class SteadyBotPPO(PPO):
         recurrent = self.actor.is_recurrent or self.critic.is_recurrent
         generator = st.recurrent_mini_batch_generator if recurrent else st.mini_batch_generator
         count = 0
+        staged = hasattr(getattr(self.actor,"embedding",None),"target")
+        epoch_kl = 0.
+        completed_batches = 0
         totals = dict(value=0., surrogate=0., entropy=0.)
-        for b in generator(self.num_mini_batches, self.num_learning_epochs):
-            keep = torch.isfinite(b.advantages[..., 0])
+        steps_by_head = {}
+        for batch_index, b in enumerate(generator(self.num_mini_batches, self.num_learning_epochs)):
+            epoch = batch_index // self.num_mini_batches
+            head = self.pass_heads[epoch] if self.pass_heads is not None else 0
+            column = slice(head, head + 1)
+            keep = torch.isfinite(b.advantages[..., head])
             if not keep.any():
                 continue
             self.actor(b.observations, masks=b.masks, hidden_state=b.hidden_states[0], stochastic_output=True)
             log_prob = self.actor.get_output_log_prob(b.actions)[keep]
             entropy = self.actor.output_entropy[keep].mean()
-            values = self.critic(b.observations, masks=b.masks, hidden_state=b.hidden_states[1])[keep]
-            old_values, targets = b.values[keep], b.returns[keep]
-            advantage = b.advantages[..., 0][keep]
+            values = self.critic(b.observations, masks=b.masks, hidden_state=b.hidden_states[1])[..., column][keep]
+            old_values, targets = b.values[..., column][keep], b.returns[..., column][keep]
+            advantage = b.advantages[..., head][keep]
             if self.normalize_advantage_per_mini_batch:
                 advantage = standardize(advantage)
             if self.desired_kl is not None and self.schedule == "adaptive":
@@ -142,10 +154,11 @@ class SteadyBotPPO(PPO):
                     kl = self.actor.get_kl_divergence(
                         tuple(p[keep] for p in b.old_distribution_params),
                         tuple(p[keep] for p in self.actor.output_distribution_params)).mean()
+                    epoch_kl += float(kl)
                     if kl > self.desired_kl * 2:
-                        self.learning_rate = max(1e-5, self.learning_rate / 1.5)
+                        self.learning_rate = max(5e-6 if staged else 1e-5, self.learning_rate / 1.5)
                     elif 0 < kl < self.desired_kl / 2:
-                        self.learning_rate = min(1e-2, self.learning_rate * 1.5)
+                        self.learning_rate = min(5e-5 if staged else 1e-2, self.learning_rate * 1.5)
                     for group in self.optimizer.param_groups:
                         group["lr"] = self.learning_rate
             ratio = (log_prob - b.old_actions_log_prob[..., 0][keep]).exp()
@@ -163,10 +176,20 @@ class SteadyBotPPO(PPO):
                 torch.nn.utils.clip_grad_norm_(model.parameters(), self.max_grad_norm)
             self.optimizer.step()
             count += 1
+            if self.pass_heads is not None:
+                key = "optimizer_steps_" + self.objective_names[head]
+                steps_by_head[key] = steps_by_head.get(key, 0) + 1
             for key, value in zip(totals, (value_loss, surrogate, entropy), strict=True):
                 totals[key] += value.detach().item()
+            completed_batches += 1
+            if staged and completed_batches == self.num_mini_batches:
+                if epoch_kl/completed_batches > .02:
+                    break
+                epoch_kl = 0.
+                completed_batches = 0
         st.clear()
-        return {key: value / max(1, count) for key, value in totals.items()}
+        return {**{key: value / max(1, count) for key, value in totals.items()},
+                "optimizer_steps":count, **steps_by_head}
 
     def compute_returns(self, obs):
         st = self.storage
@@ -187,3 +210,69 @@ class SteadyBotPPO(PPO):
         st.advantages = st.returns - st.values
         if not self.normalize_advantage_per_mini_batch:
             st.advantages = (st.advantages - st.advantages.mean()) / (st.advantages.std() + 1e-8)
+
+
+class ObjectiveCritic(MLPModel):
+    """Estimate a separate discounted return for each configured reward objective."""
+
+    def __init__(self, obs, obs_groups, obs_set, output_dim, *, objectives, **kwargs):
+        super().__init__(obs, obs_groups, obs_set, objectives, **kwargs)
+
+
+class ObjectivePPO(SteadyBotPPO):
+    def configure_objectives(self, env, objectives, passes):
+        # Ordering by first use survives scenario snapshots that sort mapping keys.
+        self.objective_names = tuple(dict.fromkeys(passes))
+        self.pass_heads = tuple(self.objective_names.index(name) for name in passes)
+        manager = env.reward_manager
+        self.step_terms = manager._step_reward
+        self.reward_scale = env.step_dt if manager._scale_by_dt else 1.
+        self.membership = self.step_terms.new_zeros((len(manager.active_terms), len(self.objective_names)))
+        for head, name in enumerate(self.objective_names):
+            for term in objectives[name]:
+                self.membership[manager.active_terms.index(term), head] = 1.
+        shape = (*self.storage.values.shape[:2], len(self.objective_names))
+        self.objective_values = self.storage.values.new_empty(shape)
+        self.objective_rewards = torch.empty_like(self.objective_values)
+        self.objective_returns = torch.empty_like(self.objective_values)
+        self.objective_advantages = torch.empty_like(self.objective_values)
+
+    def act(self, obs):
+        actions = super().act(obs)
+        values = self.transition.values
+        self.objective_values[self.storage.step].copy_(clean_rows(values, self.input_valid))
+        # The stock rollout writer expects a scalar. Its value field is replaced
+        # by the full vector only while producing the training mini-batches.
+        self.transition.values = values[:, :1]
+        return actions
+
+    def process_env_step(self, obs, rewards, dones, extras):
+        index = self.storage.step
+        # MJLab retains the weighted per-term rates for this transition across reset.
+        grouped = (self.step_terms @ self.membership) * self.reward_scale
+        if "time_outs" in extras:
+            grouped += self.gamma * self.objective_values[index] * extras["time_outs"].reshape(-1, 1)
+        self.input_valid &= finite_rows(grouped)
+        self.objective_rewards[index].copy_(clean_rows(grouped, self.input_valid))
+        super().process_env_step(obs, rewards, dones, extras)
+
+    def compute_returns(self, obs):
+        last = self.critic(obs.apply(torch.nan_to_num)).detach()
+        self.valid_transitions[-1, :, 0] &= finite_rows(last) | self.storage.dones[-1, :, 0].bool()
+        for head in range(len(self.objective_names)):
+            column = slice(head, head + 1)
+            st = SimpleNamespace(values=self.objective_values[..., column],
+                                 rewards=self.objective_rewards[..., column],
+                                 returns=self.objective_returns[..., column],
+                                 advantages=self.objective_advantages[..., column], dones=self.storage.dones)
+            masked_returns(st, self.valid_transitions, last[:, column], self.gamma, self.lam,
+                           self.normalize_advantage_per_mini_batch)
+
+    def _update_filtered(self):
+        st = self.storage
+        original = (st.values, st.returns, st.advantages)
+        st.values, st.returns, st.advantages = self.objective_values, self.objective_returns, self.objective_advantages
+        try:
+            return super()._update_filtered()
+        finally:
+            st.values, st.returns, st.advantages = original

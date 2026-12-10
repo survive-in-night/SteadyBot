@@ -220,6 +220,30 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
         agent_cfg.logger = logger
 
     adaptive_data = overlay.get("adaptive", {})
+    if scenario_program and "group_weights" in scenario_program:
+        from .pursuit_stages import target_features, reward_group
+        from mjlab.managers.observation_manager import ObservationTermCfg
+        from mjlab.managers.reward_manager import RewardTermCfg
+        for group in env_cfg.observations.values():
+            group.terms["encoder_forward_speed"].params["forward_sign"] = 1.
+            group.terms["target_features"] = ObservationTermCfg(func=target_features)
+        agent_cfg.actor.class_name = "steadybot.training.mjlab_pipeline.transformer:PursuitTransformer"
+        for term in env_cfg.rewards.values():
+            term.weight = 0.
+        env_cfg.rewards["failure_termination"].weight = 1.
+        env_cfg.rewards["failure_termination"].params["coefficients"] = (-1.,)
+        for name in scenario_program["group_weights"]:
+            env_cfg.rewards[name] = RewardTermCfg(func=reward_group, weight=1., params={"name":name})
+    if scenario_program and "ppo_passes" in scenario_program:
+        objectives = scenario_program["ppo_objectives"]
+        active_terms = {name for name, cfg in env_cfg.rewards.items() if cfg.weight}
+        selected_terms = {term for terms in objectives.values() for term in terms}
+        if active_terms != selected_terms:
+            raise ValueError(f"PPO objectives must cover the active rewards. Check {active_terms ^ selected_terms}")
+        if len(scenario_program["ppo_passes"]) != agent_cfg.algorithm.num_learning_epochs:
+            raise ValueError("the number of ppo_passes must match ppo.update_epochs")
+        agent_cfg.algorithm.class_name = "steadybot.training.mjlab_pipeline.ppo_returns:ObjectivePPO"
+        agent_cfg.critic.class_name = "steadybot.training.mjlab_pipeline.ppo_returns:ObjectiveCritic"
     adaptive = AdaptiveConfig(**adaptive_data)
     if adaptive.minimum_envs <= 0 or adaptive.maximum_envs < adaptive.minimum_envs:
         raise ValueError("invalid adaptive environment bounds")

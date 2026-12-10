@@ -116,6 +116,21 @@ def motion_command(env, command_name: str = "motion") -> torch.Tensor:
     return _finite(env.command_manager.get_command(command_name), 100.0)
 
 
+def pursuit_observation(env) -> torch.Tensor:
+    """Reuse the unused lateral channel only in the policy observation."""
+    command = motion_command(env).clone()
+    if hasattr(env, "pursuit"):
+        path = env.pursuit
+        yaw = _robot(env).data.heading_w
+        x, y = path.error.unbind(1)
+        forward = x * yaw.cos() + y * yaw.sin()
+        left = y * yaw.cos() - x * yaw.sin()
+        bearing = torch.atan2(left, forward) / math.pi
+        tracking = (env.episode_length_buf * env.step_dt > 3) & (path.distance > .02)
+        command[:, 1] = torch.where(tracking, bearing, 0.)
+    return command
+
+
 def applied_previous_action(env, action_name: str = "torque") -> torch.Tensor:
     return _finite(
         env.action_manager.get_term(action_name).applied_normalized_action, 1.0
@@ -128,10 +143,10 @@ def requested_previous_action(env, action_name: str = "torque") -> torch.Tensor:
 
 
 def encoder_forward_speed(
-    env, wheel_radius_m: float = 0.075, asset_cfg: SceneEntityCfg = ROBOT_CFG
+    env, wheel_radius_m: float = 0.075, asset_cfg: SceneEntityCfg = ROBOT_CFG, forward_sign: float = -1.
 ) -> torch.Tensor:
     velocity = joint_velocities_8d(env, asset_cfg)
-    speed = -0.5 * wheel_radius_m * (velocity[:, 2] + velocity[:, 6])
+    speed = forward_sign * 0.5 * wheel_radius_m * (velocity[:, 2] + velocity[:, 6])
     return speed.unsqueeze(-1)
 
 

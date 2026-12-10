@@ -1,0 +1,8 @@
+{
+  "extends": "../follow_point_v2/scenario.json",
+  "ppo_objectives": {
+    "balance": ["balance", "smoothness", "failure_termination"],
+    "tracking": ["movement", "direction", "pursuit", "smoothness", "failure_termination"]
+  },
+  "ppo_passes": ["balance", "balance", "tracking", "tracking"]
+}

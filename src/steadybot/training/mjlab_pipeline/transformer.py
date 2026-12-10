@@ -148,6 +148,28 @@ class RecurrentTransformer(MLPModel):
         if self._memory is not None:
             self._memory = self._memory.detach()
 
+class PursuitEmbedding(nn.Sequential):
+    def __init__(self, base_dim):
+        super().__init__(nn.LayerNorm(base_dim), nn.Linear(base_dim, 64))
+        self.target = nn.Linear(6,64,bias=False)
+        nn.init.zeros_(self.target.weight)
+
+    def forward(self, observations):
+        return self[1](self[0](observations[..., :-6])) + self.target(observations[..., -6:])
+
+
+class PursuitTransformer(RecurrentTransformer):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.embedding = PursuitEmbedding(self.obs_dim-6)
+
+    def load_state_dict(self, state_dict, strict=True, **kwargs):
+        if "embedding.target.weight" not in state_dict:
+            state_dict = dict(state_dict)
+            state_dict["embedding.target.weight"] = torch.zeros_like(self.embedding.target.weight)
+        return super().load_state_dict(state_dict, strict=strict, **kwargs)
+
+
 class StatefulTorquePolicy(nn.Module):
     """Single-world ONNX step. The caller owns memory and resets it per episode."""
 

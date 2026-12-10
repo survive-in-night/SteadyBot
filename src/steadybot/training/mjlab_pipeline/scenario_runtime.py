@@ -555,7 +555,10 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
         from .follow_point import Pursuit
         if not hasattr(env, "pursuit"):
             env.pursuit = Pursuit(env, program_document.get("pursuit_limits"), program_document.get("pursuit_recovery"))
-        env.pursuit.reset(env, ids, positions)
+            if "group_weights" in program_document:
+                from .pursuit_stages import PursuitStages
+                env.pursuit.stages = PursuitStages(env, program_document["group_weights"], program_document.get("leg_posture"))
+        env.pursuit.reset(env, ids, positions, orientations)
     reset_traveled_distance(env, ids, positions)
 
 
@@ -920,6 +923,8 @@ def scenario_termination(env, program_document: dict[str, Any]) -> torch.Tensor:
         fallen = scenario_condition(env, {"operator": "fallen"})
         path.fallen = (time >= 1.5) & fallen
         env.steadybot_course_complete.copy_(finished & ~path.fallen & (path.time_close >= .7*time) & (path.distance <= .20))
+        if hasattr(path, "stages"):
+            env.steadybot_course_complete.copy_(finished & ~path.fallen & path.stages.update(env,path,time))
         return finished | path.fallen
     update_traveled_distance(env)
     # Terminations run before RewardManager. Consume this frame's events here;

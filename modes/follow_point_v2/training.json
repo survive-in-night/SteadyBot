@@ -1,0 +1,8 @@
+{
+  "extends": "../follow_point/training.json",
+  "ppo": {
+    "max_iterations": 50000, "rollout_steps": 96, "update_epochs": 4,
+    "num_mini_batches": 16, "schedule": "adaptive", "learning_rate": 0.00003,
+    "initial_action_std": 0.15, "minimum_action_std": 0.07
+  }
+}

@@ -245,7 +245,34 @@ def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
 def load_scenario_program(path: Path) -> ScenarioProgram:
     path = path.resolve()
     document = _load_inherited(path, set())
-    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery"}, "document")
+    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture"}, "document")
+    if "leg_posture" in document:
+        p = document["leg_posture"]
+        if not (isinstance(p, dict) and set(p) == {"weight","neutral_deg","maneuver_deg"} and all(type(v) in (float,int) and math.isfinite(v) for v in p.values()) and 0 <= p["weight"] <= 1 and 0 <= p["neutral_deg"] < p["maneuver_deg"] <= 10 and "group_weights" in document):
+            raise ScenarioValidationError("invalid leg_posture settings")
+    if "ppo_objectives" in document or "ppo_passes" in document:
+        objectives = document.get("ppo_objectives")
+        passes = document.get("ppo_passes")
+        if (not isinstance(objectives, dict) or not objectives or
+                any(not name.isidentifier() or not isinstance(terms, list) or not terms or
+                    any(not isinstance(term, str) or not term for term in terms) or
+                    len(terms) != len(set(terms)) for name, terms in objectives.items()) or
+                not isinstance(passes, list) or not all(isinstance(p, str) for p in passes) or
+                set(passes) != set(objectives)):
+            raise ScenarioValidationError("ppo_passes must schedule every named PPO objective")
+    if "group_weights" in document:
+        weights = document["group_weights"]
+        if (document.get("id") != "follow-point-v1" or not isinstance(weights, dict)
+                or set(weights) != {"balance", "movement", "direction", "pursuit", "smoothness"}
+                or any(not isinstance(row, list) or len(row) != 4 or
+                       any(type(v) not in (int, float) or not 0 <= v <= 1 for v in row)
+                       for row in weights.values())
+                or any(abs(sum(column)-1) > 1e-6 for column in zip(*weights.values()))):
+            raise ScenarioValidationError("invalid four-stage pursuit reward weights")
+    if "observe_target_bearing" in document and (
+        document.get("id") != "follow-point-v1" or type(document["observe_target_bearing"]) is not bool
+    ):
+        raise ScenarioValidationError("observe_target_bearing requires a boolean in FollowPoint")
     if "pursuit_limits" in document:
         limits = document["pursuit_limits"]
         keys = {"fade_start_m", "fade_end_m", "lost_distance_m", "lost_duration_s"}
@@ -260,11 +287,17 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         settings = document["pursuit_recovery"]
         keys = {"window_s", "closing_speed_m_s", "approach_speed_m_s", "full_bonus_speed_m_s",
                 "inner_radius_m", "max_penalty_refund"}
-        if ("pursuit_limits" not in document or not isinstance(settings, dict) or set(settings) != keys
+        burst_keys = {"burst_ramp_s", "burst_min_m_s", "burst_max_m_s", "burst_hold_s"}
+        if ("pursuit_limits" not in document or not isinstance(settings, dict) or set(settings) not in (keys, keys | burst_keys)
                 or not all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in settings.values())
                 or settings["max_penalty_refund"] >= 1
                 or settings["inner_radius_m"] >= document["pursuit_limits"]["fade_end_m"]):
             raise ScenarioValidationError("invalid pursuit_recovery settings")
+        if "burst_ramp_s" in settings and (
+            settings["burst_ramp_s"] + settings["burst_hold_s"] > 5
+            or not .45 < settings["burst_min_m_s"] <= settings["burst_max_m_s"]
+        ):
+            raise ScenarioValidationError("invalid pursuit burst speed or duration")
     if document.get("schema_version") != SCHEMA_VERSION:
         raise ScenarioValidationError(
             f"unsupported schema_version {document.get('schema_version')}; expected {SCHEMA_VERSION}"

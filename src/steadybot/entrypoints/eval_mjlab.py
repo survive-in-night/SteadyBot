@@ -7,6 +7,7 @@ from dataclasses import asdict
 import json
 import hashlib
 import math
+import os
 from pathlib import Path
 import time
 
@@ -30,6 +31,7 @@ def main() -> None:
     parser.add_argument("--trajectory", type=Path, help="save sampled physical states/actions as NPZ")
     parser.add_argument("--gyro-filter-time-constant-s", type=float, help="diagnostic gyro filter override; not a production configuration")
     parser.add_argument("--memory-reset-period", type=int, default=0, help="diagnostic: clear policy memory every N control steps")
+    parser.add_argument("--lateral-push", action="store_true", help="Apply a matched lateral pulse during the initial stand")
     parser.add_argument("--device")
     parser.add_argument("--config", type=Path, help="training overlay used for reward parity")
     parser.add_argument(
@@ -62,6 +64,8 @@ def main() -> None:
         else Path(args.checkpoint)
     )
     stored_program = checkpoint.parent / "scenario.json"
+    if args.config is None and stored_program.with_name("training.json").exists():
+        config_path = stored_program.with_name("training.json")
     if args.scenario_config is None and stored_program.exists():
         args.scenario_config = stored_program
     if args.scenario or args.scenario_config:
@@ -219,11 +223,24 @@ def main() -> None:
                          "dead_zone", "thermal_scale", "delay_jitter_steps")
         },
     }
+    if hasattr(getattr(env, "pursuit", None), "maneuvers"):
+        initial_state["target_maneuvers"] = env.pursuit.maneuvers.cpu().tolist()
+        initial_state["target_origins"] = env.pursuit.origin.cpu().tolist()
     delay_bins = 1 + max(env_cfg.events["actuator_parameters"].params.get("delay_jitter_steps", (0, 1)))
     # Group every physics sample by the delay of its current episode (redrawn at reset).
     delay_stats = torch.zeros((delay_bins, 5), device=device)
     inference_ms: list[float] = []
     trajectory = {name: [] for name in ("position", "velocity", "gravity", "actions", "done", "requested_normalized_action", "applied_normalized_action", "extra_delay_steps")}
+    if args.lateral_push:
+        base_id = env.scene["robot"].find_bodies(("base",))[0][0]
+        body_ids = env.scene["robot"].indexing.body_ids
+        push_body = body_ids[base_id]
+        force = .25 * 9.81 * env.sim.model.body_mass[..., body_ids].sum(-1)
+        sign = torch.where(torch.arange(args.num_envs,device=device) % 2 == 0, 1., -1.)
+        recovery_steps = torch.full_like(stable_steps, -1)
+        hold = torch.zeros_like(stable_steps)
+        alive = torch.ones_like(first_episode)
+        peak_roll = torch.zeros_like(roll_abs)
     with torch.inference_mode():
         for step in range(args.steps):
             if device.startswith("cuda"):
@@ -236,12 +253,26 @@ def main() -> None:
             if device.startswith("cuda"):
                 torch.cuda.synchronize()
             inference_ms.append((time.perf_counter_ns() - started) / 1e6)
+            if args.lateral_push:
+                pulse = 1. <= step * env.step_dt < 1.12
+                yaw = env.scene["robot"].data.heading_w
+                env.sim.data.xfrc_applied[:,push_body,0] = -yaw.sin() * sign * force * pulse
+                env.sim.data.xfrc_applied[:,push_body,1] = yaw.cos() * sign * force * pulse
             observations, reward, dones, _ = wrapped.step(actions)
             if hasattr(env, "pursuit"):
                 path = env.pursuit
                 tilt = torch.rad2deg(torch.acos((-env.scene["robot"].data.projected_gravity_b[:, 2]).clamp(-1, 1)))
                 fell = dones.bool() & (env.last_episode_outcome == 4)
-                pursuit_samples.append(torch.stack((path.phase, path.distance, tilt, fell, first_episode), dim=1))
+                reverse = env.scene["robot"].data.root_link_lin_vel_b[:,0] < -.05
+                roll_ids = getattr(getattr(path, "stages", None), "roll_ids", None)
+                roll = env.scene["robot"].data.joint_pos[:,roll_ids].abs().amax(1).rad2deg() if roll_ids is not None else torch.zeros_like(tilt)
+                if args.lateral_push and 1 <= step * env.step_dt < 3:
+                    alive &= ~dones.bool()
+                    peak_roll = torch.maximum(peak_roll, torch.where(alive, roll, 0.))
+                    if step * env.step_dt >= 1.12:
+                        hold = torch.where(alive & (tilt <= 3), hold + 1, 0)
+                        recovery_steps = torch.where((recovery_steps < 0) & (hold >= round(.2/env.step_dt)), step, recovery_steps)
+                pursuit_samples.append(torch.stack((path.phase, path.distance, tilt, fell, first_episode, reverse, roll), dim=1))
                 first_episode = first_episode & ~dones.bool()
             valid_sample = torch.ones_like(dones, dtype=torch.bool)
             robot = env.scene["robot"]
@@ -690,10 +721,18 @@ def main() -> None:
             item["passed"] is True for item in gates.values()
         ),
     }
+    if args.lateral_push:
+        report["lateral_push"] = {}
+        for direction, mask in (("left", sign > 0), ("right", sign < 0)):
+            recovered = mask & (recovery_steps >= 0)
+            report["lateral_push"][direction] = dict(worlds=int(mask.sum()), recovered=int(recovered.sum()),
+                mean_recovery_s=float((recovery_steps[recovered]*env.step_dt - 1.12).mean()) if recovered.any() else None,
+                peak_leg_angle_mean_deg=float(peak_roll[mask].mean()))
     if pursuit_samples:
         samples = torch.cat(pursuit_samples)
         valid = samples[:, 4].bool()
         report["first_episode_median_distance_m"] = float(samples[valid, 1].median())
+        report["first_episode_reverse_fraction"] = float(samples[valid, 5].mean())
         from steadybot.training.mjlab_pipeline.mdp import OUTCOMES
         first_outcomes = {}
         for record in completed_episode_records:
@@ -708,7 +747,7 @@ def main() -> None:
             stages[name] = {"samples": len(data)}
             if len(data):
                 distances = data[:, 1]
-                stages[name].update(median_m=float(distances.median()),
+                stages[name].update(hip_roll_mean_deg=float(data[:,6].mean()), hip_roll_within_2deg=float((data[:,6] <= 2).float().mean()), median_m=float(distances.median()),
                                     p95_m=float(torch.quantile(distances, .95)),
                                     within_20cm=float((distances <= .20).float().mean()),
                                     tilt_rms_deg=float(data[:, 2].square().mean().sqrt()),
@@ -743,7 +782,9 @@ def main() -> None:
     rendered = json.dumps(report, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered + "\n", encoding="utf-8")
+        temp = args.output.with_suffix(f".{os.getpid()}.tmp")
+        temp.write_text(rendered + "\n", encoding="utf-8")
+        temp.replace(args.output)
     print(rendered)
 
 

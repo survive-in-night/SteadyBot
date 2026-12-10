@@ -383,6 +383,10 @@ class LiveTrainingBridge:
         fields["last_outcome"] = getattr(self.env, "last_episode_outcome", torch.zeros_like(counters))[ids]
         if hasattr(self.env, "pursuit"):
             path = self.env.pursuit
+            if hasattr(path, "stages"):
+                fields["leg_roll_deg"] = self.env.scene["robot"].data.joint_pos[ids][:, path.stages.roll_ids].mean(1).rad2deg() if path.stages.posture else torch.zeros_like(path.stages.stage[ids])
+                fields["training_stage"] = path.stages.stage[ids]
+                fields["forward_speed"] = self.env.scene["robot"].data.root_link_lin_vel_b[ids,0]
             fields["goal_xy"] = path.target[ids]
             fields["goal_error"] = path.distance[ids]
             if path.recovery:

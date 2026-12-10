@@ -22,6 +22,11 @@ class SuccessCurriculum:
                  demote_threshold: float = 0.45):
         if isinstance(env_ids, slice):
             env_ids = torch.arange(env.num_envs, device=env.device)
+        stages = getattr(getattr(env,"pursuit",None),"stages",None)
+        if stages is not None:
+            if hasattr(env,"last_episode_outcome"):
+                stages.record(env,env_ids)
+            return {"stage": stages.level}
         if len(env_ids) > 0:
             gravity = env.scene["robot"].data.projected_gravity_b[env_ids]
             upright = torch.linalg.vector_norm(gravity[:, :2], dim=1) < 0.22

@@ -296,6 +296,10 @@ class ViserLiveViewer:
         self.scene = ViserMujocoScene(
             self.server, self.model, len(session["sample_env_ids"])
         )
+        self.server.scene.add_grid("/studio/floor", width=60, height=60, cell_size=.25,
+            section_size=1., cell_color=(67,77,87), section_color=(101,115,126),
+            plane_color=(41,48,57), plane_opacity=1., position=(0,0,.002), shadow_opacity=.3)
+        self.server.scene.add_light_hemisphere("/studio/fill", sky_color=(205,222,247), ground_color=(104,98,90), intensity=.65)
         self.scene.camera_tracking_enabled = False
         self.scene.show_only_selected = False
         options = tuple(
@@ -314,11 +318,13 @@ class ViserLiveViewer:
         )
         with self.server.gui.add_folder("Camera"):
             self.track_camera = self.server.gui.add_checkbox(
-                "Track selected", initial_value=False
+                "Track selected", initial_value=True
             )
             self.show_pivot = self.server.gui.add_checkbox(
-                "Show camera pivot", initial_value=True
+                "Show camera pivot", initial_value=False
             )
+            self.angle = self.server.gui.add_dropdown("Camera angle", options=("Three-quarter", "Front"))
+            self.contacts = self.server.gui.add_checkbox("Contact points", initial_value=False)
             self.focus_button = self.server.gui.add_button("Focus selected")
             self.fov = self.server.gui.add_slider(
                 "FOV (°)", min=20, max=120, step=1, initial_value=60
@@ -355,7 +361,7 @@ class ViserLiveViewer:
         self.goals = [self.server.scene.add_icosphere(
             f"/live/goal/{i}", radius=.09, color=(255, 65, 30))
             for i in range(len(session["sample_env_ids"]))] if "goal_xy" in session["fields"] else []
-        colors = [(75, 82, 92), (174, 64, 64), (55, 180, 100)]
+        colors = [(75, 82, 92), (174, 64, 64), (42, 49, 57)]
         self.boxes: list[list[Any]] = []
         for local in range(len(session["sample_env_ids"])):
             row = []
@@ -368,6 +374,8 @@ class ViserLiveViewer:
                     dimensions=(1.0, 1.0, 1.0), visible=False,
                 ))
             self.boxes.append(row)
+        self.trail_key = None
+        self.trails = [deque(maxlen=32), deque(maxlen=32)]
         self.history: deque[float] = deque(maxlen=180)
         self.last_episode = None
         self.snapshot_fps = 0.0
@@ -381,6 +389,8 @@ class ViserLiveViewer:
         self.playback.on_update(self._view_changed)
         self.mode.on_update(self._view_changed)
         self.world.on_update(self._view_changed)
+        self.camera_pivot.visible = False
+        self.angle.on_update(lambda _: self._focus_clients(reset_position=True))
         self.focus_button.on_click(lambda _: self._focus_clients(reset_position=True))
         self.show_pivot.on_update(
             lambda _: setattr(self.camera_pivot, "visible", self.show_pivot.value)
@@ -414,6 +424,9 @@ class ViserLiveViewer:
                     if self.mode.value == "Overview 4x4"
                     else np.asarray([0.9, -0.9, 0.55])
                 )
+                if self.angle.value == "Front" and self.mode.value == "Selected world" and self._display_frame is not None:
+                    heading = self._display_frame["body_xmat"][0 if len(self._display_frame["env_ids"]) == 1 else self.world.options.index(self.world.value), self.base_id].reshape(3,3)[:,0]
+                    offset = np.array([heading[0]*1.3,heading[1]*1.3,.14])
                 client.camera.position = target + offset
             elif self.track_camera.value:
                 previous = self._camera_targets.get(client_id, target)
@@ -509,13 +522,32 @@ class ViserLiveViewer:
                 scenario = scenario_names[sid] if 0 <= sid < len(scenario_names) else ""
                 label.text = (f"env {int(frame['env_ids'][local])} · {scenario}\n"
                               f"episode {int(frame['episode'][local])} · score {frame['episode_reward'][local]:.1f}")
+                if overview and "goal_phase" in frame:
+                    phase = ("start","straight","turn","stop","burst")[int(frame["goal_phase"][local])]
+                    label.text = f"env {int(frame['env_ids'][local])} · {phase}"
                 if "goal_error" in frame:
                     label.text += f" · target {frame['goal_error'][local]:.2f} m"
+                if "leg_roll_deg" in frame and not overview:
+                    label.text += f" · hip roll {frame['leg_roll_deg'][local]:+.1f}°"
             if self.goals and "goal_xy" in frame:
                 marker = self.goals[slot]
                 marker.visible = True
                 xy = frame["goal_xy"][local] - origins[local,:2] + offsets[local,:2]
                 marker.position = (float(xy[0]), float(xy[1]), .09)
+                if local == selected:
+                    key = (int(frame["env_ids"][local]), int(frame["episode"][local]), overview)
+                    if key != self.trail_key:
+                        for trail in self.trails:
+                            trail.clear()
+                        self.trail_key = key
+                    for name, trail, point, color in zip(("robot","target"), self.trails,
+                            (body_xpos[local,self.base_id,:2], xy), ((89,190,224),(255,134,60))):
+                        pos = np.array([*point, .012])
+                        if not trail or np.linalg.norm(pos - trail[-1]) > .015:
+                            trail.append(pos)
+                        points = np.asarray(list(trail) if len(trail) > 1 else [pos,pos], dtype=np.float32)
+                        self.server.scene.add_line_segments("/studio/trail/"+name,
+                            points=np.stack((points[:-1],points[1:]), axis=1), colors=color, line_width=2)
             if not exact and "geom_world_mat" not in frame:
                 continue
             for box, geom_id in zip(self.boxes[slot], self.task_geom_ids, strict=True):
@@ -575,6 +607,9 @@ class ViserLiveViewer:
             for name, value in zip(
                 session.get("reward_terms", []), frame["reward_terms"][selected], strict=False
             )
+            if "training_stage" not in frame or name in (
+                "balance", "movement", "direction", "pursuit", "smoothness", "failure_termination"
+            )
         )
         selected_counter_values = (
             frame["ppo_counters"][selected] if "ppo_counters" in frame else []
@@ -633,8 +668,8 @@ class ViserLiveViewer:
         if "contact_points" in frame:
             points = frame["contact_points"][selected][frame["contact_mask"][selected] > 0]
             points = points - origins[selected] + offsets[selected]
-            self.server.scene.add_point_cloud("/selected_contacts", points=points.astype(np.float32),
-                colors=np.tile([255,90,35], (len(points),1)).astype(np.uint8), point_size=0.015)
+            self.server.scene.add_point_cloud("/selected_contacts", points=(points if self.contacts.value else points[:0]).astype(np.float32),
+                colors=np.array([255,90,35], dtype=np.uint8), point_size=0.015)
         if "fall" in frame and frame["fall"][selected]:
             signals += "<p>Fall detected</p>"
         if "last_outcome" in frame:
@@ -642,6 +677,16 @@ class ViserLiveViewer:
             signals += f"<p>Last reset: {OUTCOMES[int(frame['last_outcome'][selected])]}</p>"
         if "goal_error" in frame:
             signals += f"<p>Target distance: {frame['goal_error'][selected]:.2f} m</p>"
+        if "training_stage" in frame:
+            dx, dy = frame["goal_xy"][selected] - frame["body_xpos"][selected,self.base_id,:2]
+            rotation = frame["body_xmat"][selected,self.base_id].reshape(3,3)
+            bearing = math.atan2(dy,dx) - math.atan2(rotation[1,0],rotation[0,0])
+            bearing_deg = (math.degrees(bearing) + 180) % 360 - 180
+            signals += (f"<p>Stage {int(frame['training_stage'][selected])} | "
+                        f"Forward {frame['forward_speed'][selected]:+.2f} m/s | "
+                        f"Command {frame['command'][selected,0]:+.2f} m/s | "
+                        f"Turn {frame['command'][selected,2]:+.2f} rad/s | "
+                        f"Target bearing {bearing_deg:+.0f}°</p>")
         if "goal_phase" in frame:
             phase = ("start", "straight", "turn", "stop", "burst")[int(frame["goal_phase"][selected])]
             signals += (f"<p>{phase} | Target {frame['goal_speed'][selected]:.2f} m/s"

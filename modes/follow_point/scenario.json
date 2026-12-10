@@ -2,7 +2,12 @@
   "schema_version": 1,
   "id": "follow-point-v1",
   "family": "drive",
+  "observe_target_bearing": true,
   "pursuit_recovery": {
+    "burst_ramp_s": 0.3,
+    "burst_min_m_s": 1.0,
+    "burst_max_m_s": 1.2,
+    "burst_hold_s": 0.8,
     "window_s": 1.0,
     "closing_speed_m_s": 0.05,
     "approach_speed_m_s": 0.25,

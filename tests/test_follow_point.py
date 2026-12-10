@@ -42,6 +42,17 @@ def test_burst_braking_moving_turn_and_stops():
     assert speed[(t <= 3) | ((t >= 13) & (t <= 17)) | (t >= 31)].max() < 1e-6
 
 
+def test_short_high_acceleration_burst():
+    from steadybot.training.mjlab_pipeline.follow_point import maneuver_route
+    t = torch.arange(0., 40., .02, dtype=torch.float64)
+    params = t.new_tensor([10., 14., 4., .30, 1.2, .8, 0., -1.9, 1.5]).expand(len(t), -1)
+    xy, v, stage = maneuver_route(t, params, .3)
+    assert torch.allclose(v[300:316,0], torch.linspace(.3, 1.2, 16, dtype=t.dtype))
+    assert torch.allclose(v[315:356,0], torch.full_like(t[315:356], 1.2))
+    assert torch.allclose(xy.diff(dim=0)/.02, (v[:-1]+v[1:])/2, atol=.0005)
+    assert abs(v[405,0]-.30) < 1e-6
+
+
 def test_reproducible_independent_paths():
     env=SimpleNamespace(num_envs=4, device="cpu", cfg=SimpleNamespace(seed=42, auto_reset=False),
                         scene={"robot":SimpleNamespace(find_bodies=lambda *a, **k: ([1,2],None))},
@@ -138,7 +149,7 @@ def test_pursuit_rewards_and_terminal_transition_in_ppo_wrapper():
         env.episode_length_buf[:4] = torch.ceil(path.end_time[:4] / env.step_dt).long()
         path.time_close[:4] = path.end_time[:4]
         from steadybot.training.mjlab_pipeline.follow_point import maneuver_route
-        delta, _, _ = maneuver_route(path.end_time, path.maneuvers)
+        delta, _, _ = maneuver_route(path.end_time, path.maneuvers, path.recovery["burst_ramp_s"])
         wheels = env.scene["robot"].data.body_link_pos_w[:,path.wheels,:2].mean(1)
         path.origin[:4] = (wheels-delta)[:4]
         path.origin[1,0] += 1.

@@ -82,7 +82,7 @@ def local_command(error, velocity, yaw):
                         torch.where(moving, (2*angle).clamp(-1.3,1.3), 0.)),1)
 
 
-def maneuver_route(time, params):
+def maneuver_route(time, params, burst_ramp_s=1.0):
     """Analytic integrals of linear speed ramps and a constant-speed circular arc."""
     first, second, pause, cruise, peak, hold, heading, turn, turn_time = params.unbind(1)
     def ramp(t, start, duration):
@@ -101,25 +101,27 @@ def maneuver_route(time, params):
 
     t = (time - 3).clamp_min(0).minimum(first)
     burst = 3.
-    d1, v1 = straight(t, ((0, 1, cruise), (burst, 1, peak-cruise),
-                           (burst+1+hold, 1, cruise-peak), (first-1, 1, -cruise)))
+    brake = burst + burst_ramp_s + hold
+    d1, v1 = straight(t, ((0, 1, cruise), (burst, burst_ramp_s, peak-cruise),
+                           (brake, 1, cruise-peak), (first-1, 1, -cruise)))
     u = (time-3-first-pause).clamp_min(0).minimum(second)
     arc_start = 4.
     before, vb = straight(u.clamp(max=arc_start), ((0, 1, cruise), (3, 1, .25-cruise)))
     angle = turn * ((u-arc_start)/turn_time).clamp(0, 1)
-    radius = .25 * turn_time / turn
+    radius = .25 * turn_time / torch.where(turn == 0, 1., turn)
     after_time = (u-arc_start-turn_time).clamp_min(0)
     after, va = straight(after_time, ((0, 1, cruise-.25), (second-arc_start-turn_time-1, 1, -cruise)))
     after += .25 * after_time
-    x = d1 + before + radius*angle.sin() + after*turn.cos()
+    arc_x = torch.where(turn == 0, .25*(u-arc_start).clamp_min(0).minimum(turn_time), radius*angle.sin())
+    x = d1 + before + arc_x + after*turn.cos()
     y = radius*(1-angle.cos()) + after*turn.sin()
     c, s = heading.cos(), heading.sin()
     position = torch.stack((c*x-s*y, s*x+c*y), 1)
     speed = torch.where(u <= arc_start, vb, .25 + va)
     velocity = torch.stack((v1*c + speed*(heading+angle).cos(), v1*s + speed*(heading+angle).sin()), 1)
     stage = torch.ones_like(time, dtype=torch.long)
-    stage = torch.where((t >= burst) & (t < burst+2+hold), 4, stage)
-    stage = torch.where((u >= arc_start) & (u < arc_start+turn_time), 2, stage)
+    stage = torch.where((t >= burst) & (t < brake+1), 4, stage)
+    stage = torch.where((u >= arc_start) & (u < arc_start+turn_time) & (turn != 0), 2, stage)
     stage = torch.where(((t >= first) & (u == 0)) | (u >= second), 3, stage)
     return position, velocity, torch.where(time <= 3, 0, stage)
 
@@ -179,7 +181,7 @@ class Pursuit:
         self.time_close = self.params[:,0].clone()
         self.wheels, _ = env.scene["robot"].find_bodies(("left_wheel","right_wheel"),preserve_order=True)
 
-    def reset(self, env, ids, positions):
+    def reset(self, env, ids, positions, orientations=None):
         episodes = env.steadybot_episode_counters[ids]
         def sample(stream, lo, hi):
             return uniform_batch(env,ids,episodes,stream,lo,hi)
@@ -196,15 +198,21 @@ class Pursuit:
             turn_sign * sample(1608,math.pi/2,math.pi),
         ),1)
         if self.recovery:
+            peak = sample(1613, self.recovery.get("burst_min_m_s", .55),
+                          self.recovery.get("burst_max_m_s", .70))
+            hold = (torch.full_like(peak, self.recovery["burst_hold_s"])
+                    if "burst_hold_s" in self.recovery else sample(1614, 2, 3))
             self.maneuvers[ids] = torch.stack((
                 sample(1610,10,14), sample(1611,10,14), sample(1606,3,6),
-                sample(1612,.25,.45), sample(1613,.55,.70), sample(1614,2,3),
+                sample(1612,.25,.45), peak, hold,
                 sample(1605,-math.pi,math.pi), turn_sign*sample(1615,math.radians(60),math.radians(110)),
                 sample(1616,1.5,2.5)), 1)
             self.history[:,ids] = 0
             self.window_sum[ids] = 0
             self.window_count[ids] = 0
         self.origin[ids] = positions[:,:2]
+        if hasattr(self, "stages"):
+            self.stages.assign(env, ids, self, sample, orientations)
         self.target[ids] = positions[:,:2]
         self.time_close[ids] = 0
         self.lost_steps[ids] = 0
@@ -214,7 +222,7 @@ class Pursuit:
     def refresh(self, env):
         time = env.episode_length_buf * env.step_dt
         if self.recovery:
-            delta,self.velocity,self.phase = maneuver_route(time,self.maneuvers)
+            delta,self.velocity,self.phase = maneuver_route(time,self.maneuvers,self.recovery.get("burst_ramp_s", 1.0))
             self.end_time = self.maneuvers[:,:3].sum(1) + 8
         else:
             delta,self.velocity,self.phase = route(self.table,time,self.params)
