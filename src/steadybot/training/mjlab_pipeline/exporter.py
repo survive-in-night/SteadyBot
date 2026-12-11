@@ -134,6 +134,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
 
     if saved.get("infos", {}).get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash:
         raise ValueError("checkpoint morphology mismatch")
+    base_terms = ACTOR_OBSERVATION_TERMS
     extra_terms = []
     from .delta_actor import DeltaActor, DeltaTorquePolicy
     delta = "blocks.0.gates.weight" in saved["actor_state_dict"]
@@ -143,9 +144,14 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
         extra_terms.append(("target_features", 6))
         actor_type = PursuitTransformer
     elif "embedding.0.weight" in saved["actor_state_dict"] and saved["actor_state_dict"]["embedding.0.weight"].ndim == 2 and not delta:
-        extra_terms.extend((("target_features", 6), ("travel_direction_xyz", 3)))
+        if saved["actor_state_dict"]["embedding.0.weight"].shape[1] == 53:
+            base_terms = tuple(term for term in base_terms if term[0] != "command")
+        else:
+            extra_terms.append(("target_features", 6))
+        extra_terms.append(("travel_direction_xyz", 3))
         actor_type = SpatialPursuitTransformer
-    obs = torch.zeros(1, 53 + sum(size for _, size in extra_terms))
+    terms = (*base_terms, ("previous_requested_action", 8), *extra_terms)
+    obs = torch.zeros(1, sum(size for _, size in terms))
     actor = actor_type(TensorDict({"actor": obs}, batch_size=[1]),
         {"actor": ["actor"]}, "actor", 8, hidden_dims=(128,128), activation="tanh",
         distribution_cfg={"class_name":"GaussianDistribution","init_std":0.2})
@@ -182,7 +188,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
     manifest = dict(memory_length_input=not delta, format_version=3 if delta else 2, backend="mjlab-rsl-rl", task_id=task_id,
                     checkpoint=str(checkpoint), deployable=False, status="experimental",
                     schema_hash=DEFAULT_MORPHOLOGY.schema_hash, input_size=obs.shape[-1], output_size=8,
-                    observation_terms=(*ACTOR_OBSERVATION_TERMS, ("previous_requested_action",8), *extra_terms),
+                    observation_terms=terms,
                     memory_shape=list(memory.shape), input_name=inputs[0], output_name=outputs[0],
                     parity_seed=seed, parity_max_abs_error=error)
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))

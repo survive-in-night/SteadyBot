@@ -782,6 +782,7 @@ def main() -> None:
             success_ids = [i for i, outcome in first_outcomes.items() if outcome == "success"]
             first_entry_s = (inside.int().argmax(dim=0) + 1) * env.step_dt
             far = active & (series[:, :, 1] >= 1.)
+            far_approach = series[:, :, 7][far]
             successful = torch.zeros_like(entered)
             successful[success_ids] = True
             recovered = exited & successful
@@ -813,7 +814,9 @@ def main() -> None:
             report["reach_point_first_episode"] = {
                 "held_after_exit": int(recovered.sum()),
                 "success_fraction_among_entered": float(successful.sum() / entered.sum()) if entered.any() else None,
-                "mean_far_approach_m_s": float(series[:, :, 7][far].mean()) if far.any() else None,
+                "mean_far_approach_m_s": float(far_approach.mean()) if far_approach.numel() else None,
+                "p95_far_approach_m_s": float(far_approach.quantile(.95)) if far_approach.numel() else None,
+                "max_far_approach_m_s": float(far_approach.max()) if far_approach.numel() else None,
                 "entered": int(entered.sum()), "exited_after_entry": int(exited.sum()),
                 "exit_fraction_among_entered": float(exited.sum() / entered.sum()) if entered.any() else None,
                 "mean_first_entry_s_among_successes": float(first_entry_s[success_ids].mean()) if success_ids else None,

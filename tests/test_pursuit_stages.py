@@ -143,6 +143,21 @@ def test_reach_trajectories_and_mastery(initial_mix):
         tracking = sum(probe.groups.values()) - probe.groups["balance"]
         assert tracking[0] > tracking[1] > tracking[2] > 0 > tracking[3]
         assert tracking[4] < 0 < tracking[-1] < tracking[0]
+    boosted = PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4",
+                            far_speed_reward_boost=settings["far_speed_reward_boost"])
+    data.heading_w.zero_()
+    path.distance[:] = torch.tensor([2., 2., .35, .675, 2., 2.])
+    path.approach_speed[:] = torch.tensor([.85, .425, .3, .45, -.2, 0.])
+    vel[:, 0] = path.approach_speed
+    path.error = torch.stack((path.distance, zero), dim=1)
+    boosted.previous_motion.copy_(probe.previous_motion)
+    for candidate in (probe, boosted):
+        candidate.mix = initial_mix
+        candidate.update(env, path, zero + 4)
+    base = probe.groups["movement"]
+    expected_gain = torch.tensor([.5, .25, 0., .25 * .45 / .85, 0., 0.])
+    torch.testing.assert_close(boosted.groups["movement"], base + base.clamp_min(0) * expected_gain)
+    assert base[0] > base[1] > 0
     # Even a 4 cm/s correction after an overshoot is useful.
     path.distance.fill_(.21)
     path.approach_speed.fill_(.04)

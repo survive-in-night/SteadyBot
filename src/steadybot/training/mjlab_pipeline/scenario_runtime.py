@@ -557,7 +557,7 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
             env.pursuit = Pursuit(env, program_document.get("pursuit_limits"), program_document.get("pursuit_recovery"), program_document.get("target_spawn_radius_m"), program_document.get("stationary_target"))
             if "group_weights" in program_document:
                 from .pursuit_stages import PursuitStages
-                env.pursuit.stages = PursuitStages(env, program_document["group_weights"], program_document.get("leg_posture"), program_document.get("vary_early_routes", False), program_document.get("adaptive_reach_rewards", False))
+                env.pursuit.stages = PursuitStages(env, program_document["group_weights"], program_document.get("leg_posture"), program_document.get("vary_early_routes", False), program_document.get("adaptive_reach_rewards", False), far_speed_reward_boost=program_document.get("far_speed_reward_boost", 0.))
         env.pursuit.reset(env, ids, positions, orientations)
     reset_traveled_distance(env, ids, positions)
 

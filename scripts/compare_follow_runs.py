@@ -46,9 +46,9 @@ def values(report):
     outcomes = report["first_episode_outcome_counts"]
     if reach := report.get("reach_point_first_episode"):
         first = reach["mean_first_entry_s_among_successes"]
-        approach = reach.get("mean_far_approach_m_s")
+        speeds = [reach.get(f"{stat}_far_approach_m_s") for stat in ("mean", "p95", "max")]
         return [str(outcomes["success"]), str(outcomes["fall"]), f"{first:.2f}" if first is not None else "—",
-                f"{outcomes['success']}/{reach['entered']}", f"{reach.get('held_after_exit', '—')}/{reach['exited_after_entry']}", f"{approach:.3f}" if approach is not None else "—"]
+                f"{outcomes['success']}/{reach['entered']}", f"{reach.get('held_after_exit', '—')}/{reach['exited_after_entry']}", *[f"{v:.3f}" if v is not None else "—" for v in speeds]]
     phases = report["follow_point_first_episode"]
     result = [outcomes[key] / world_count * 100 for key in ("success", "fall", "target_lost")]
     result.extend([report["first_episode_median_distance_m"], 100 * report["first_episode_reverse_fraction"],
@@ -66,6 +66,7 @@ def main():
     parser.add_argument("control", type=Path)
     parser.add_argument("split", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--after-iteration", type=int, default=-2, help="Skip milestones from before a resumed run")
     args = parser.parse_args()
     rows = []
     title = "# FollowPoint — сравнение общей награды и раздельных проходов\n\n"
@@ -82,6 +83,8 @@ def main():
     if scenario.get("adaptive_reach_rewards") == "return_v4":
         milestones.insert(1, 150)
     for iteration in milestones:
+        if iteration <= args.after_iteration:
+            continue
         while True:
             reports = [load_report(run, iteration) for run in (args.control, args.split)]
             if all(reports):
@@ -91,8 +94,8 @@ def main():
         if "reach_point_first_episode" in a:
             title = "# ReachPoint A/B\n\n"
             header = ("128 одинаковых стартов, seed 742. Успех требует двух секунд удержания.\n\n"
-                      "| Итераций | Модель | Успехов | Падений | До входа у успешных, с | Удержались / вошли | Удержались после выезда / выехали | Сближение вдали, м/с |\n"
-                      "|---:|:---|---:|---:|---:|---:|---:|---:|\n")
+                      "| Итераций | Модель | Успехов | Падений | До входа у успешных, с | Удержались / вошли | Удержались после выезда / выехали | Сближение от 1 м, среднее, м/с | P95, м/с | Максимум, м/с |\n"
+                      "|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|\n")
         for key in ("initial_state", "effective_overlay", "num_independent_worlds", "seed", "steps", "step_dt_s"):
             if a[key] != b[key]:
                 raise ValueError(f"Unmatched {key} at {iteration}")

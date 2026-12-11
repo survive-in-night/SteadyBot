@@ -1,6 +1,6 @@
 {
   "extends": "../../config/training/mjlab/stand_transformer_long.json",
-  "observations": {"actor_architecture": "spatial_stand_transformer", "requested_action_history": true},
+  "observations": {"direction_only": true, "actor_architecture": "spatial_stand_transformer", "requested_action_history": true},
   "adaptive": {"enabled": false, "num_envs": 8192},
   "environment": {"num_envs": 8192},
   "ppo": {"num_mini_batches": 32, "schedule": "fixed", "learning_rate": 0.00005}

@@ -15,7 +15,7 @@ def leg_posture_cost(roll_deg, commanded_yaw, recovery_time, settings):
 
 
 class PursuitStages:
-    def __init__(self, env, weights, posture=None, vary_early_routes=False, adaptive_reach=False):
+    def __init__(self, env, weights, posture=None, vary_early_routes=False, adaptive_reach=False, far_speed_reward_boost=0.):
         self.vary_early_routes = vary_early_routes
         self.posture = posture
         self.recovery_time = torch.zeros_like(env.episode_length_buf, dtype=torch.float)
@@ -37,6 +37,7 @@ class PursuitStages:
         )
         self.index = 0
         self.adaptive_reach = adaptive_reach
+        self.far_speed_reward_boost = far_speed_reward_boost
         if adaptive_reach:
             self.start_distance = torch.zeros_like(self.previous_angle)
             self.best_distance = torch.zeros_like(self.previous_angle)
@@ -219,6 +220,11 @@ class PursuitStages:
                 self.groups = {name: self.weights[name][self.stage - 1] * value.clamp(-1, 1)
                                for name, value in raw.items()}
                 self.groups["movement"] += delta * movement.clamp(-1, 1)
+                if self.far_speed_reward_boost:
+                    distance_gate = ((radius - .35) / .65).clamp(0, 1)
+                    closing = (path.approach_speed / .85).clamp(0, 1)
+                    bonus = self.groups["movement"].clamp_min(0) * closing * distance_gate
+                    self.groups["movement"] += self.far_speed_reward_boost * bonus
                 self.groups["pursuit"] += completed.float() / env.step_dt - delta * pursuit
                 return success
             progress = (path.approach_speed / .4).clamp(-1, 1)

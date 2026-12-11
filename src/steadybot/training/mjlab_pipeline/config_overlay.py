@@ -78,7 +78,7 @@ def load_overlay(path: Path) -> dict[str, Any]:
         ("simulation", _SIMULATION), ("ppo", _PPO),
         ("commands", _COMMANDS), ("actuator", _ACTUATOR),
         ("randomization", _RANDOMIZATION),
-        ("live_view", _LIVE_VIEW), ("observations", {"requested_action_history", "actor_architecture"}),
+        ("live_view", _LIVE_VIEW), ("observations", {"requested_action_history", "actor_architecture", "direction_only"}),
     ):
         if key in merged:
             if not isinstance(merged[key], dict):
@@ -265,4 +265,10 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
         raise ValueError("invalid adaptive environment bounds")
     if adaptive.alignment <= 0:
         raise ValueError("adaptive alignment must be positive")
+    if overlay.get("observations", {}).get("direction_only"):
+        for group in env_cfg.observations.values():
+            if "travel_direction_xyz" not in group.terms:
+                raise ValueError("direction_only requires a spatial policy with travel_direction_xyz")
+            group.terms.pop("command")
+            group.terms.pop("target_features")
     return adaptive
