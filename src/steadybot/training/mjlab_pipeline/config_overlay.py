@@ -31,7 +31,7 @@ _PPO = {
     "gamma", "gae_lambda", "clip_epsilon", "entropy_coefficient",
     "value_coefficient", "max_iterations", "checkpoint_every", "initial_action_std",
     "minimum_action_std", "maximum_action_std", "schedule",
-    "lr_half_life_iterations", "minimum_learning_rate",
+    "lr_half_life_iterations", "minimum_learning_rate", "desired_kl",
 }
 _COMMANDS = {"vx_range", "vy_range", "yaw_rate_range", "standing_fraction", "resampling_time_range"}
 _ACTUATOR = {
@@ -150,7 +150,7 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
     algorithm_map = {
         "learning_rate": "learning_rate", "update_epochs": "num_learning_epochs",
         "num_mini_batches": "num_mini_batches", "gamma": "gamma",
-        "gae_lambda": "lam", "clip_epsilon": "clip_param",
+        "desired_kl": "desired_kl", "gae_lambda": "lam", "clip_epsilon": "clip_param",
         "entropy_coefficient": "entropy_coef", "value_coefficient": "value_loss_coef",
     }
     for source, target in runner_map.items():

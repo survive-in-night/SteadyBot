@@ -1,0 +1,9 @@
+{
+  "extends": "../follow_point_v2/training.json",
+  "adaptive": {"enabled": false, "num_envs": 8192},
+  "environment": {"num_envs": 8192},
+  "ppo": {
+    "rollout_steps": 96, "num_mini_batches": 64, "learning_rate": 0.00002,
+    "desired_kl": 0.008, "clip_epsilon": 0.1, "max_iterations": 5000
+  }
+}

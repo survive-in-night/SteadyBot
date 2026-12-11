@@ -141,6 +141,25 @@ def test_reach_trajectories_and_mastery():
         tracking = sum(probe.groups.values()) - probe.groups["balance"]
         assert tracking[0] > tracking[1] > tracking[2] > 0 > tracking[3]
         assert tracking[4] < 0 and tracking[-1] < tracking[0]
+    # A previous visit paid for 10 steps. Stopping again earns zero until step 11.
+    probe.good.zero_()
+    probe.best_hold.fill_(10)
+    path.distance.fill_(.09)
+    vel.zero_()
+    for _ in range(10):
+        probe.update(env, path, zero + 6)
+        assert not probe.groups["movement"].any() and not probe.groups["pursuit"].any()
+    probe.update(env, path, zero + 6)
+    assert (probe.groups["pursuit"] > 0).all()
+    # Tangential motion at constant speed cannot earn braking or holding credit.
+    vel[:, 1] = .3
+    for _ in range(2):
+        probe.update(env, path, zero + 6)
+    assert not probe.good.any() and not probe.groups["movement"].any()
+    assert (probe.groups["pursuit"] < 0).all()
+    vel[:, 1] = .2
+    probe.update(env, path, zero + 6)
+    assert (probe.groups["movement"] > 0).all()
     data.heading_w.zero_()
     vel.zero_()
     path.distance.fill_(1.6)
@@ -149,9 +168,9 @@ def test_reach_trajectories_and_mastery():
     for i in range(1, 1501):
         t = i * env.step_dt
         previous = path.distance.clone()
-        path.distance[0] = max(.18, 1.6 - .7*t)
+        path.distance[0] = max(.08, 1.6 - .7*t)
         path.distance[4] = 1.6 + .1*math.sin(4*t)
-        path.distance[5] = max(.18, 1.6 - .7*t) if t < 2 else .2 + .03*math.sin(4*t)
+        path.distance[5] = max(.08, 1.6 - .7*t) if t < 2 else .1 + .03*math.sin(4*t)
         path.approach_speed = (previous - path.distance) / env.step_dt
         vel[:, 0] = path.approach_speed
         vel[3, 0] = .7

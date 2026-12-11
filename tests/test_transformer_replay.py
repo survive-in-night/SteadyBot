@@ -149,3 +149,37 @@ def test_graph_rollout_replays_with_gradients_after_weight_update():
         model.reset(hidden_state=state)
         model.cache_backend = "reference"
         torch.testing.assert_close(fast, model(obs[0]), atol=.002, rtol=.002)
+
+def test_start_context_replay_matches_dense_ppo_across_world_resets():
+    from rsl_rl.models import MLPModel
+    from rsl_rl.storage import RolloutStorage
+    from steadybot.training.mjlab_pipeline.ppo_returns import SteadyBotPPO
+
+    torch.set_num_threads(1)
+    def train(compact):
+        torch.manual_seed(45)
+        obs = TensorDict({"actor": torch.randn(4, 9)}, batch_size=[4])
+        groups = {"actor": ["actor"], "critic": ["actor"]}
+        actor = RecurrentTransformer(obs, groups, "actor", 2, hidden_dims=[8],
+            distribution_cfg={"class_name": "GaussianDistribution", "init_std": .2})
+        critic = MLPModel(obs, groups, "critic", 1, hidden_dims=[8])
+        storage = RolloutStorage("rl", 4, 6, obs, [2])
+        algo = SteadyBotPPO(actor, critic, storage, num_learning_epochs=2, num_mini_batches=2)
+        algo.staged_pursuit = True
+        algo.replay_initial_context = compact
+        with torch.inference_mode():
+            for _ in range(3):
+                actor(obs)
+            for t in range(6):
+                algo.act(obs)
+                done = torch.tensor([t == 1, False, t in (0, 3), t == 5])
+                obs = TensorDict({"actor": torch.randn(4, 9)}, batch_size=[4])
+                algo.process_env_step(obs, torch.randn(4), done, {})
+            algo.compute_returns(obs)
+        algo.update()
+        if compact:
+            assert storage.saved_hidden_state_a is None
+        return actor.state_dict()
+    dense, compact = train(False), train(True)
+    for name in dense:
+        torch.testing.assert_close(compact[name], dense[name], rtol=2e-5, atol=2e-6)

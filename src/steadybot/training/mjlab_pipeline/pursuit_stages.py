@@ -42,6 +42,8 @@ class PursuitStages:
             self.useful_start = torch.zeros_like(self.good, dtype=torch.bool)
             self.mix = self.pending_mix = self.start_rate = 0.
             self.mastery_window = [0, 0]
+            if adaptive_reach == 'hold_v3':
+                self.previous_motion = torch.zeros_like(self.previous_angle)
 
     def assign(self, env, ids, path, sample, orientations):
         level = self.level if env.cfg.auto_reset else 4
@@ -66,6 +68,8 @@ class PursuitStages:
             self.best_distance[ids] = self.start_distance[ids] = offset.norm(dim=1)
             relative = torch.atan2(offset[:, 1], offset[:, 0]) - yaw
             self.previous_angle[ids] = torch.atan2(relative.sin(), relative.cos()).abs()
+            if self.adaptive_reach == 'hold_v3':
+                self.previous_motion[ids] = 0
             self.best_hold[ids] = 0
             self.useful_start[ids] = False
         m[:, 6] = yaw + torch.where(stage <= 2, 0.0, m[:, 6])
@@ -165,7 +169,7 @@ class PursuitStages:
                 desired = .08 + .77 * ((radius - stationary["radius_m"]) / .8).clamp(0, 1)
                 speed_match = 1 - 2 * ((path.approach_speed - desired).abs() / desired).clamp(max=1)
                 progress_reward = (gain / (.4 * env.step_dt)).clamp(0, 1) - .8
-                if self.adaptive_reach == "progress_v2":
+                if self.adaptive_reach in ("progress_v2", "hold_v3"):
                     # Pay for newly covered metres. Fade the idle cost over the
                     # first 8 cm/s instead of subtracting it at cruising speed.
                     fresh_speed = gain / env.step_dt
@@ -180,6 +184,14 @@ class PursuitStages:
                 direction = torch.where(inside, 0., turn)
                 pursuit = torch.where(inside, torch.where(new_hold, 1., -.8),
                                       progress_reward)
+                if self.adaptive_reach == "hold_v3":
+                    motion = (data.root_link_lin_vel_w[:, :2].norm(dim=1)
+                              + .2 * data.root_link_ang_vel_b[:, 2].abs())
+                    braking = ((self.previous_motion - motion) / env.step_dt).clamp(-1, 1)
+                    self.previous_motion.copy_(motion)
+                    hold_credit = new_hold.float()
+                    movement = torch.where(inside, torch.where(holding, hold_credit, braking), movement)
+                    pursuit = torch.where(inside, torch.where(holding, hold_credit, -.8), pursuit)
                 delta = self.mix * self.weights["movement"][self.stage - 1]
                 raw = dict(balance=balance, movement=movement, direction=direction,
                            pursuit=pursuit, smoothness=smoothness)

@@ -188,6 +188,10 @@ def interpolate_training_frame(
         previous["body_xpos"] + alpha * (current["body_xpos"] - previous["body_xpos"]),
         current["body_xpos"],
     )
+    if "wheel_xy" in current:
+        for name in ("wheel_xy", "goal_xy"):
+            result[name] = np.where(continuous[:, None], previous[name] + alpha * (current[name] - previous[name]), current[name])
+        result["goal_error"] = np.linalg.norm(result["goal_xy"] - result["wheel_xy"], axis=1)
     left_q = _matrix_to_wxyz(previous["body_xmat"])
     right_q = _matrix_to_wxyz(current["body_xmat"])
     body_q = _slerp_wxyz(left_q, right_q, alpha)
@@ -550,6 +554,15 @@ class ViserLiveViewer:
                 xy = frame["goal_xy"][local] - origins[local,:2] + offsets[local,:2]
                 marker.position = (float(xy[0]), float(xy[1]), .09)
                 if local == selected:
+                    if "hold_radius" in frame:
+                        angles = np.linspace(0, 2*np.pi, 65)
+                        circle = np.column_stack((np.cos(angles), np.sin(angles))) * frame["hold_radius"][local] + xy
+                        ring = np.column_stack((circle, np.full(len(circle), .012)))
+                        start_xy = frame["wheel_xy"][local] - origins[local,:2] + offsets[local,:2]
+                        ruler = np.array([[*start_xy, .012], [*xy, .012]])
+                        segments = np.concatenate((np.stack((ring[:-1], ring[1:]), axis=1), ruler[None]))
+                        self.server.scene.add_line_segments("/studio/goal_range", points=segments.astype(np.float32),
+                                                            colors=(255, 170, 72), line_width=2)
                     key = (int(frame["env_ids"][local]), int(frame["episode"][local]), overview)
                     if key != self.trail_key:
                         for trail in self.trails:
@@ -595,8 +608,7 @@ class ViserLiveViewer:
                         dimensions = dimensions.copy()
                         dimensions[:2] = np.minimum(dimensions[:2], 2.4)
                     box.dimensions = tuple(dimensions.tolist())
-        if not exact:
-            return
+        # Score panel and labels must display the same replay sample.
         sid = scenario_ids[selected]
         phases = session.get("phase_names", [])
         phase = int(frame["phase_index"][selected]) if "phase_index" in frame else -1
@@ -618,12 +630,14 @@ class ViserLiveViewer:
             for history in self.objective_history.values():
                 history.clear()
             self.last_episode = episode_key
-        self.history.append(selected_reward)
+        if exact:
+            self.history.append(selected_reward)
         charts = ""
         for name, columns in self.objective_columns.items():
             value = float(frame["reward_terms"][selected, columns].sum())
             history = self.objective_history[name]
-            history.append(value)
+            if exact:
+                history.append(value)
             charts += f"<h4>{html.escape(name)}  /  episode reward {value:.3f}</h4>" + _sparkline(history)
         if not charts:
             charts = _sparkline(self.history)
@@ -700,6 +714,10 @@ class ViserLiveViewer:
         if "last_outcome" in frame:
             from .mdp import OUTCOMES
             signals += f"<p>Last reset: {OUTCOMES[int(frame['last_outcome'][selected])]}</p>"
+        if "hold_seconds" in frame:
+            signals += (f"<p>Step reward {frame['instant_reward'][selected]:+.4f} | "
+                        f"Episode reward {selected_reward:+.3f} | "
+                        f"Hold {frame['hold_seconds'][selected]:.2f} / {frame['hold_required'][selected]:.2f} s</p>")
         if "goal_error" in frame:
             signals += f"<p>Target distance: {frame['goal_error'][selected]:.2f} m</p>"
         if "training_stage" in frame:

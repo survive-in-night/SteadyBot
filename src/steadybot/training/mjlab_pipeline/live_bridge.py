@@ -396,6 +396,15 @@ class LiveTrainingBridge:
                     fields["optimizer_lr"] = torch.tensor([getattr(stages, "learning_rate", float("nan"))], device=self.env.device)
                 fields["training_stage"] = path.stages.stage[ids]
                 fields["forward_speed"] = self.env.scene["robot"].data.root_link_lin_vel_b[ids,0]
+            if path.stationary:
+                # The physics frame is already from the reset world on done.
+                fields["episode_reward"] = self.episode_reward.clone()
+                fields["reward_terms"] = self.episode_terms.clone()
+                fields["instant_reward"] = torch.where(sampled_done, 0., instant_reward)
+                fields["hold_seconds"] = path.stages.good[ids] * self.env.step_dt
+                fields["hold_required"] = torch.full_like(path.distance[ids], path.stationary["hold_s"])
+                fields["hold_radius"] = torch.full_like(path.distance[ids], path.stationary["radius_m"])
+                fields["wheel_xy"] = self.env.scene["robot"].data.body_link_pos_w[ids][:, path.wheels, :2].mean(1)
             fields["goal_xy"] = path.target[ids]
             fields["goal_error"] = path.distance[ids]
             if path.recovery:

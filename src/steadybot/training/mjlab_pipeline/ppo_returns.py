@@ -68,6 +68,13 @@ class SteadyBotPPO(PPO):
         return clean_rows(actions, self.input_valid)
 
     def process_env_step(self, obs, rewards, dones, extras):
+        if getattr(self, "replay_initial_context", False):
+            actor_state, critic_state = self.transition.hidden_states
+            if critic_state is not None:
+                raise ValueError("Initial-context replay requires a feedforward critic")
+            if self.storage.step == 0:
+                self.initial_context = actor_state
+            self.transition.hidden_states = (None, None)
         valid = self.input_valid & finite_rows(rewards, *obs.values())
         if "invalid_physics" in extras:
             valid &= ~extras["invalid_physics"].reshape(-1).bool()
@@ -134,8 +141,23 @@ class SteadyBotPPO(PPO):
         completed_batches = 0
         totals = dict(value=0., surrogate=0., entropy=0.)
         steps_by_head = {}
+        kl_sum = clip_sum = 0.
+        kl_batches = 0
+        initial_context = getattr(self, "initial_context", None)
+        if initial_context is not None:
+            # rsl_rl packs trajectories in world-major, then time-major order.
+            segments = st.dones[:-1, :, 0].sum(0).long() + 1
         for batch_index, b in enumerate(generator(self.num_mini_batches, self.num_learning_epochs)):
             epoch = batch_index // self.num_mini_batches
+            if initial_context is not None:
+                batch_worlds = st.num_envs // self.num_mini_batches
+                start = batch_index % self.num_mini_batches * batch_worlds
+                stop = start + batch_worlds
+                counts = segments[start:stop]
+                first = counts.cumsum(0) - counts
+                context = initial_context.new_zeros(initial_context.size(0), b.masks.size(1), initial_context.size(2))
+                context[:, first] = initial_context[:, start:stop]
+                b.hidden_states = (context, None)
             head = self.pass_heads[epoch] if self.pass_heads is not None else 0
             column = slice(head, head + 1)
             keep = torch.isfinite(b.advantages[..., head])
@@ -155,13 +177,16 @@ class SteadyBotPPO(PPO):
                         tuple(p[keep] for p in b.old_distribution_params),
                         tuple(p[keep] for p in self.actor.output_distribution_params)).mean()
                     epoch_kl += float(kl)
+                    kl_sum += float(kl)
+                    kl_batches += 1
                     if kl > self.desired_kl * 2:
                         self.learning_rate = max(5e-6 if staged else 1e-5, self.learning_rate / 1.5)
                     elif 0 < kl < self.desired_kl / 2:
-                        self.learning_rate = min(5e-5 if staged else 1e-2, self.learning_rate * 1.5)
+                        self.learning_rate = min(getattr(self, "adaptive_lr_ceiling", 5e-5) if staged else 1e-2, self.learning_rate * 1.5)
                     for group in self.optimizer.param_groups:
                         group["lr"] = self.learning_rate
             ratio = (log_prob - b.old_actions_log_prob[..., 0][keep]).exp()
+            clip_sum += float(((ratio.detach() - 1).abs() > self.clip_param).float().mean())
             surrogate = torch.maximum(-advantage * ratio, -advantage * ratio.clamp(
                 1 - self.clip_param, 1 + self.clip_param)).mean()
             error = (values - targets).square()
@@ -189,7 +214,8 @@ class SteadyBotPPO(PPO):
                 completed_batches = 0
         st.clear()
         return {**{key: value / max(1, count) for key, value in totals.items()},
-                "optimizer_steps":count, **steps_by_head}
+                "optimizer_steps":count, "policy_kl": kl_sum / max(1, kl_batches),
+                "policy_clip_fraction": clip_sum / max(1, count), **steps_by_head}
 
     def compute_returns(self, obs):
         st = self.storage

@@ -41,6 +41,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             train_cfg["critic"]["objectives"] = len(objectives)
         super().__init__(env, train_cfg, log_dir, device, **kwargs)
         self.alg.staged_pursuit = bool((program or {}).get("group_weights"))
+        # Within a rollout this actor starts each new episode with zero valid
+        # context. Only the initial context of each world is needed for replay.
+        self.alg.replay_initial_context = (program or {}).get("adaptive_reach_rewards") == "hold_v3"
+        self.alg.adaptive_lr_ceiling = 3e-5 if (program or {}).get("adaptive_reach_rewards") == "hold_v3" else 5e-5
         if objectives:
             self.alg.configure_objectives(self._steadybot_training_env.unwrapped, objectives, program["ppo_passes"])
         self._steadybot_action_std_min = float(os.getenv("STEADYBOT_ACTION_STD_MIN", "0.05"))
