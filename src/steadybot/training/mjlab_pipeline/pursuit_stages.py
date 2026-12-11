@@ -3,6 +3,8 @@
 import math
 import torch
 
+from .follow_point import reach_speed_profile
+
 
 def leg_posture_cost(roll_deg, commanded_yaw, recovery_time, settings):
     release = torch.maximum(commanded_yaw.abs().clamp(0, 1),
@@ -42,7 +44,7 @@ class PursuitStages:
             self.useful_start = torch.zeros_like(self.good, dtype=torch.bool)
             self.mix = self.pending_mix = self.start_rate = 0.
             self.mastery_window = [0, 0]
-            if adaptive_reach == 'hold_v3':
+            if adaptive_reach in ('hold_v3', 'return_v4'):
                 self.previous_motion = torch.zeros_like(self.previous_angle)
 
     def assign(self, env, ids, path, sample, orientations):
@@ -68,7 +70,7 @@ class PursuitStages:
             self.best_distance[ids] = self.start_distance[ids] = offset.norm(dim=1)
             relative = torch.atan2(offset[:, 1], offset[:, 0]) - yaw
             self.previous_angle[ids] = torch.atan2(relative.sin(), relative.cos()).abs()
-            if self.adaptive_reach == 'hold_v3':
+            if self.adaptive_reach in ('hold_v3', 'return_v4'):
                 self.previous_motion[ids] = 0
             self.best_hold[ids] = 0
             self.useful_start[ids] = False
@@ -177,17 +179,36 @@ class PursuitStages:
                     progress_reward = (fresh_speed / .85).clamp(max=1) - .8 * idle
                     speed_match = 1 - ((path.approach_speed - desired).abs() / desired)
                     speed_match = (speed_match - idle).clamp(-1, 1)
+                if self.adaptive_reach == "return_v4":
+                    desired = reach_speed_profile(radius, stationary["radius_m"]) * bearing.cos().clamp(0, 1)
+                    radial = path.approach_speed
+                    idle = (1 - radial.abs() / .015).clamp(0, 1)
+                    progress_reward = (.5 * (gain / (.85 * env.step_dt)).clamp(0, 1)
+                                       + .5 * (radial / .85).clamp(-1, 1) - .8 * idle)
+                    ratio = radial / desired.clamp_min(.06)
+                    speed_match = (1 - (ratio - 1).abs() - idle).clamp(-1, 1)
+                    # Sustained outward travel misses a positive forward command.
+                    outward = (-radial / .08).clamp(0, 1)
+                    # Leaving buys additional upright time before termination.
+                    # Charge that detour while it happens, only on the outward leg.
+                    progress_reward = (progress_reward - .65 * outward).clamp(-1, 1)
+                    speed_match = (speed_match - outward).clamp(-1, 1)
                 # A reverse approach cannot earn forward-speed credit.
-                speed_match = torch.minimum(speed_match, (speed / desired).clamp(-1, 1))
+                speed_match = torch.minimum(speed_match, (speed / desired.clamp_min(.01)).clamp(-1, 1))
                 movement = torch.where(inside, torch.where(stopped & new_hold, 1., -1.),
                                        torch.where(angle > math.pi / 2, turning - 1, speed_match))
                 direction = torch.where(inside, 0., turn)
                 pursuit = torch.where(inside, torch.where(new_hold, 1., -.8),
                                       progress_reward)
-                if self.adaptive_reach == "hold_v3":
+                if self.adaptive_reach in ("hold_v3", "return_v4"):
                     motion = (data.root_link_lin_vel_w[:, :2].norm(dim=1)
                               + .2 * data.root_link_ang_vel_b[:, 2].abs())
                     braking = ((self.previous_motion - motion) / env.step_dt).clamp(-1, 1)
+                    if self.adaptive_reach == "return_v4":
+                        near = ~inside & (radius <= .35) & (path.approach_speed > desired)
+                        # Reward actual deceleration only while closing too fast.
+                        movement = torch.where(near, torch.maximum(movement, braking), movement)
+                        self.braking = (near | (inside & ~holding)) & (braking > .01)
                     self.previous_motion.copy_(motion)
                     hold_credit = new_hold.float()
                     movement = torch.where(inside, torch.where(holding, hold_credit, braking), movement)

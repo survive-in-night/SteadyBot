@@ -714,6 +714,16 @@ class ViserLiveViewer:
         if "last_outcome" in frame:
             from .mdp import OUTCOMES
             signals += f"<p>Last reset: {OUTCOMES[int(frame['last_outcome'][selected])]}</p>"
+        if "step_terms" in frame:
+            radial = frame["approach_speed"][selected]
+            state = ("holding" if frame["hold_seconds"][selected] > 0 else
+                     "braking" if frame["braking"][selected] else
+                     "approaching" if radial > .01 else "retreating" if radial < -.01 else "stationary")
+            signals += f"<p>{state} | Closest {frame['best_distance'][selected]:.3f} m</p>"
+            active_terms = {"balance", "movement", "direction", "pursuit", "smoothness", "failure_termination"}
+            signals += "<p>Current step: " + " · ".join(
+                f"{html.escape(name)} {val:+.5f}" for name, val in
+                zip(session["reward_terms"], frame["step_terms"][selected]) if name in active_terms) + "</p>"
         if "hold_seconds" in frame:
             signals += (f"<p>Step reward {frame['instant_reward'][selected]:+.4f} | "
                         f"Episode reward {selected_reward:+.3f} | "

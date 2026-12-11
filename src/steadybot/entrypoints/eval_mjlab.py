@@ -100,7 +100,13 @@ def main() -> None:
     rng_devices = [torch.device(device)] if device.startswith("cuda") else []
     with torch.random.fork_rng(devices=rng_devices):
         runner = runner_cls(wrapped, asdict(agent_cfg), device=device)
-        runner.load(str(checkpoint), load_cfg={"actor": True}, strict=True, map_location=device)
+        # A transfer from Stand has no trained ReachPoint value function.
+        source_doc = json.loads(stored_program.read_text(encoding="utf-8")) if stored_program.exists() else {}
+        diagnose = bool(source_doc.get("stationary_target") and
+                        not args.scenario and args.scenario_config.resolve() == stored_program.resolve())
+        infos = runner.load(str(checkpoint), load_cfg={"actor": True, "critic": diagnose}, strict=True, map_location=device)
+        if diagnose and "reach_mastery" in infos:
+            env.pursuit.stages.mix = infos["reach_mastery"][0]
         policy = runner.get_inference_policy(device=device)
     observations = wrapped.get_observations()
     reward_sum = torch.zeros(args.num_envs, device=device)
@@ -110,6 +116,7 @@ def main() -> None:
     success_seen = torch.zeros(args.num_envs, device=device, dtype=torch.bool)
     episode_success = torch.zeros_like(success_seen)
     pursuit_samples = []
+    value_samples, return_rewards, phase_samples = [], [], []
     first_episode = torch.ones_like(success_seen)
     attitude_sq = torch.zeros(args.num_envs, device=device)
     attitude_peak = torch.zeros(args.num_envs, device=device)
@@ -245,6 +252,11 @@ def main() -> None:
         for step in range(args.steps):
             if device.startswith("cuda"):
                 torch.cuda.synchronize()
+            if diagnose:
+                value_samples.append(runner.alg.critic(observations).detach())
+                distance = env.pursuit.distance
+                phase_samples.append(torch.where(env.pursuit.stages.good > 0, 2,
+                                                 torch.where(distance <= .35, 1, 0)))
             started = time.perf_counter_ns()
             if args.memory_reset_period:
                 episode_steps = env.episode_length_buf
@@ -259,6 +271,11 @@ def main() -> None:
                 env.sim.data.xfrc_applied[:,push_body,0] = -yaw.sin() * sign * force * pulse
                 env.sim.data.xfrc_applied[:,push_body,1] = yaw.cos() * sign * force * pulse
             observations, reward, dones, _ = wrapped.step(actions)
+            if diagnose:
+                if hasattr(runner.alg, "membership"):
+                    return_rewards.append((env.reward_manager._step_reward @ runner.alg.membership) * runner.alg.reward_scale)
+                else:
+                    return_rewards.append(reward.reshape(-1, 1).clone())
             if hasattr(env, "pursuit"):
                 path = env.pursuit
                 tilt = torch.rad2deg(torch.acos((-env.scene["robot"].data.projected_gravity_b[:, 2]).clamp(-1, 1)))
@@ -765,7 +782,37 @@ def main() -> None:
             success_ids = [i for i, outcome in first_outcomes.items() if outcome == "success"]
             first_entry_s = (inside.int().argmax(dim=0) + 1) * env.step_dt
             far = active & (series[:, :, 1] >= 1.)
+            successful = torch.zeros_like(entered)
+            successful[success_ids] = True
+            recovered = exited & successful
+            if diagnose:
+                predictions = torch.stack(value_samples)
+                rewards = torch.stack(return_rewards)
+                phases = torch.stack(phase_samples)
+                targets = torch.zeros_like(rewards)
+                tail = torch.zeros_like(rewards[0])
+                for i in reversed(range(len(rewards))):
+                    tail = torch.where(active[i, :, None], rewards[i] + runner.alg.gamma * tail, 0.)
+                    targets[i] = tail
+                # Censored first episodes have no observed complete return.
+                ended = torch.zeros_like(entered)
+                ended[list(first_outcomes)] = True
+                critic = {}
+                for col, head in enumerate(getattr(runner.alg, "objective_names", ["total"])):
+                    critic[head] = {}
+                    for phase, name in enumerate(("approach", "braking_zone", "holding")):
+                        mask = active & ended & (phases == phase)
+                        y = targets[:, :, col][mask]
+                        error = predictions[:, :, col][mask] - y
+                        variance = y.var(unbiased=False) if y.numel() else 0.
+                        critic[head][name] = {
+                            "steps": y.numel(), "rmse": float(error.square().mean().sqrt()) if y.numel() else None,
+                            "explained_variance": float(1 - error.var(unbiased=False) / variance) if variance > 1e-10 else None,
+                        }
+                report["first_episode_critic_vs_discounted_return"] = critic
             report["reach_point_first_episode"] = {
+                "held_after_exit": int(recovered.sum()),
+                "success_fraction_among_entered": float(successful.sum() / entered.sum()) if entered.any() else None,
                 "mean_far_approach_m_s": float(series[:, :, 7][far].mean()) if far.any() else None,
                 "entered": int(entered.sum()), "exited_after_entry": int(exited.sum()),
                 "exit_fraction_among_entered": float(exited.sum() / entered.sum()) if entered.any() else None,

@@ -401,6 +401,12 @@ class LiveTrainingBridge:
                 fields["episode_reward"] = self.episode_reward.clone()
                 fields["reward_terms"] = self.episode_terms.clone()
                 fields["instant_reward"] = torch.where(sampled_done, 0., instant_reward)
+                if path.stages.adaptive_reach == "return_v4":
+                    manager = self.env.reward_manager
+                    step_terms = manager._step_reward[ids] * (self.env.step_dt if manager._scale_by_dt else 1.)
+                    fields["step_terms"] = torch.where(sampled_done[:, None], 0., step_terms)
+                    fields["best_distance"] = path.stages.best_distance[ids]
+                    fields["braking"] = path.stages.braking[ids]
                 fields["hold_seconds"] = path.stages.good[ids] * self.env.step_dt
                 fields["hold_required"] = torch.full_like(path.distance[ids], path.stationary["hold_s"])
                 fields["hold_radius"] = torch.full_like(path.distance[ids], path.stationary["radius_m"])

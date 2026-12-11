@@ -82,6 +82,12 @@ def local_command(error, velocity, yaw):
                         torch.where(moving, (2*angle).clamp(-1.3,1.3), 0.)),1)
 
 
+def reach_speed_profile(distance, radius):
+    remaining = (distance - radius).clamp_min(0.)
+    # Slow creep at the boundary, with a continuous approach from cruising speed.
+    return torch.where(distance > radius, (.06 + .8 * remaining).clamp(max=.85), 0.)
+
+
 def maneuver_route(time, params, burst_ramp_s=1.0):
     """Analytic integrals of linear speed ramps and a constant-speed circular arc."""
     first, second, pause, cruise, peak, hold, heading, turn, turn_time = params.unbind(1)
@@ -259,6 +265,10 @@ class Pursuit:
             remaining = (self.distance - self.stationary["radius_m"]).clamp_min(0.)
             self.command[:, 0] *= ((remaining + self.stationary["max_speed_m_s"] / 1.4)
                                    / self.distance.clamp_min(1e-6)).clamp(max=1.)
+            if getattr(getattr(self, "stages", None), "adaptive_reach", False) == "return_v4":
+                alignment = ((self.error[:, 0] * yaw.cos() + self.error[:, 1] * yaw.sin())
+                             / self.distance.clamp_min(1e-6)).clamp(0, 1)
+                self.command[:, 0] = reach_speed_profile(self.distance, self.stationary["radius_m"]) * alignment
             self.command = torch.where(inside[:, None], 0., self.command)
             self.phase = torch.where(inside, 3, 1)
         else:

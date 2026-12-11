@@ -48,7 +48,7 @@ def values(report):
         first = reach["mean_first_entry_s_among_successes"]
         approach = reach.get("mean_far_approach_m_s")
         return [str(outcomes["success"]), str(outcomes["fall"]), f"{first:.2f}" if first is not None else "—",
-                f"{reach['exited_after_entry']}/{reach['entered']}", f"{approach:.3f}" if approach is not None else "—"]
+                f"{outcomes['success']}/{reach['entered']}", f"{reach.get('held_after_exit', '—')}/{reach['exited_after_entry']}", f"{approach:.3f}" if approach is not None else "—"]
     phases = report["follow_point_first_episode"]
     result = [outcomes[key] / world_count * 100 for key in ("success", "fall", "target_lost")]
     result.extend([report["first_episode_median_distance_m"], 100 * report["first_episode_reverse_fraction"],
@@ -76,8 +76,12 @@ def main():
               "Прочерк означает отсутствие наблюдений.\n\n"
               "| Чекпойнт | Модель | Успех, % | Падение, % | Потеря цели, % | Дистанция, медиана, м | "
               "Задний ход, % | Наклон на старте, RMS, ° | Доля прямой в ±2° | Поворот, P95, м | Вернулись | Рывок, P95, м | Вернулись |\n"
-              "|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
-    for iteration in [-1, *range(499, 5000, 500)]:
+              "|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+    scenario = json.loads((args.control / "scenario.json").read_text(encoding="utf-8"))
+    milestones = [-1, *range(499, 5000, 500)]
+    if scenario.get("adaptive_reach_rewards") == "return_v4":
+        milestones.insert(1, 150)
+    for iteration in milestones:
         while True:
             reports = [load_report(run, iteration) for run in (args.control, args.split)]
             if all(reports):
@@ -87,8 +91,8 @@ def main():
         if "reach_point_first_episode" in a:
             title = "# ReachPoint A/B\n\n"
             header = ("128 одинаковых стартов, seed 742. Успех требует двух секунд удержания.\n\n"
-                      "| Итераций | Модель | Успехов | Падений | До входа у успешных, с | Выехали / вошли | Сближение вдали, м/с |\n"
-                      "|---:|:---|---:|---:|---:|---:|---:|\n")
+                      "| Итераций | Модель | Успехов | Падений | До входа у успешных, с | Удержались / вошли | Удержались после выезда / выехали | Сближение вдали, м/с |\n"
+                      "|---:|:---|---:|---:|---:|---:|---:|---:|\n")
         for key in ("initial_state", "effective_overlay", "num_independent_worlds", "seed", "steps", "step_dt_s"):
             if a[key] != b[key]:
                 raise ValueError(f"Unmatched {key} at {iteration}")

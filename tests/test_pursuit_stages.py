@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import torch
+import pytest
 
 from steadybot.training.mjlab_pipeline.pursuit_stages import PursuitStages
 
@@ -106,7 +107,8 @@ def test_leg_posture_allows_both_directions_in_turns_and_after_external_push():
         assert not leg_posture_cost(angles, zeros + yaw, zeros, cfg).any()
     assert not leg_posture_cost(angles, zeros, zeros + .6, cfg).any()
 
-def test_reach_trajectories_and_mastery():
+@pytest.mark.parametrize("initial_mix", [0., 1.])
+def test_reach_trajectories_and_mastery(initial_mix):
     import math
     settings = json.loads(Path("modes/reach_point/scenario.json").read_text())
     # Successful drive, idle, useful turn, transverse motion, rocking, repeated entries.
@@ -140,7 +142,15 @@ def test_reach_trajectories_and_mastery():
         probe.update(env, path, zero + 4)
         tracking = sum(probe.groups.values()) - probe.groups["balance"]
         assert tracking[0] > tracking[1] > tracking[2] > 0 > tracking[3]
-        assert tracking[4] < 0 and tracking[-1] < tracking[0]
+        assert tracking[4] < 0 < tracking[-1] < tracking[0]
+    # Even a 4 cm/s correction after an overshoot is useful.
+    path.distance.fill_(.21)
+    path.approach_speed.fill_(.04)
+    vel[:, 0] = .04
+    probe.best_distance.fill_(.08)
+    data.heading_w.zero_()
+    probe.update(env, path, zero + 6)
+    assert (probe.groups["pursuit"] > 0).all() and (probe.groups["movement"] > 0).all()
     # A previous visit paid for 10 steps. Stopping again earns zero until step 11.
     probe.good.zero_()
     probe.best_hold.fill_(10)
@@ -160,6 +170,35 @@ def test_reach_trajectories_and_mastery():
     vel[:, 1] = .2
     probe.update(env, path, zero + 6)
     assert (probe.groups["movement"] > 0).all()
+    # Four worlds take identical paths up to their first entry. Then one
+    # stops, one overshoots and returns, one departs and waits, one orbits.
+    data.heading_w.zero_()
+    routes = PursuitStages(env, settings["group_weights"], adaptive_reach=settings["adaptive_reach_rewards"])
+    routes.mix = initial_mix
+    routes.start_distance.fill_(1.6)
+    routes.best_distance.fill_(1.6)
+    path.distance.fill_(1.6)
+    scores = torch.zeros(2, 6)
+    ended = torch.zeros_like(zero, dtype=torch.bool)
+    for i in range(400):
+        previous = path.distance.clone()
+        path.distance.fill_(max(.09, 1.6 - .012 * (i + 1)))
+        away = max(float(path.distance[0]), min(.24, .09 + .006 * max(0, i - 126)))
+        path.distance[1] = max(.09, away - .006 * max(0, i - 151))
+        path.distance[2] = away
+        path.approach_speed = (previous - path.distance) / env.step_dt
+        path.error = torch.stack((path.distance, zero), dim=1)
+        vel[:, 0] = path.approach_speed
+        vel[:, 1] = 0
+        if i >= 126:
+            vel[3, 1] = .3
+        done = routes.update(env, path, zero + i * env.step_dt)
+        total = sum(routes.groups.values())
+        scores += torch.stack((total, total - routes.groups["balance"])) * ~ended * env.step_dt
+        ended |= done
+    assert ended[:4].tolist() == [True, True, False, False]
+    assert (scores[:, 0] > scores[:, 1]).all(), scores
+    assert (scores[:, 1:2] > scores[:, 2:4]).all(), scores
     data.heading_w.zero_()
     vel.zero_()
     path.distance.fill_(1.6)
