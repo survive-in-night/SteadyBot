@@ -40,10 +40,18 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if objectives:
             train_cfg["critic"]["objectives"] = len(objectives)
         super().__init__(env, train_cfg, log_dir, device, **kwargs)
+        self.compute = getattr(self._steadybot_training_env.unwrapped.cfg.commands["motion"], "policy_compute", {})
+        if self.compute:
+            from .precision import configure_precision
+            configure_precision(self.alg.actor, **self.compute)
+            configure_precision(self.alg.critic, precision=self.compute.get("precision", "fp32"))
+            print("Policy compute", self.compute)
         self.alg.staged_pursuit = bool((program or {}).get("group_weights"))
         # Within a rollout this actor starts each new episode with zero valid
         # context. Only the initial context of each world is needed for replay.
         self.alg.replay_initial_context = (program or {}).get("adaptive_reach_rewards") in ("hold_v3", "return_v4")
+        if self.compute and (program or {}).get("family") == "stand" and self.alg.actor.is_recurrent and not self.alg.critic.is_recurrent:
+            self.alg.enable_compact_rollout()
         # Match the saved 150-iteration ReachPoint reference before the
         # regular 500-update evaluations.
         self.reach_reference_iteration = 150 if (program or {}).get("adaptive_reach_rewards") == "return_v4" else None
@@ -177,6 +185,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, stages.mastery_window.copy())
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
+            "compute": self.compute,
             "lr_decay": self.lr_decay,
             "lr_decay_updates": self.lr_decay_updates,
             "actor_observation_terms": list(self._steadybot_training_env.cfg.observations["actor"].terms),
@@ -269,6 +278,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             np.random.set_state(infos["numpy_rng_state"])
         self._steadybot_training_env.steadybot_curriculum_level = float(infos.get("curriculum_level", 1.0))
         counters = infos.get("episode_counters")
-        if counters is not None and len(counters) == self._steadybot_training_env.num_envs:
-            self._steadybot_training_env.steadybot_episode_counters = counters.to(self._steadybot_training_env.device)
+        if counters is not None:
+            worlds = self._steadybot_training_env.num_envs
+            restored = counters.new_zeros(worlds, device=self._steadybot_training_env.device)
+            shared = min(worlds, len(counters))
+            restored[:shared].copy_(counters[:shared])
+            self._steadybot_training_env.steadybot_episode_counters = restored
         return infos

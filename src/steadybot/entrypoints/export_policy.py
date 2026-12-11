@@ -8,10 +8,11 @@ def main() -> None:
     parser.add_argument("task_id")
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--quantization", choices=("none", "int8"))
     args = parser.parse_args()
     from steadybot.training.mjlab_pipeline.exporter import export_rsl_checkpoint
 
-    print(export_rsl_checkpoint(args.task_id, args.checkpoint, args.output))
+    print(export_rsl_checkpoint(args.task_id, args.checkpoint, args.output, quantization=args.quantization))
 
 
 if __name__ == "__main__":

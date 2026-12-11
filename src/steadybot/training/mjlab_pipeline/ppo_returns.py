@@ -58,11 +58,60 @@ def masked_returns(st, valid, bootstrap, gamma, lam, per_batch):
 class SteadyBotPPO(PPO):
     pass_heads = None
 
+    def enable_compact_rollout(self):
+        self.compact_rollout = True
+        self.initial_context = None
+        self.critic_stream = torch.cuda.Stream(device=self.device) if torch.device(self.device).type == "cuda" else None
+        generator = self.storage.recurrent_mini_batch_generator
+
+        def compact_batches(num_mini_batches, num_epochs):
+            # Only the first segment of each world can inherit pre-rollout memory.
+            # Later segments start at episode resets and have zero valid history.
+            context = self.initial_context
+            if context is None:
+                yield from generator(num_mini_batches, num_epochs)
+                return
+            segments = self.storage.dones[:-1, :, 0].sum(0).long() + 1
+            worlds = self.storage.num_envs // num_mini_batches
+            for index, batch in enumerate(generator(num_mini_batches, num_epochs)):
+                start = index % num_mini_batches * worlds
+                counts = segments[start:start + worlds]
+                first = counts.cumsum(0) - counts
+                state = context.new_zeros(context.size(0), batch.masks.size(1), context.size(2))
+                state[:, first] = context[:, start:start + worlds]
+                batch.hidden_states = (state, None)
+                yield batch
+
+        self.storage.recurrent_mini_batch_generator = compact_batches
+
+    def _compact_act(self, obs):
+        if self.storage.step == 0:
+            self.initial_context = self.actor.get_hidden_state()
+        transition = self.transition
+        stream = self.critic_stream
+        if stream is None:
+            transition.values = self.critic(obs).detach()
+        else:
+            current = torch.cuda.current_stream(self.device)
+            # Both networks read the same observations. Join before PPO consumes the values.
+            stream.wait_stream(current)
+            with torch.cuda.stream(stream):
+                transition.values = self.critic(obs).detach()
+            transition.values.record_stream(current)
+        transition.actions = self.actor(obs, stochastic_output=True).detach()
+        transition.actions_log_prob = self.actor.get_output_log_prob(transition.actions).detach()
+        transition.distribution_params = tuple(param.detach() for param in self.actor.output_distribution_params)
+        transition.observations = obs
+        if stream is not None:
+            current.wait_stream(stream)
+        return transition.actions
+
     def act(self, obs):
         self.input_valid = finite_rows(*obs.values())
-        if not self.input_valid.all():
+        compact = getattr(self, "compact_rollout", False)
+        if compact or not self.input_valid.all():
             obs = obs.apply(lambda x: clean_rows(x, self.input_valid))
-        actions = super().act(obs)
+        actions = self._compact_act(obs) if compact else super().act(obs)
         tr = self.transition
         self.input_valid &= finite_rows(actions, tr.values, tr.actions_log_prob, *tr.distribution_params)
         return clean_rows(actions, self.input_valid)
@@ -80,7 +129,15 @@ class SteadyBotPPO(PPO):
             valid &= ~extras["invalid_physics"].reshape(-1).bool()
         if "standing_record_s" in extras:
             ended = dones.bool() & valid
-            if ended.any():
+            if getattr(self, "compact_rollout", False):
+                # Defer variable-length indexing until the rollout ends to avoid a host wait per step.
+                if not hasattr(self, "outcome_buffer"):
+                    self.outcome_buffer = torch.empty((*self.storage.dones.shape[:2], 4), device=valid.device)
+                duration = extras["episode_duration_s"]
+                early = extras["physical_fall"] & (duration <= 2.0)
+                self.outcome_buffer[self.storage.step].copy_(torch.stack(
+                    (extras["standing_record_s"], duration, early.float(), ended.float()), dim=1))
+            elif ended.any():
                 if not hasattr(self, "outcomes"):
                     self.outcomes = []
                 duration = extras["episode_duration_s"][ended]
@@ -118,6 +175,10 @@ class SteadyBotPPO(PPO):
             result = super().update()
         else:
             result = self._update_filtered()
+        if hasattr(self, "outcome_buffer"):
+            rows = self.outcome_buffer.flatten(0, 1)
+            selected = rows[rows[:, 3].bool(), :3]
+            self.outcomes = [selected] if selected.numel() else []
         if getattr(self, "outcomes", None):
             records, durations, early = torch.cat(self.outcomes).unbind(1)
             result.update(standing_record_mean_s=records.mean().item(),
@@ -143,7 +204,7 @@ class SteadyBotPPO(PPO):
         steps_by_head = {}
         kl_sum = clip_sum = 0.
         kl_batches = 0
-        initial_context = getattr(self, "initial_context", None)
+        initial_context = self.initial_context if getattr(self, "replay_initial_context", False) else None
         if initial_context is not None:
             # rsl_rl packs trajectories in world-major, then time-major order.
             segments = st.dones[:-1, :, 0].sum(0).long() + 1
@@ -171,7 +232,7 @@ class SteadyBotPPO(PPO):
             advantage = b.advantages[..., head][keep]
             if self.normalize_advantage_per_mini_batch:
                 advantage = standardize(advantage)
-            if self.desired_kl is not None and self.schedule == "adaptive":
+            if self.desired_kl is not None:
                 with torch.no_grad():
                     kl = self.actor.get_kl_divergence(
                         tuple(p[keep] for p in b.old_distribution_params),
@@ -179,9 +240,9 @@ class SteadyBotPPO(PPO):
                     epoch_kl += float(kl)
                     kl_sum += float(kl)
                     kl_batches += 1
-                    if kl > self.desired_kl * 2:
+                    if self.schedule == "adaptive" and kl > self.desired_kl * 2:
                         self.learning_rate = max(5e-6 if staged else 1e-5, self.learning_rate / 1.5)
-                    elif 0 < kl < self.desired_kl / 2:
+                    elif self.schedule == "adaptive" and 0 < kl < self.desired_kl / 2:
                         self.learning_rate = min(getattr(self, "adaptive_lr_ceiling", 5e-5) if staged else 1e-2, self.learning_rate * 1.5)
                     for group in self.optimizer.param_groups:
                         group["lr"] = self.learning_rate

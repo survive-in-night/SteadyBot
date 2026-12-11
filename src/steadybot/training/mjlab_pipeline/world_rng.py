@@ -6,7 +6,7 @@ import torch
 
 
 def _unit_samples(
-    env, world_ids: torch.Tensor, counters: torch.Tensor, stream: int,
+    env, world_ids: torch.Tensor, counters: torch.Tensor, stream: int | torch.Tensor,
     shape: tuple[int, ...] = (),
 ) -> torch.Tensor:
     """Deterministic independent samples without CPU generators or synchronization."""
@@ -20,7 +20,7 @@ def _unit_samples(
         int(env.cfg.seed or 0)
         + 1_000_003 * ids[:, None]
         + 97_409 * ctr[:, None]
-        + 7_919 * int(stream)
+        + 7_919 * (stream.reshape(-1, 1) if isinstance(stream, torch.Tensor) else int(stream))
         + 104_729 * lane[None, :]
     )
     value = value ^ (value >> 16)

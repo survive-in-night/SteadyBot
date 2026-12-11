@@ -94,6 +94,11 @@ class RecurrentTransformer(MLPModel):
             self._cache = TransformerCache(x, self._memory, self.width)
             self._memory = None
         cache = self._cache
+        if not hasattr(cache, "quantized_layers"):
+            cache.quantized_layers = [layer for layer in self.modules() if getattr(layer, "hardware", False)]
+        # Graph replay bypasses Python, so refresh changed weights before launching it.
+        for layer in cache.quantized_layers:
+            layer.refresh_int8()
         cache.prepare(self.blocks)
         if self.cache_backend == "graph" and cache.warmed:
             if cache.graph is None:

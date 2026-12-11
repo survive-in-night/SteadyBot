@@ -162,6 +162,13 @@ class SteadyBotTorqueAction(ActionTerm):
         self._delay_index = (self._delay_index + 1) % self._delay.shape[0]
 
     def apply_actions(self) -> None:
+        if self._raw_actions.is_cuda:
+            from .drive_kernel import apply_drive
+            apply_drive(self)
+            return
+        self._apply_reference()
+
+    def _apply_reference(self) -> None:
         world_ids = torch.arange(self.num_envs, device=self.device)
         read_indices = delayed_action_indices(
             self._delay_index, self._delay.shape[0], self.cfg.delay_steps,

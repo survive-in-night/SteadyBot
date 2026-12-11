@@ -107,9 +107,9 @@ def joint_velocities_8d(env, asset_cfg: SceneEntityCfg = ROBOT_CFG) -> torch.Ten
 
 
 def active_joint_mask(env) -> torch.Tensor:
-    return torch.tensor(
-        ACTIVE_JOINT_MASK, device=env.device, dtype=torch.float32
-    ).expand(env.num_envs, -1)
+    if not hasattr(env, "_steadybot_active_mask"):
+        env._steadybot_active_mask = torch.tensor(ACTIVE_JOINT_MASK, device=env.device, dtype=torch.float32)
+    return env._steadybot_active_mask.expand(env.num_envs, -1)
 
 
 def motion_command(env, command_name: str = "motion") -> torch.Tensor:
@@ -709,11 +709,21 @@ def scenario_reward(env, operator: str, program_document: dict, coefficients=Non
     return value
 
 
+_POSTURE_COLUMNS = {"attitude_l2": 0, "camera_horizon": 1, "leg_asymmetry_l2": 2, "leg_symmetry": 3}
+
+
 def _weighted_scenario_reward(env, operator, program_document, coefficients):
     if operator == "custom_counters":
         from .scenario_runtime import update_scenario_counters
         return update_scenario_counters(env, program_document)
-    raw = _REWARD_OPERATORS[operator](env)
+    if operator in _POSTURE_COLUMNS and str(env.device).startswith("cuda") and program_document.get("family") == "stand":
+        from .drive_kernel import posture_rewards
+        if getattr(env, "_posture_step", None) != env.common_step_counter:
+            env._posture_rewards = posture_rewards(projected_gravity(env), joint_positions_8d(env))
+            env._posture_step = env.common_step_counter
+        raw = env._posture_rewards[_POSTURE_COLUMNS[operator]]
+    else:
+        raw = _REWARD_OPERATORS[operator](env)
     if operator in {
         "support_height", "collapse", "joint_limit", "vertical_stability",
         "vertical_motion_l2", "planar_motion_l2", "linear_acceleration_l2",

@@ -1,0 +1,100 @@
+"""Fused CUDA kernels for posture rewards and the per-substep actuator model."""
+
+import torch
+import warp as wp
+
+
+@wp.kernel
+def posture(gravity: wp.array2d(dtype=float), joints: wp.array2d(dtype=float),
+            output: wp.array2d(dtype=float)):
+    world = wp.tid()
+    vertical = gravity[world, 2] + 1.0
+    tilt = gravity[world, 0] ** 2.0 + gravity[world, 1] ** 2.0 + vertical ** 2.0
+    hip = joints[world, 0] - joints[world, 4]
+    knee = joints[world, 1] - joints[world, 5]
+    asymmetry = hip * hip + knee * knee
+    output[0, world] = tilt
+    output[1, world] = wp.exp(-tilt / (wp.radians(8.0) * wp.radians(8.0)))
+    output[2, world] = asymmetry
+    output[3, world] = wp.exp(-asymmetry / (wp.radians(6.0) * wp.radians(6.0)))
+
+
+def posture_rewards(gravity, joints):
+    output = gravity.new_empty((4, gravity.size(0)))
+    wp.launch(posture, dim=gravity.size(0), inputs=[
+        wp.from_torch(gravity), wp.from_torch(joints), wp.from_torch(output)],
+        stream=wp.stream_from_torch(torch.cuda.current_stream(gravity.device)))
+    return output
+
+
+@wp.kernel
+def drive(
+    commands: wp.array3d(dtype=float), cursor: int, jitter: wp.array(dtype=wp.int64),
+    joints: wp.array(dtype=wp.int64), slots: wp.array(dtype=wp.int64),
+    position: wp.array2d(dtype=float), velocity: wp.array2d(dtype=float),
+    limits: wp.array2d(dtype=float), speeds: wp.array2d(dtype=float),
+    battery: wp.array2d(dtype=float), strength: wp.array2d(dtype=float),
+    thermal: wp.array2d(dtype=float), response: wp.array2d(dtype=float),
+    sag_factor: float, soft: float, hard: float, backlash: float, dt: float,
+    response_time: float, slew: float, coulomb: float, stribeck: float,
+    stribeck_speed: float, viscosity: float,
+    previous: wp.array2d(dtype=float), remaining: wp.array2d(dtype=float),
+    applied: wp.array2d(dtype=float), delivered: wp.array2d(dtype=float),
+    normalized: wp.array2d(dtype=float),
+):
+    world, motor = wp.tid()
+    # Joint order in MuJoCo and command slots in the eight-output policy can differ.
+    joint = int(joints[motor])
+    slot = int(slots[motor])
+    index = (cursor + commands.shape[0] - int(jitter[world])) % commands.shape[0]
+    speed = velocity[world, joint]
+    maximum = limits[0, motor]
+    requested = commands[index, world, slot] * maximum
+    envelope = wp.clamp(1.0 - wp.abs(speed) / speeds[0, motor], 0.0, 1.0)
+    sag = wp.clamp(battery[world, 0] - sag_factor * wp.abs(requested) / maximum, 0.0, 1.2)
+    limit = maximum * envelope * sag * strength[world, 0] * thermal[world, 0]
+    target = wp.clamp(requested, -limit, limit)
+    if motor == 3:
+        roll = position[world, joint]
+        if target * roll > 0.0 and wp.abs(roll) > soft:
+            target *= wp.clamp((hard - wp.abs(roll)) / wp.max(hard - soft, 1.e-6), 0.0, 1.0)
+    # On reversal, the joint must traverse the backlash gap before torque builds up.
+    gap = remaining[world, motor]
+    if target * previous[world, motor] < 0.0:
+        gap = backlash
+    if target != 0.0:
+        previous[world, motor] = wp.sign(target)
+    gap = wp.max(0.0, gap - wp.abs(speed) * dt)
+    remaining[world, motor] = gap
+    if gap > 0.0:
+        target = 0.0
+    alpha = 1.0 - wp.exp((-dt / response_time) / response[world, 0])
+    torque = applied[world, motor]
+    torque += wp.clamp(alpha * (target - torque), -slew * dt, slew * dt)
+    applied[world, motor] = torque
+    ratio = speed / stribeck_speed
+    friction = viscosity * speed + (coulomb + stribeck * wp.exp(-ratio * ratio)) * wp.tanh(speed / 0.02)
+    output = wp.clamp(torque - friction, -maximum, maximum)
+    delivered[world, motor] = output
+    normalized[world, slot] = output / maximum
+
+
+def apply_drive(term):
+    cfg = term.cfg
+    data = term._entity.data
+    if not hasattr(term, "_drive_arrays"):
+        term._drive_arrays = [wp.from_torch(value) for value in (
+            term._delay, term.delay_jitter_steps, term._target_ids, term._active_indices,
+            term._active_limits, term._speed_limits, term.battery_scale, term.strength_scale,
+            term.thermal_scale, term.response_time_scale, term._previous_target_sign,
+            term._backlash_remaining, term._applied_torque, term._delivered_torque, term._applied_normalized)]
+    arrays = term._drive_arrays
+    cursor = (term._delay_index - 1 - cfg.delay_steps) % term._delay.shape[0]
+    wp.launch(drive, dim=term._applied_torque.shape, inputs=[
+        arrays[0], cursor, *arrays[1:4], wp.from_torch(data.joint_pos), wp.from_torch(data.joint_vel),
+        *arrays[4:10], cfg.battery_sag_fraction, cfg.hip_roll_soft_limit_rad, cfg.hip_roll_hard_limit_rad,
+        cfg.backlash_rad, term._env.physics_dt, cfg.response_time_s, cfg.max_slew_nm_s,
+        cfg.coulomb_friction_nm, cfg.stribeck_friction_nm, cfg.stribeck_speed_rad_s,
+        cfg.viscous_friction_nm_s_rad, *arrays[10:]],
+        stream=wp.stream_from_torch(torch.cuda.current_stream(term.device)))
+    term._entity.set_joint_effort_target(term._delivered_torque, joint_ids=term._target_ids)

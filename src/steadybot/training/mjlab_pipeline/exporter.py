@@ -25,7 +25,7 @@ ACTOR_OBSERVATION_TERMS = (
 
 
 def export_rsl_checkpoint(
-    task_id: str, checkpoint: Path, output: Path, *, seed: int = 1234
+    task_id: str, checkpoint: Path, output: Path, *, seed: int = 1234, quantization=None
 ) -> dict[str, object]:
     import onnxruntime as ort
     import torch
@@ -50,7 +50,9 @@ def export_rsl_checkpoint(
         raise FileNotFoundError(checkpoint)
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     if any(k in saved["actor_state_dict"] for k in ("blocks.0.relative_bias","blocks.0.gates.weight")):
-        return export_transformer_checkpoint(task_id, checkpoint, output, saved, seed)
+        return export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization)
+    if quantization == "int8":
+        raise ValueError("INT8 requires a spatial transformer")
     if saved["actor_state_dict"]["mlp.0.weight"].shape[1] != 45:
         raise ValueError("experimental observation layout is not supported by the 45-input deployment contract")
     del saved
@@ -126,7 +128,7 @@ def export_rsl_checkpoint(
     env.close()
     return {"onnx": str(output), "manifest": str(manifest_path), **manifest}
 
-def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
+def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization=None):
     import torch
     import onnxruntime as ort
     from tensordict import TensorDict
@@ -156,6 +158,12 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
         {"actor": ["actor"]}, "actor", 8, hidden_dims=(128,128), activation="tanh",
         distribution_cfg={"class_name":"GaussianDistribution","init_std":0.2})
     actor.load_state_dict(saved["actor_state_dict"])
+    quantization = quantization or saved.get("infos", {}).get("compute", {}).get("quantization", "none")
+    if quantization == "int8":
+        if actor_type is not SpatialPursuitTransformer:
+            raise ValueError("INT8 requires a spatial transformer")
+        from .precision import configure_precision
+        configure_precision(actor, quantization="int8", export=True)
     graph = (DeltaTorquePolicy(actor) if delta else StatefulTorquePolicy(actor)).eval()
     memory = torch.zeros(2,4,16,16) if delta else torch.zeros(2,16,1,actor.width)
     length = torch.zeros(1, dtype=torch.long)
@@ -190,6 +198,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed):
                     schema_hash=DEFAULT_MORPHOLOGY.schema_hash, input_size=obs.shape[-1], output_size=8,
                     observation_terms=terms,
                     memory_shape=list(memory.shape), input_name=inputs[0], output_name=outputs[0],
+                    quantization=quantization, model_bytes=output.stat().st_size,
                     parity_seed=seed, parity_max_abs_error=error)
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"onnx":str(output), **manifest}

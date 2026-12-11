@@ -1,0 +1,4 @@
+{
+  "extends": "training.json",
+  "compute": {"precision": "bf16", "quantization": "int8", "inference_backend": "int8"}
+}

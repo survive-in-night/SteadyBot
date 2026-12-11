@@ -8,6 +8,25 @@ from steadybot.training.mjlab_pipeline.ppo_returns import SteadyBotPPO
 from steadybot.training.mjlab_pipeline.transformer import RecurrentTransformer
 
 
+def test_compact_state_only_restores_first_segment_of_each_world():
+    obs = TensorDict({"sensors": torch.zeros(4, 5)}, batch_size=[4])
+    groups = {"actor": ["sensors"], "critic": ["sensors"]}
+    actor = RecurrentTransformer(obs, groups, "actor", 2, hidden_dims=[8],
+                                 distribution_cfg={"class_name": "GaussianDistribution", "init_std": .3})
+    critic = MLPModel(obs, groups, "critic", 1, hidden_dims=[8])
+    storage = RolloutStorage("rl", 4, 3, obs, [2])
+    algo = SteadyBotPPO(actor, critic, storage, num_learning_epochs=1, num_mini_batches=2)
+    algo.enable_compact_rollout()
+    storage.distribution_params = (torch.zeros_like(storage.actions),)
+    storage.dones.zero_()
+    storage.dones[0, 0] = 1
+    storage.dones[1, 3] = 1
+    algo.initial_context = torch.arange(1., 5.).reshape(1, 4, 1)
+    batches = list(storage.recurrent_mini_batch_generator(2, 2))
+    for batch, expected in zip(batches, [[1., 0., 2.], [3., 4., 0.]] * 2, strict=True):
+        assert batch.hidden_states[0].flatten().tolist() == expected
+
+
 def experiment(bad_reward, *, all_invalid=False, bad_observation=False):
     torch.manual_seed(7)
     obs = TensorDict({"sensors": torch.randn(4, 5)}, batch_size=[4])

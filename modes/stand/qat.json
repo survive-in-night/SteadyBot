@@ -1,0 +1,7 @@
+{
+  "extends": "training_128.json",
+  "adaptive": {"enabled": false, "num_envs": 16384},
+  "environment": {"num_envs": 16384},
+  "ppo": {"learning_rate": 0.00002},
+  "compute": {"precision": "bf16", "quantization": "int8", "inference_backend": "int8"}
+}

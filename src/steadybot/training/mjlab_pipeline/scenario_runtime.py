@@ -146,12 +146,22 @@ def randomize_scenario_worlds(
             else:
                 active_ids, active_counters = selected_ids, selected_counters
             repeat = 16 if obj["type"] == "rough_grid" else 1
-            for cell in range(repeat):
-                suffix = f"_{cell:02d}" if repeat > 1 else ""
-                geom_id = name_to_id[f"dsl_{scenario['id']}_{obj['id']}{suffix}"]
-                if active_ids.numel() == 0:
-                    parameter_cursor += 1
-                    continue
+            if active_ids.numel():
+                prefix = f"dsl_{scenario['id']}_{obj['id']}"
+                worlds = active_ids
+                if repeat > 1:
+                    grids = env.__dict__.setdefault("_steadybot_grid_indices", {})
+                    if prefix not in grids:
+                        grids[prefix] = torch.tensor(
+                            [name_to_id[f"{prefix}_{index:02d}"] for index in range(repeat)], device=env.device)
+                    cell = torch.arange(repeat, device=env.device).repeat(worlds.numel())
+                    # Keep cells contiguous per world so each height retains its original RNG stream.
+                    geom_id = grids[prefix][cell]
+                    active_ids = worlds.repeat_interleave(repeat)
+                    active_counters = active_counters.repeat_interleave(repeat)
+                else:
+                    geom_id = name_to_id[prefix]
+                    cell = 0
                 pos = torch.stack([
                     _sample_batch(env, active_ids, active_counters,
                                   500 + object_index * 40 + axis, value)
@@ -168,9 +178,9 @@ def randomize_scenario_worlds(
                     for axis, value in enumerate(obj.get("rotation_deg", [0, 0, 0]))
                 ], dim=1)
                 if repeat > 1:
-                    row, col = divmod(cell, 4)
-                    pos[:, 0] += (row - 1.5) * 2.05 * size[:, 0]
-                    pos[:, 1] += (col - 1.5) * 2.05 * size[:, 1]
+                    row, col = cell // 4, cell % 4
+                    pos[:, 0] += ((row.double() - 1.5) * 2.05).float() * size[:, 0]
+                    pos[:, 1] += ((col.double() - 1.5) * 2.05).float() * size[:, 1]
                     pos[:, 2] = size[:, 2]
                 model.geom_pos[active_ids, geom_id] = pos
                 model.geom_size[active_ids, geom_id] = size
@@ -182,9 +192,10 @@ def randomize_scenario_worlds(
                 model.geom_friction[active_ids, geom_id, 0] = friction
                 model.geom_friction[active_ids, geom_id, 1] = 0.004
                 model.geom_friction[active_ids, geom_id, 2] = 0.0001
-                if parameter_cursor < parameters.shape[1]:
-                    parameters[active_ids, parameter_cursor] = size[:, 2]
-                parameter_cursor += 1
+                count = min(repeat, parameters.shape[1] - parameter_cursor)
+                if count > 0:
+                    parameters[worlds, parameter_cursor:parameter_cursor + count] = size[:, 2].view(-1, repeat)[:, :count]
+            parameter_cursor += repeat
 
     size = model.geom_size[env_grid, geom_grid]
     model.geom_rbound[env_grid, geom_grid] = torch.linalg.vector_norm(size, dim=-1)

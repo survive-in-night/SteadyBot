@@ -20,7 +20,7 @@ class AdaptiveConfig:
 
 
 _TOP_LEVEL = {
-    "extends", "seed", "adaptive", "environment", "simulation", "ppo",
+    "extends", "seed", "adaptive", "environment", "simulation", "ppo", "compute",
     "rewards", "commands", "actuator", "randomization", "logger", "live_view", "observations",
 }
 _ADAPTIVE = set(AdaptiveConfig.__dataclass_fields__)
@@ -84,6 +84,13 @@ def load_overlay(path: Path) -> dict[str, Any]:
             if not isinstance(merged[key], dict):
                 raise ValueError(f"{key} must be an object")
             _reject_unknown(merged[key], allowed, key)
+    compute = merged.get("compute", {})
+    options = {"precision": ("fp32", "bf16"), "quantization": ("none", "int8"),
+               "inference_backend": ("torch", "int8")}
+    if not isinstance(compute, dict) or any(value not in options.get(key, ()) for key, value in compute.items()):
+        raise ValueError("Invalid compute settings")
+    if compute.get("inference_backend") == "int8" and compute.get("quantization") != "int8":
+        raise ValueError("INT8 inference requires INT8 QAT")
     return merged
 
 
@@ -271,4 +278,5 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
                 raise ValueError("direction_only requires a spatial policy with travel_direction_xyz")
             group.terms.pop("command")
             group.terms.pop("target_features")
+    env_cfg.commands["motion"].policy_compute = overlay.get("compute", {})
     return adaptive
