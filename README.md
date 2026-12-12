@@ -33,22 +33,37 @@ py -3.11 -m venv .venv
 
 В задаче **Stand** робот учится держать равновесие на колёсах. MJLab запускает параллельные симуляции на видеокарте NVIDIA, PPO обновляет веса модели, а Viser показывает роботов в браузере.
 
-### 1. Подготовьте окружение один раз
+### 1. Установите зависимости и проверьте GPU
 
-Откройте PowerShell в корне репозитория. Если окружение `.venv-mjlab-win` уже настроено, переходите к шагу 2.
+Откройте PowerShell в корне репозитория. Для всех команд ниже используйте одно окружение с Python 3.11 или новее.
+
+- **Conda** — активируйте своё окружение, например `conda activate torch`.
+- **[Окружение симулятора](#запуск-симулятора)** — замените `python` в командах ниже на `.\.venv\Scripts\python.exe`.
+
+Если вы уже обучали SteadyBot в выбранном окружении, переходите к шагу 2.
+
+Сначала установите **PyTorch с поддержкой CUDA 12.8**, затем **SteadyBot с зависимостями для обучения** из [pyproject.toml](pyproject.toml).
 
 ```powershell
-.\scripts\setup-mjlab-windows.cmd
+python -m pip install torch==2.9.1 `
+  --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -e ".[training]"
 ```
 
-Скрипт создаёт `.venv-mjlab-win` с Python 3.11, устанавливает PyTorch с поддержкой CUDA и MJLab, затем проверяет работу GPU.
+Проверьте, что PyTorch видит видеокарту NVIDIA и Warp может выполнить шаг симуляции.
+
+```powershell
+python -m steadybot.entrypoints.windows_check
+```
+
+В выводе найдите название видеокарты в поле `gpu` и число обработанных миров в `independent_worlds_stepped`.
 
 ### 2. Проверьте запуск на восьми роботах
 
 Скопируйте блок целиком. Обратная кавычка в конце строки продолжает команду на следующей строке PowerShell.
 
 ```powershell
-.\scripts\steadybot-train.cmd Mjlab-Stand-Flat-SteadyBot `
+python -m steadybot.entrypoints.train Mjlab-Stand-Flat-SteadyBot `
   --config config/training/mjlab/stand_transformer.json `
   --num-envs 8 `
   --max-iterations 1 `
@@ -57,7 +72,7 @@ py -3.11 -m venv .venv
 
 | Часть команды | Зачем она нужна |
 | --- | --- |
-| `steadybot-train.cmd` | Запускает обучение из окружения, подготовленного на шаге 1. |
+| `python -m steadybot.entrypoints.train` | Запускает модуль обучения в активном окружении Python. |
 | `Mjlab-Stand-Flat-SteadyBot` | Выбирает задачу стойки на ровной поверхности. |
 | `--config` | Загружает [настройки модели](config/training/mjlab/stand_transformer.json). Здесь используется рекуррентный трансформер, который учитывает недавние наблюдения робота. |
 | `--num-envs 8` | Запускает восемь независимых миров. Все роботы собирают опыт для одной модели. |
