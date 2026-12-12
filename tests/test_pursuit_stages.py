@@ -8,6 +8,20 @@ import pytest
 from steadybot.training.mjlab_pipeline.pursuit_stages import PursuitStages
 
 
+def test_heading_and_orbit_costs_are_symmetric_and_fade_inside_goal():
+    from steadybot.training.mjlab_pipeline.pursuit_stages import alignment_cost
+
+    goal = json.loads(Path("modes/reach_point/scenario.json").read_text())["stationary_target"]
+    distance = torch.tensor([.7, .7, .7, .7, .175, .1, 0., 2.])
+    error = torch.stack((distance, torch.zeros_like(distance)), 1)
+    bearing = torch.tensor([0., torch.pi/2, -torch.pi/2, torch.pi, torch.pi, torch.pi, 0., torch.pi])
+    velocity = torch.tensor([[.3, .5], [0., .5], [0., -.5], [0., 0.],
+                             [0., .5], [0., .5], [0., .5], [0., .5]])
+    heading, orbit = alignment_cost(error, velocity, bearing, distance, goal)
+    torch.testing.assert_close(heading, torch.tensor([0., .15, .15, .30, .15, 0., 0., .06]))
+    torch.testing.assert_close(orbit, torch.tensor([0., .30, .30, 0., .15, 0., 0., 0.]))
+
+
 def test_stopping_cost_allows_braking_and_penalizes_orbit_in_both_directions():
     from steadybot.training.mjlab_pipeline.pursuit_stages import stopping_cost
 
@@ -198,7 +212,10 @@ def test_reach_trajectories_and_mastery(initial_mix):
         probe.update(env, path, zero + 6)
         assert not probe.groups["movement"].any() and not probe.groups["pursuit"].any()
     probe.update(env, path, zero + 6)
-    assert (probe.groups["pursuit"] > 0).all()
+    credit = probe.groups["movement"] + probe.groups["pursuit"]
+    torch.testing.assert_close(credit, zero + .6 + .6 * (.5 + .5 * 11 / 100))
+    probe.update(env, path, zero + 6)
+    assert (probe.groups["movement"] + probe.groups["pursuit"] > credit).all()
     # Tangential motion at constant speed cannot earn braking or holding credit.
     vel[:, 1] = .3
     for _ in range(2):

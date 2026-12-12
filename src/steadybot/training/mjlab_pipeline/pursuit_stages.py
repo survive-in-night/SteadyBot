@@ -20,6 +20,23 @@ def stopping_cost(distance, speed, yaw_rate, goal):
     return proximity * (.35 * excess_speed + .65 * excess_yaw)
 
 
+def alignment_cost(error, velocity, bearing, distance, goal):
+    """Return heading and orbit costs in reward units per second."""
+    # Orientation is undefined at the target. Fade both costs over the last
+    # 15 cm outside the goal and allow wider steering on distant approaches.
+    fade = ((distance - goal["radius_m"]) / .15).clamp(0, 1)
+    near = ((1.5 - distance) / .5).clamp(0, 1)
+    heading = goal.get("heading_penalty", 0.) * (1 - bearing.cos()) * (.2 + .8 * near)
+    # Project actual world velocity onto the tangent, not the robot's local Y.
+    # A robot driving nose-first around a circle has zero local lateral speed.
+    unit = error / distance.clamp_min(1e-6)[:, None]
+    tangent = (unit[:, 0] * velocity[:, 1] - unit[:, 1] * velocity[:, 0]).abs()
+    closing = (unit * velocity).sum(dim=1)
+    orbit = goal.get("orbit_penalty", 0.) * near * (tangent / .5).clamp(max=1)
+    orbit = orbit * (1 - closing / .2).clamp(0, 1)
+    return fade * heading, fade * orbit
+
+
 def leg_posture_cost(roll_deg, commanded_yaw, recovery_time, settings):
     release = torch.maximum(commanded_yaw.abs().clamp(0, 1),
                             (recovery_time / .3).clamp(0, 1))
@@ -247,6 +264,17 @@ class PursuitStages:
                     bonus = self.groups["movement"].clamp_min(0) * closing * distance_gate
                     self.groups["movement"] += self.far_speed_reward_boost * bonus
                 self.groups["pursuit"] += completed.float() / env.step_dt - delta * pursuit
+                if "heading_penalty" in stationary or "orbit_penalty" in stationary:
+                    heading, orbit = alignment_cost(
+                        path.error, data.root_link_lin_vel_w[:, :2], bearing, radius, stationary
+                    )
+                    self.groups["direction"] -= heading
+                    self.groups["movement"] -= orbit
+                if "hold_bonus" in stationary:
+                    # Reward each milestone once. Re-entering the circle cannot
+                    # repeatedly collect the first few ticks of the hold.
+                    fraction = (self.good / threshold).clamp(max=1)
+                    self.groups["pursuit"] += stationary["hold_bonus"] * new_hold * (.5 + .5 * fraction)
                 if "braking_radius_m" in stationary:
                     # Keep this cost independent of the adaptive progress/speed mix.
                     self.groups["pursuit"] -= stopping_cost(radius, planar_speed, yaw_rate, stationary)

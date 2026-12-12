@@ -11,6 +11,9 @@
   "stationary_target": {
     "radius_m": 0.1,
     "braking_radius_m": 0.7,
+    "heading_penalty": 0.15,
+    "orbit_penalty": 0.30,
+    "hold_bonus": 0.60,
     "max_speed_m_s": 0.08,
     "max_yaw_rate_rad_s": 0.25,
     "hold_s": 2,
