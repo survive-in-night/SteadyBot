@@ -187,6 +187,10 @@ class PursuitStages:
             inside = radius <= stationary["radius_m"]
             planar_speed = data.root_link_lin_vel_w[:, :2].norm(dim=1)
             yaw_rate = data.root_link_ang_vel_b[:, 2].abs()
+            # Keep the actual pre-reset measurements used by the timer. The
+            # viewer samples the simulator after forward() and may see newer data.
+            self.hold_speed = planar_speed
+            self.hold_yaw = yaw_rate
             stopped = ((planar_speed <= stationary["max_speed_m_s"])
                        & (yaw_rate <= stationary["max_yaw_rate_rad_s"]))
             holding = inside & stopped & ~path.fallen
@@ -238,6 +242,10 @@ class PursuitStages:
                 movement = torch.where(inside, torch.where(stopped & new_hold, 1., -1.),
                                        torch.where(angle > math.pi / 2, turning - 1, speed_match))
                 direction = torch.where(inside, 0., turn)
+                if self.adaptive_reach == "return_v4" and brake_radius is not None:
+                    # Near the goal a small sideways correction can change the
+                    # bearing rapidly. Fade the turn term with the heading cost.
+                    direction = direction * ((radius - stationary["radius_m"]) / .15).clamp(0, 1)
                 pursuit = torch.where(inside, torch.where(new_hold, 1., -.8),
                                       progress_reward)
                 if self.adaptive_reach in ("hold_v3", "return_v4"):
@@ -278,6 +286,17 @@ class PursuitStages:
                 if "braking_radius_m" in stationary:
                     # Keep this cost independent of the adaptive progress/speed mix.
                     self.groups["pursuit"] -= stopping_cost(radius, planar_speed, yaw_rate, stationary)
+                    # Reward a controlled final approach, not time spent parked
+                    # just outside the circle. Only new ground pays full credit.
+                    remaining = radius - stationary["radius_m"]
+                    proximity = (1 - remaining / .20).clamp(0, 1)
+                    closing = (path.approach_speed / .04).clamp(0, 1)
+                    fresh = (gain / (.04 * env.step_dt)).clamp(0, 1)
+                    slow = (2 - planar_speed / stationary["max_speed_m_s"]).clamp(0, 1)
+                    steady = (3 - yaw_rate / stationary["max_yaw_rate_rad_s"]).clamp(0, 1) * .5
+                    facing = ((bearing.cos() - .5) * 2).clamp(0, 1)
+                    credit = .25 * (closing + torch.minimum(closing, fresh))
+                    self.groups["pursuit"] += (~inside & ~path.fallen) * proximity * slow * steady * facing * credit
                 return success
             progress = (path.approach_speed / .4).clamp(-1, 1)
             credit = torch.where(inside, 1., torch.maximum(progress.clamp_min(0), turning))

@@ -40,6 +40,24 @@ def _process_alive(pid: int) -> bool:
     return True
 
 
+def _hold_status(frame, selected):
+    if "hold_speed" not in frame:
+        return ""
+    if frame["done"][selected] or frame["episode_step"][selected] == 0:
+        return "<p>Hold: new episode</p>"
+    checks = [
+        ("Distance", "goal_error", "hold_radius", "m"),
+        ("XY speed", "hold_speed", "hold_speed_limit", "m/s"),
+        ("Yaw rate", "hold_yaw", "hold_yaw_limit", "rad/s"),
+    ]
+    rows = []
+    for label, key, limit, unit in checks:
+        value, maximum = frame[key][selected], frame[limit][selected]
+        status = "OK" if value <= maximum else "<strong>OVER</strong>"
+        rows.append(f"{label} {value:.3f} / {maximum:.3f} {unit} · {status}")
+    return "<p>" + "<br>".join(rows) + "</p>"
+
+
 class LiveSnapshotReader:
     def __init__(self, session_path: Path) -> None:
         self.session_path = session_path.resolve()
@@ -728,7 +746,8 @@ class ViserLiveViewer:
             signals += (f"<p>Step reward {frame['instant_reward'][selected]:+.4f} | "
                         f"Episode reward {selected_reward:+.3f} | "
                         f"Hold {frame['hold_seconds'][selected]:.2f} / {frame['hold_required'][selected]:.2f} s</p>")
-        if "goal_error" in frame:
+            signals += _hold_status(frame, selected)
+        if "goal_error" in frame and "hold_speed" not in frame:
             signals += f"<p>Target distance: {frame['goal_error'][selected]:.2f} m</p>"
         if "training_stage" in frame:
             origin = (frame["wheel_xy"][selected] if "wheel_xy" in frame

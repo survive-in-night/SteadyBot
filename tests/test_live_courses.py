@@ -13,6 +13,17 @@ from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
 from steadybot.training.mjlab_pipeline.scenario_runtime import phase_timeout
 
 
+def test_hold_status_shows_actual_blockers_and_handles_old_frames():
+    from steadybot.training.mjlab_pipeline.live_viewer import _hold_status
+    assert _hold_status({}, 0) == ""
+    frame = dict(done=[0], episode_step=[8], goal_error=[.02], hold_radius=[.1],
+                 hold_speed=[.08], hold_speed_limit=[.08], hold_yaw=[.39], hold_yaw_limit=[.25])
+    summary = _hold_status(frame, 0)
+    assert summary.count("OVER") == 1 and "Yaw rate 0.390 / 0.250 rad/s" in summary
+    frame["done"] = [1]
+    assert "new episode" in _hold_status(frame, 0)
+
+
 def test_stand_batched_phase_updates_match_individual_transitions(monkeypatch):
     document = load_scenario_program(Path("modes/stand/scenario.json")).document
     ready = torch.tensor([True, False, True, True, True, False])

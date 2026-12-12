@@ -6,6 +6,42 @@ import torch
 import pytest
 
 from steadybot.training.mjlab_pipeline.pursuit_stages import PursuitStages
+from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+
+@pytest.mark.parametrize("mix", [0., .95, 1.])
+def test_split_tracking_rewards_slow_final_approach_without_balance(mix):
+    settings = load_scenario_program(Path("modes/reach_point_split/scenario.json")).document
+    z = torch.zeros(7)
+    # Fresh approach, return, parked, circling, retreat, rotating inside, held.
+    velocity = torch.zeros(7, 3)
+    velocity[:, 0] = torch.tensor([.03, .03, 0., 0., -.03, .01, .01])
+    velocity[3, 1] = .3
+    angular = torch.zeros_like(velocity)
+    angular[:, 2] = torch.tensor([.39, .39, 0., .39, 0., .39, .1])
+    data = SimpleNamespace(heading_w=z + torch.deg2rad(torch.tensor(16.)),
+                           projected_gravity_b=torch.stack((z, z, z - 1), 1),
+                           root_link_lin_vel_w=velocity, root_link_lin_vel_b=velocity,
+                           root_link_ang_vel_b=angular)
+    env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)}, step_dt=.02,
+                          num_envs=7, device="cpu", episode_length_buf=z.long(),
+                          action_manager=SimpleNamespace(action=velocity, prev_action=velocity))
+    radius = torch.tensor([.153] * 5 + [.02, .02])
+    path = SimpleNamespace(distance=radius, error=torch.stack((radius, z), 1),
+                           velocity=velocity[:, :2]*0, approach_speed=velocity[:, 0],
+                           command=velocity, stationary=settings["stationary_target"],
+                           fallen=z.bool(), end_time=z+30)
+    stages = PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4")
+    stages.mix = mix
+    stages.previous_angle.copy_(data.heading_w - .39 * env.step_dt)
+    stages.best_distance.copy_(radius)
+    stages.best_distance[0] += .03 * env.step_dt
+    stages.update(env, path, z + 4)
+    terms = dict(stages.groups, failure_termination=z)
+    tracking = sum(terms[k] for k in settings["ppo_objectives"]["tracking"])
+    assert tracking[6] > tracking[0] > tracking[1] > 0
+    assert (tracking[2:5] < 0).all()
+    assert stages.good.tolist() == [0, 0, 0, 0, 0, 0, 1]
 
 
 def test_heading_and_orbit_costs_are_symmetric_and_fade_inside_goal():

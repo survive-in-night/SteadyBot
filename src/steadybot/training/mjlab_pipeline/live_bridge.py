@@ -411,6 +411,12 @@ class LiveTrainingBridge:
                     fields["best_distance"] = path.stages.best_distance[ids]
                     fields["braking"] = path.stages.braking[ids]
                 fields["hold_seconds"] = path.stages.good[ids] * self.env.step_dt
+                # The initial snapshot precedes the first termination check.
+                zero = torch.zeros_like(path.distance)
+                fields["hold_speed"] = getattr(path.stages, "hold_speed", zero)[ids]
+                fields["hold_yaw"] = getattr(path.stages, "hold_yaw", zero)[ids]
+                fields["hold_speed_limit"] = torch.full_like(fields["hold_speed"], path.stationary["max_speed_m_s"])
+                fields["hold_yaw_limit"] = torch.full_like(fields["hold_yaw"], path.stationary["max_yaw_rate_rad_s"])
                 fields["hold_required"] = torch.full_like(path.distance[ids], path.stationary["hold_s"])
                 fields["hold_radius"] = torch.full_like(path.distance[ids], path.stationary["radius_m"])
                 fields["wheel_xy"] = self.env.scene["robot"].data.body_link_pos_w[ids][:, path.wheels, :2].mean(1)
