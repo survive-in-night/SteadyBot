@@ -10,6 +10,7 @@
   "pursuit_limits": {"lost_distance_m": 9.0},
   "stationary_target": {
     "radius_m": 0.1,
+    "braking_radius_m": 0.6,
     "max_speed_m_s": 0.08,
     "max_yaw_rate_rad_s": 0.25,
     "hold_s": 2,

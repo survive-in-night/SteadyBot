@@ -8,6 +8,19 @@ import pytest
 from steadybot.training.mjlab_pipeline.pursuit_stages import PursuitStages
 
 
+def test_stopping_cost_allows_braking_and_penalizes_orbit_in_both_directions():
+    from steadybot.training.mjlab_pipeline.pursuit_stages import stopping_cost
+
+    goal = json.loads(Path("modes/reach_point/scenario.json").read_text())["stationary_target"]
+    distance = torch.tensor([.1, .2, .6, .1, .1, .1, .2, .2])
+    speed = torch.tensor([.08, .14, .9, .31, .31, .31, .27, .27])
+    yaw = torch.tensor([.25, .4, 3., 2.64, -2.64, 0., 2.7, 0.])
+    cost = stopping_cost(distance, speed, yaw, goal)
+    assert not cost[:3].any()
+    assert cost[3] == cost[4] and cost[3] > cost[5] > 0
+    assert cost[3] > cost[6] > cost[7] > 0
+
+
 def test_pursuit_groups_rank_approach_idle_retreat_and_turn():
     weights = json.loads(Path("modes/follow_point_v2/scenario.json").read_text())[
         "group_weights"

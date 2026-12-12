@@ -6,6 +6,20 @@ import torch
 from .follow_point import reach_speed_profile
 
 
+def stopping_cost(distance, speed, yaw_rate, goal):
+    """Penalize circling even if radial speed matches the approach command."""
+    remaining = (distance - goal["radius_m"]).clamp_min(0.)
+    span = goal["braking_radius_m"] - goal["radius_m"]
+    proximity = (1 - remaining / span).clamp_min(0.)
+    # Allow steering and forward travel on approach. At the boundary both
+    # allowances equal the actual limits used by the continuous hold timer.
+    allowed_speed = goal["max_speed_m_s"] + .8 * remaining
+    allowed_yaw = goal["max_yaw_rate_rad_s"] + 1.05 * (1 - proximity)
+    excess_speed = ((speed - allowed_speed) / .4).clamp(0, 1)
+    excess_yaw = ((yaw_rate.abs() - allowed_yaw) / 2.5).clamp(0, 1)
+    return proximity * (.35 * excess_speed + .65 * excess_yaw)
+
+
 def leg_posture_cost(roll_deg, commanded_yaw, recovery_time, settings):
     release = torch.maximum(commanded_yaw.abs().clamp(0, 1),
                             (recovery_time / .3).clamp(0, 1))
@@ -154,8 +168,10 @@ class PursuitStages:
         stationary = getattr(path, "stationary", None)
         if stationary:
             inside = radius <= stationary["radius_m"]
-            stopped = ((data.root_link_lin_vel_w[:, :2].norm(dim=1) <= stationary["max_speed_m_s"])
-                       & (data.root_link_ang_vel_b[:, 2].abs() <= stationary["max_yaw_rate_rad_s"]))
+            planar_speed = data.root_link_lin_vel_w[:, :2].norm(dim=1)
+            yaw_rate = data.root_link_ang_vel_b[:, 2].abs()
+            stopped = ((planar_speed <= stationary["max_speed_m_s"])
+                       & (yaw_rate <= stationary["max_yaw_rate_rad_s"]))
             holding = inside & stopped & ~path.fallen
             self.good = torch.where(holding, self.good + 1, 0)
             success = self.good >= math.ceil(stationary["hold_s"] / env.step_dt)
@@ -202,8 +218,7 @@ class PursuitStages:
                 pursuit = torch.where(inside, torch.where(new_hold, 1., -.8),
                                       progress_reward)
                 if self.adaptive_reach in ("hold_v3", "return_v4"):
-                    motion = (data.root_link_lin_vel_w[:, :2].norm(dim=1)
-                              + .2 * data.root_link_ang_vel_b[:, 2].abs())
+                    motion = planar_speed + .2 * yaw_rate
                     braking = ((self.previous_motion - motion) / env.step_dt).clamp(-1, 1)
                     if self.adaptive_reach == "return_v4":
                         near = ~inside & (radius <= .35) & (path.approach_speed > desired)
@@ -226,6 +241,9 @@ class PursuitStages:
                     bonus = self.groups["movement"].clamp_min(0) * closing * distance_gate
                     self.groups["movement"] += self.far_speed_reward_boost * bonus
                 self.groups["pursuit"] += completed.float() / env.step_dt - delta * pursuit
+                if "braking_radius_m" in stationary:
+                    # Keep this cost independent of the adaptive progress/speed mix.
+                    self.groups["pursuit"] -= stopping_cost(radius, planar_speed, yaw_rate, stationary)
                 return success
             progress = (path.approach_speed / .4).clamp(-1, 1)
             credit = torch.where(inside, 1., torch.maximum(progress.clamp_min(0), turning))

@@ -249,8 +249,10 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
     if "stationary_target" in document:
         goal = document["stationary_target"]
         if (document.get("id") != "follow-point-v1" or "group_weights" not in document or not isinstance(goal, dict)
-                or set(goal) != {"radius_m","max_speed_m_s","max_yaw_rate_rad_s","hold_s","deadline_s"}
+                or set(goal) - {"braking_radius_m"} != {"radius_m","max_speed_m_s","max_yaw_rate_rad_s","hold_s","deadline_s"}
                 or not all(type(v) in (float,int) and math.isfinite(v) and v > 0 for v in goal.values())
+                or ("braking_radius_m" in goal and (goal["braking_radius_m"] <= goal["radius_m"]
+                                                   or document.get("adaptive_reach_rewards") != "return_v4"))
                 or goal["hold_s"] >= goal["deadline_s"]):
             raise ScenarioValidationError("invalid stationary_target settings")
     if "full_speed_distance_m" in document:
