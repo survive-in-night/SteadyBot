@@ -731,15 +731,31 @@ class ViserLiveViewer:
         if "goal_error" in frame:
             signals += f"<p>Target distance: {frame['goal_error'][selected]:.2f} m</p>"
         if "training_stage" in frame:
-            dx, dy = frame["goal_xy"][selected] - frame["body_xpos"][selected,self.base_id,:2]
+            origin = (frame["wheel_xy"][selected] if "wheel_xy" in frame
+                      else frame["body_xpos"][selected,self.base_id,:2])
+            dx, dy = frame["goal_xy"][selected] - origin
             rotation = frame["body_xmat"][selected,self.base_id].reshape(3,3)
             bearing = math.atan2(dy,dx) - math.atan2(rotation[1,0],rotation[0,0])
             bearing_deg = (math.degrees(bearing) + 180) % 360 - 180
             signals += (f"<p>Stage {int(frame['training_stage'][selected])} | "
                         f"Forward {frame['forward_speed'][selected]:+.2f} m/s | "
                         f"Command {frame['command'][selected,0]:+.2f} m/s | "
-                        f"Turn {frame['command'][selected,2]:+.2f} rad/s | "
+                        f"Turn command {frame['command'][selected,2]:+.2f} rad/s | "
                         f"Target bearing {bearing_deg:+.0f}°</p>")
+        if "travel_xyz" in frame and "actual_yaw_rate" in frame:
+            x, y, z = frame["travel_xyz"][selected]
+            length = math.hypot(x, y, z)
+            rate = frame["actual_yaw_rate"][selected]
+            if length == 0:
+                status = "Stop requested"
+            elif abs(y) <= .035 * length and x > 0:
+                status = "Aligned"
+            elif abs(rate) < .05 or abs(y) < 1e-6 * length:
+                status = "No clear turn"
+            else:
+                status = "Turning toward target" if y * rate > 0 else "Turning away from target"
+            signals += (f"<p>XYZ ({x:+.3f}, {y:+.3f}, {z:+.3f}) | Length {length:.3f}<br>"
+                        f"Actual yaw {rate:+.2f} rad/s | <strong>{status}</strong></p>")
         if "reach_speed_weight" in frame:
             signals += (f"<p>Progress weight {frame['reach_progress_weight'][selected]:.2f} | "
                         f"Speed weight {frame['reach_speed_weight'][selected]:.2f} | "

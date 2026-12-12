@@ -1,7 +1,7 @@
 {
   "adaptive_reach_rewards": "return_v4",
   "far_speed_reward_boost": 0.5,
-  "full_speed_distance_m": 2.0,
+  "full_speed_distance_m": 2.5,
   "extends": "../follow_point_v2/scenario.json",
   "target_spawn_radius_m": [
     1.5,

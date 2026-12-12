@@ -9,6 +9,21 @@ from steadybot.training.mjlab_pipeline.env_cfg import apply_scenario_program
 from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
 
 
+def test_xyz_norm_is_bounded_after_rotation():
+    from steadybot.training.mjlab_pipeline.pursuit_stages import travel_direction_xyz
+
+    rng = torch.Generator().manual_seed(742)
+    error = torch.randn(10000, 2, generator=rng) * 5
+    error[:5] = torch.tensor([[0., 0.], [.1, 0.], [.7, 0.], [1., 0.], [2., 0.]])
+    path = SimpleNamespace(error=error, distance=error.norm(dim=1), stationary={"radius_m": .1})
+    data = SimpleNamespace(heading_w=torch.randn(len(error), generator=rng))
+    env = SimpleNamespace(pursuit=path, scene={"robot": SimpleNamespace(data=data)})
+    xyz = travel_direction_xyz(env, 2.5)
+    assert (xyz.double().norm(dim=1) <= 1).all()
+    assert (xyz.norm(dim=1) <= 1).all()
+    torch.testing.assert_close(xyz.norm(dim=1), ((path.distance - .1) / 2.4).clamp(0, 1))
+
+
 @pytest.mark.parametrize("mode", ["stand", "reach_point", "reach_point_split"])
 def test_direction_is_only_target_input(mode):
     stand = mode == "stand"
@@ -23,6 +38,8 @@ def test_direction_is_only_target_input(mode):
                               "joint_velocity", "active_joint_mask", "previous_applied_action",
                               "encoder_forward_speed", "previous_requested_action", "travel_direction_xyz"} | ({"privileged_state"} if name == "critic" else set())
         term = terms["travel_direction_xyz"]
+        if not stand:
+            assert term.params["full_speed_distance_m"] == 2.5
         env = SimpleNamespace(num_envs=1, device="cpu")
         assert term.func(env, **term.params).eq(0).all()
         env.scene = {"robot": SimpleNamespace(data=SimpleNamespace(heading_w=torch.tensor([torch.pi/2])))}

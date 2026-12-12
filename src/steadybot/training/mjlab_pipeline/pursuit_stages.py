@@ -350,7 +350,13 @@ def travel_direction_xyz(env, full_speed_distance_m):
     local = torch.stack((yaw.cos()*x + yaw.sin()*y, yaw.cos()*y - yaw.sin()*x, torch.zeros_like(x)), 1)
     radius = path.stationary["radius_m"]
     magnitude = ((path.distance - radius) / (full_speed_distance_m - radius)).clamp(0, 1)
-    return local * (magnitude / path.distance.clamp_min(1e-8)).unsqueeze(1)
+    # Normalize after rotation. Leave a few ULPs at saturation so FP32
+    # rounding of diagonal directions cannot push the XYZ norm above one.
+    limit = 1. - 3 * torch.finfo(local.dtype).eps
+    length = local.norm(dim=1).clamp_min(1e-8)
+    xyz = local * (magnitude.clamp_max(limit) / length).unsqueeze(1)
+    path.travel_xyz = xyz  # Live diagnostics use the same raw vector as the policy.
+    return xyz
 
 
 def target_features(env):

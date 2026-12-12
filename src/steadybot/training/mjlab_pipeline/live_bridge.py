@@ -397,6 +397,9 @@ class LiveTrainingBridge:
                 fields["training_stage"] = path.stages.stage[ids]
                 fields["forward_speed"] = self.env.scene["robot"].data.root_link_lin_vel_b[ids,0]
             if path.stationary:
+                if hasattr(path, "travel_xyz"):
+                    fields["travel_xyz"] = path.travel_xyz[ids]
+                    fields["actual_yaw_rate"] = self.env.scene["robot"].data.root_link_ang_vel_b[ids, 2]
                 # The physics frame is already from the reset world on done.
                 fields["episode_reward"] = self.episode_reward.clone()
                 fields["reward_terms"] = self.episode_terms.clone()
