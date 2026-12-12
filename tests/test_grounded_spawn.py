@@ -20,6 +20,13 @@ def test_sampled_wheels_touch_ground_at_reset():
     qpos = torch.tensor(samples, dtype=torch.float32)
     worlds = torch.tensor([51, 2, 19, 0, 60, 17])
     lowest = geometry.lowest_point(qpos, worlds, qpos[worlds, 3:7]).numpy()
+    if torch.cuda.is_available():
+        gpu_geometry = WheelKinematics(model, "cuda")
+        with torch.inference_mode():
+            for subset in (worlds, worlds[:2], worlds.flip(0), worlds[1:4]):
+                expected = geometry.lowest_point(qpos, subset, qpos[subset, 3:7])
+                actual = gpu_geometry.lowest_point(qpos.cuda(), subset.cuda(), qpos[subset, 3:7].cuda())
+                torch.testing.assert_close(actual.cpu(), expected, atol=1e-6, rtol=1e-5)
     for i, world in enumerate(worlds.tolist()):
         data.qpos[:] = samples[world]
         data.qpos[2] = -lowest[i]

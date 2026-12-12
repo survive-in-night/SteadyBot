@@ -98,14 +98,22 @@ def randomize_scenario_worlds(
     if cached is None or cached[0] is not program_document or cached[1] is not asset_cfg:
         geom_ids, name_to_id = _reset_topology(env, asset_cfg, program_document)
         env._steadybot_reset_topology = (program_document, asset_cfg, geom_ids, name_to_id)
+        env._reset_constants = (
+            torch.tensor([0., 0., -10.], device=env.device),
+            torch.tensor([1., 0., 0., 0.], device=env.device),
+            torch.tensor([1., .004, .0001], device=env.device),
+            torch.tensor([float(item.get("weight", 1.)) for item in program_document["scenarios"]],
+                         device=env.device).cumsum(0),
+        )
     else:
         _, _, geom_ids, name_to_id = cached
     model = env.sim.model
     env_grid, geom_grid = torch.meshgrid(ids, geom_ids, indexing="ij")
-    model.geom_pos[env_grid, geom_grid] = torch.tensor([0.0, 0.0, -10.0], device=env.device)
+    position, rotation, friction, cumulative = env._reset_constants
+    model.geom_pos[env_grid, geom_grid] = position
     model.geom_size[env_grid, geom_grid] = 0.001
-    model.geom_quat[env_grid, geom_grid] = torch.tensor([1.0, 0.0, 0.0, 0.0], device=env.device)
-    model.geom_friction[env_grid, geom_grid] = torch.tensor([1.0, 0.004, 0.0001], device=env.device)
+    model.geom_quat[env_grid, geom_grid] = rotation
+    model.geom_friction[env_grid, geom_grid] = friction
 
     counters = getattr(env, "steadybot_episode_counters", torch.zeros(env.num_envs, device=env.device, dtype=torch.long))
     counters[ids] += 1
@@ -125,15 +133,14 @@ def randomize_scenario_worlds(
         env.steadybot_episode_difficulty = torch.ones(env.num_envs, device=env.device)
     env.steadybot_episode_difficulty[ids] = difficulty
     scenario_weights = [float(s.get("weight", 1.0)) for s in scenarios]
-    weights = torch.tensor(scenario_weights, device=env.device)
-    cumulative = torch.cumsum(weights, dim=0)
     draws = uniform_batch(env, ids, counters[ids], 410, 0.0, sum(scenario_weights))
     scenario_ids[ids] = torch.bucketize(draws, cumulative).clamp_(max=len(scenarios) - 1)
     parameters[ids] = 0.0
     parameters[ids, 0] = scenario_ids[ids].float()
 
-    for selected_id, scenario in enumerate(scenarios):
-        selected_ids = ids[scenario_ids[ids] == selected_id]
+    assigned = scenario_ids[ids]
+    subsets = [ids[assigned == index] for index in range(len(scenarios))]
+    for selected_ids, scenario in zip(subsets, scenarios, strict=True):
         if selected_ids.numel() == 0:
             continue
         selected_counters = counters[selected_ids]
@@ -271,8 +278,9 @@ def randomize_scenario_worlds(
     )
     env.steadybot_event_fired[ids] = False
     env.steadybot_event_trigger_s[ids] = float("inf")
-    for scenario_id, scenario in enumerate(scenarios):
-        selected_ids = ids[scenario_ids[ids] == scenario_id]
+    for selected_ids, scenario in zip(subsets, scenarios, strict=True):
+        if not any(phase.get("events") for phase in scenario["phases"]):
+            continue
         selected_counters = counters[selected_ids]
         for phase_index, phase in enumerate(scenario["phases"]):
             for event_index, event in enumerate(phase.get("events", [])):
@@ -520,13 +528,13 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
     subset_scenarios = env.steadybot_scenario_ids[ids]
     scenarios = _runtime_scenarios(program_document)
     floors = []
+    samples = {}
     for sid, scenario in enumerate(scenarios):
         rows = (subset_scenarios == sid).nonzero().flatten()
         if not rows.numel():
             continue
         selected = ids[rows]
         spawn = scenario.get("spawn", {})
-        counters = env.steadybot_episode_counters[selected]
         for field, dst, start, salt in (
             ("position", pose, 0, 700), ("rotation_deg", pose, 3, 710),
             ("linear_velocity", velocity, 0, 720), ("angular_velocity", velocity, 3, 730),
@@ -536,7 +544,10 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
                     if value != 0:
                         dst[rows, start+axis] = value
                 else:
-                    dst[rows, start+axis] = _sample_batch(env, selected, counters, salt+axis, value)
+                    key = (salt + axis, distribution_bounds(value))
+                    if key not in samples:
+                        samples[key] = _sample_batch(env, ids, env.steadybot_episode_counters[ids], salt + axis, value)
+                    dst[rows, start+axis] = samples[key][rows]
         floor = spawn.get("ground_on")
         if floor is not None:
             geom = env._steadybot_reset_topology[3][f"dsl_{scenario['id']}_{floor}"]

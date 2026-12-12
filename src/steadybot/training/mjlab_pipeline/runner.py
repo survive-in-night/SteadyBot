@@ -26,6 +26,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
     def __init__(self, env, train_cfg: dict, log_dir: str | None = None,
                  device: str = "cpu", **kwargs) -> None:
         self._steadybot_training_env = env
+        if os.getenv("STEADYBOT_PHYSICS_PROFILE", "default") != "default":
+            from .physics import configure_physics
+            configure_physics(env.unwrapped.sim)
         self.live_bridge: LiveTrainingBridge | None = None
         live_cfg = LiveViewConfig.from_environment()
         is_primary = os.getenv("RANK", "0") == "0"
@@ -172,6 +175,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         else:
             if self.live_bridge is not None:
                 self.live_bridge.close()
+        finally:
+            # rsl_rl only stops external tracking writers. Flush TensorBoard
+            # before a Windows preflight removes its temporary run directory.
+            if getattr(self.logger, "logger_type", None) == "tensorboard" and self.logger.writer:
+                self.logger.writer.close()
 
     def log_checkpoint_for_comparison(self, iteration):
         self.save(str(Path(self.logger.log_dir) / f"model_{iteration}.pt"))

@@ -57,3 +57,16 @@ def test_batched_terrain_streams_match_individual_cells():
     actual = uniform_batch(env, ids.repeat_interleave(16), counters.repeat_interleave(16),
                            salts.repeat(len(ids)), .002, .018)
     assert torch.equal(actual.reshape_as(expected), expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_reset_random_values_match_cpu():
+    from steadybot.training.mjlab_pipeline.world_rng import uniform_batch
+    wp.init()
+    env = SimpleNamespace(device="cpu", cfg=SimpleNamespace(seed=42))
+    ids = torch.arange(16384)[::3]
+    counters = ids * 73
+    expected = uniform_batch(env, ids, counters, 710, -3., 3.)
+    env.device = "cuda"
+    actual = uniform_batch(env, ids.cuda(), counters.cuda(), 710, -3., 3.)
+    assert torch.equal(actual.cpu(), expected)

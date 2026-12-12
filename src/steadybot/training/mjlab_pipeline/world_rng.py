@@ -3,6 +3,20 @@
 from __future__ import annotations
 
 import torch
+import warp as wp
+
+
+@wp.kernel
+def _scalar_samples(ids: wp.array(dtype=wp.int64), counters: wp.array(dtype=wp.int64),
+                    seed: wp.int64, result: wp.array(dtype=float)):
+    index = wp.tid()
+    value = seed + wp.int64(1000003) * ids[index] + wp.int64(97409) * counters[index]
+    value = value ^ (value >> wp.int64(16))
+    value = (value * wp.int64(0x45D9F3B)) & wp.int64(0x7FFFFFFF)
+    value = value ^ (value >> wp.int64(15))
+    value = (value * wp.int64(0x45D9F3B)) & wp.int64(0x7FFFFFFF)
+    value = value ^ (value >> wp.int64(16))
+    result[index] = float(value) * (1.0 / 2147483648.0)
 
 
 def _unit_samples(
@@ -12,6 +26,12 @@ def _unit_samples(
     """Deterministic independent samples without CPU generators or synchronization."""
     ids = world_ids.to(device=env.device, dtype=torch.int64)
     ctr = counters.to(device=env.device, dtype=torch.int64)
+    if ids.is_cuda and not shape and isinstance(stream, int) and ids.numel() and ids.shape == ctr.shape and ids.ndim == 1:
+        result = torch.empty_like(ids, dtype=torch.float32)
+        wp.launch(_scalar_samples, dim=ids.numel(), inputs=[
+            wp.from_torch(ids), wp.from_torch(ctr), int(env.cfg.seed or 0) + 7919 * stream,
+            wp.from_torch(result)], stream=wp.stream_from_torch(torch.cuda.current_stream(ids.device)))
+        return result
     tail = 1
     for dimension in shape:
         tail *= dimension

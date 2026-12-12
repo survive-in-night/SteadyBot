@@ -41,6 +41,25 @@ class WheelKinematics:
 
     def lowest_point(self, qpos, world_ids, root_quat):
         angles = qpos[world_ids[:, None, None], self.qadr] - self.reference
+        if not angles.is_cuda or torch.is_grad_enabled():
+            return self._lowest_point(angles, root_quat)
+        # A fixed scratch batch lets resets of different sizes replay the same kinematics.
+        count = len(world_ids)
+        if not hasattr(self, "_angles"):
+            self._angles = angles.new_zeros((qpos.shape[0], *angles.shape[1:]))
+            self._roots = root_quat.new_zeros((qpos.shape[0], 4))
+            self._graph = None
+            return self._lowest_point(angles, root_quat)
+        self._angles[:count].copy_(angles)
+        self._roots[:count].copy_(root_quat)
+        if self._graph is None:
+            self._graph = torch.cuda.CUDAGraph()
+            with torch.cuda.device(angles.device), torch.cuda.graph(self._graph):
+                self._lowest = self._lowest_point(self._angles, self._roots)
+        self._graph.replay()
+        return self._lowest[:count].clone()
+
+    def _lowest_point(self, angles, root_quat):
         half = angles.unsqueeze(-1) * 0.5
         hinge = torch.cat((half.cos(), self.axis * half.sin()), dim=-1)
         rotation = root_quat[:, None, :].expand(-1, 2, -1).contiguous()

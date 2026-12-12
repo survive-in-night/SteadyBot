@@ -13,6 +13,29 @@ from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
 from steadybot.training.mjlab_pipeline.scenario_runtime import phase_timeout
 
 
+def test_stand_batched_phase_updates_match_individual_transitions(monkeypatch):
+    document = load_scenario_program(Path("modes/stand/scenario.json")).document
+    ready = torch.tensor([True, False, True, True, True, False])
+    monkeypatch.setattr("steadybot.training.mjlab_pipeline.commands.scenario_condition",
+                        lambda *args, **kwargs: ready)
+    results = []
+    for batched in (False, True):
+        env = SimpleNamespace(step_dt=.02, steadybot_scenario_ids=torch.tensor([0, 0, 1, 1, 2, 2]),
+                              steadybot_phase_index=torch.tensor([0, 1, 1, 3, 0, 1]),
+                              steadybot_phase_hold=torch.tensor([0, 4, 149, 99, 0, 120]),
+                              steadybot_course_complete=torch.zeros(6, dtype=torch.bool),
+                              steadybot_phase_start_step=torch.zeros(6, dtype=torch.long),
+                              steadybot_phase_last_step=torch.zeros(6, dtype=torch.long),
+                              episode_length_buf=torch.full((6,), 200))
+        command = SimpleNamespace(cfg=SimpleNamespace(scenario_program=document), _env=env,
+                                  _apply_phase_events=lambda *args: None, _set_phase_commands=lambda *args: None,
+                                  _zero_commands=batched)
+        SteadyBotMotionCommand._update_command(command)
+        results.append((env.steadybot_phase_index, env.steadybot_phase_hold,
+                        env.steadybot_course_complete, env.steadybot_phase_start_step))
+    torch.testing.assert_close(*results)
+
+
 @pytest.mark.parametrize("path", sorted(Path("config/scenarios/courses").glob("*.json")))
 def test_course_editor_and_sequential_phases(tmp_path, path, monkeypatch):
     dest = tmp_path / path.name

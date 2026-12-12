@@ -29,6 +29,12 @@ class SteadyBotMotionCommand(CommandTerm):
         super().__init__(cfg, env)
         self.cfg = cfg
         self._command = torch.zeros((self.num_envs, 3), device=self.device)
+        program = cfg.scenario_program or {}
+        self._zero_commands = program.get("family") == "stand" and all(
+            not any(phase.get("command", ())) and
+            all(event["operator"] != "command" for event in phase.get("events", ()))
+            for scenario in program.get("scenarios", ()) for phase in scenario["phases"]
+        )
         self._event_fired: dict[tuple[int, int, int], bool] = {}
 
     @property
@@ -45,6 +51,9 @@ class SteadyBotMotionCommand(CommandTerm):
         self.command_counter[env_ids] += 1
 
     def _resample_command(self, env_ids: torch.Tensor) -> None:
+        if self._zero_commands:
+            self._command[env_ids] = 0.
+            return
         if self.cfg.scenario_program is not None and hasattr(self._env, "steadybot_scenario_ids"):
             for phase in range(max(len(sc["phases"]) for sc in self.cfg.scenario_program["scenarios"])):
                 selected = env_ids[self._env.steadybot_phase_index[env_ids] == phase]
@@ -73,21 +82,28 @@ class SteadyBotMotionCommand(CommandTerm):
         self._env.steadybot_phase_last_step.copy_(tick)
         initial_phase = phase_index.clone()
         scenario_ids = self._env.steadybot_scenario_ids
+        conditions = {}
+        zero_commands = getattr(self, "_zero_commands", False)
+        batched = zero_commands and not any(sc.get("counters") for sc in scenarios)
         phase_elapsed = (
             self._env.episode_length_buf - self._env.steadybot_phase_start_step
         ).float() * self._env.step_dt
         for scenario_id, scenario in enumerate(scenarios):
             for index, phase in enumerate(scenario["phases"]):
                 mask = (scenario_ids == scenario_id) & (initial_phase == index) & fresh
-                if not bool(mask.any()):
+                if not batched and not bool(mask.any()):
                     continue
-                condition = scenario_condition(
-                    self._env, phase["until"], elapsed_override=phase_elapsed
-                )
-                self._apply_phase_events(mask, index, phase)
+                key = repr(phase["until"])
+                if not batched or key not in conditions:
+                    conditions[key] = scenario_condition(
+                        self._env, phase["until"], elapsed_override=phase_elapsed
+                    )
+                condition = conditions[key]
+                if phase.get("events"):
+                    self._apply_phase_events(mask, index, phase)
                 if "hold_s" in phase:
                     hold = self._env.steadybot_phase_hold
-                    hold[mask] = torch.where(condition[mask], hold[mask]+1, 0)
+                    hold.copy_(torch.where(mask, torch.where(condition, hold + 1, 0), hold))
                     duration = phase["hold_s"]
                     if "easy_hold_s" in phase:
                         easy = phase["easy_hold_s"]
@@ -100,13 +116,21 @@ class SteadyBotMotionCommand(CommandTerm):
                 if target == len(scenario["phases"]):
                     self._env.steadybot_course_complete |= mask & condition
                     continue
+                if batched:
+                    advance = mask & condition
+                    phase_index.masked_fill_(advance, target)
+                    self._env.steadybot_phase_hold.masked_fill_(advance, 0)
+                    starts = self._env.steadybot_phase_start_step
+                    starts.copy_(torch.where(advance, tick, starts))
+                    continue
                 advanced = torch.nonzero(mask & condition).flatten()
                 if advanced.numel():
                     phase_index[advanced] = target
                     self._env.steadybot_phase_hold[advanced] = 0
                     self._env.steadybot_phase_start_step[advanced] = self._env.episode_length_buf[advanced]
                     reset_phase_counters(self._env, advanced, self.cfg.scenario_program)
-                    self._set_phase_commands(advanced, target)
+                    if not zero_commands:
+                        self._set_phase_commands(advanced, target)
 
     def _set_phase_commands(self, world_ids: torch.Tensor, phase_index: int) -> None:
         scenarios = self.cfg.scenario_program["scenarios"]
