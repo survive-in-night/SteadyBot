@@ -12,7 +12,7 @@ def test_stopping_cost_allows_braking_and_penalizes_orbit_in_both_directions():
     from steadybot.training.mjlab_pipeline.pursuit_stages import stopping_cost
 
     goal = json.loads(Path("modes/reach_point/scenario.json").read_text())["stationary_target"]
-    distance = torch.tensor([.1, .2, .6, .1, .1, .1, .2, .2])
+    distance = torch.tensor([.1, .2, .7, .1, .1, .1, .2, .2])
     speed = torch.tensor([.08, .14, .9, .31, .31, .31, .27, .27])
     yaw = torch.tensor([.25, .4, 3., 2.64, -2.64, 0., 2.7, 0.])
     cost = stopping_cost(distance, speed, yaw, goal)
@@ -159,7 +159,7 @@ def test_reach_trajectories_and_mastery(initial_mix):
     boosted = PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4",
                             far_speed_reward_boost=settings["far_speed_reward_boost"])
     data.heading_w.zero_()
-    path.distance[:] = torch.tensor([2., 2., .35, .675, 2., 2.])
+    path.distance[:] = torch.tensor([2., 2., .35, .85, 2., 2.])
     path.approach_speed[:] = torch.tensor([.85, .425, .3, .45, -.2, 0.])
     vel[:, 0] = path.approach_speed
     path.error = torch.stack((path.distance, zero), dim=1)
@@ -168,17 +168,27 @@ def test_reach_trajectories_and_mastery(initial_mix):
         candidate.mix = initial_mix
         candidate.update(env, path, zero + 4)
     base = probe.groups["movement"]
-    expected_gain = torch.tensor([.5, .25, 0., .25 * .45 / .85, 0., 0.])
+    expected_gain = torch.tensor([.5, .25, 0., .5 * .5 * .45 / .85, 0., 0.])
     torch.testing.assert_close(boosted.groups["movement"], base + base.clamp_min(0) * expected_gain)
     assert base[0] > base[1] > 0
-    # Even a 4 cm/s correction after an overshoot is useful.
+    # Matching the requested speed stops paying at the braking radius.
+    path.distance[:] = torch.tensor([.35, .60, .69, .70, .71, 1.])
+    path.error = torch.stack((path.distance, zero), dim=1)
+    path.approach_speed = .06 + .8 * (path.distance - .1)
+    vel[:, 0] = path.approach_speed
+    boosted.previous_motion.zero_()
+    boosted.update(env, path, zero + 5)
+    movement = boosted.groups["movement"]
+    assert not movement[:4].any()
+    assert 0 < movement[4] < movement[5]
+    # A slow correction still earns progress credit, without a speed bonus.
     path.distance.fill_(.21)
     path.approach_speed.fill_(.04)
     vel[:, 0] = .04
     probe.best_distance.fill_(.08)
     data.heading_w.zero_()
     probe.update(env, path, zero + 6)
-    assert (probe.groups["pursuit"] > 0).all() and (probe.groups["movement"] > 0).all()
+    assert (probe.groups["pursuit"] > 0).all() and not probe.groups["movement"].any()
     # A previous visit paid for 10 steps. Stopping again earns zero until step 11.
     probe.good.zero_()
     probe.best_hold.fill_(10)

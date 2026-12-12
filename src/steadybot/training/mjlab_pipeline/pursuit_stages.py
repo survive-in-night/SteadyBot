@@ -10,7 +10,7 @@ def stopping_cost(distance, speed, yaw_rate, goal):
     """Penalize circling even if radial speed matches the approach command."""
     remaining = (distance - goal["radius_m"]).clamp_min(0.)
     span = goal["braking_radius_m"] - goal["radius_m"]
-    proximity = (1 - remaining / span).clamp_min(0.)
+    proximity = ((goal["braking_radius_m"] - distance) / span).clamp(0, 1)
     # Allow steering and forward travel on approach. At the boundary both
     # allowances equal the actual limits used by the continuous hold timer.
     allowed_speed = goal["max_speed_m_s"] + .8 * remaining
@@ -212,6 +212,12 @@ class PursuitStages:
                     speed_match = (speed_match - outward).clamp(-1, 1)
                 # A reverse approach cannot earn forward-speed credit.
                 speed_match = torch.minimum(speed_match, (speed / desired.clamp_min(.01)).clamp(-1, 1))
+                brake_radius = stationary.get("braking_radius_m")
+                if brake_radius is not None:
+                    # Fade only positive speed tracking. Keep overspeed penalties
+                    # and the independent credits for turning, braking and holding.
+                    speed_gate = ((radius - brake_radius) / max(1. - brake_radius, .1)).clamp(0, 1)
+                    speed_match = torch.where(speed_match > 0, speed_match * speed_gate, speed_match)
                 movement = torch.where(inside, torch.where(stopped & new_hold, 1., -1.),
                                        torch.where(angle > math.pi / 2, turning - 1, speed_match))
                 direction = torch.where(inside, 0., turn)
@@ -221,7 +227,7 @@ class PursuitStages:
                     motion = planar_speed + .2 * yaw_rate
                     braking = ((self.previous_motion - motion) / env.step_dt).clamp(-1, 1)
                     if self.adaptive_reach == "return_v4":
-                        near = ~inside & (radius <= .35) & (path.approach_speed > desired)
+                        near = ~inside & (radius <= (brake_radius or .35)) & (path.approach_speed > desired)
                         # Reward actual deceleration only while closing too fast.
                         movement = torch.where(near, torch.maximum(movement, braking), movement)
                         self.braking = (near | (inside & ~holding)) & (braking > .01)
@@ -236,7 +242,7 @@ class PursuitStages:
                                for name, value in raw.items()}
                 self.groups["movement"] += delta * movement.clamp(-1, 1)
                 if self.far_speed_reward_boost:
-                    distance_gate = ((radius - .35) / .65).clamp(0, 1)
+                    distance_gate = speed_gate if brake_radius is not None else ((radius - .35) / .65).clamp(0, 1)
                     closing = (path.approach_speed / .85).clamp(0, 1)
                     bonus = self.groups["movement"].clamp_min(0) * closing * distance_gate
                     self.groups["movement"] += self.far_speed_reward_boost * bonus
