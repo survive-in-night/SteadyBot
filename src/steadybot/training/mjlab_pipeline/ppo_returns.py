@@ -58,6 +58,15 @@ def masked_returns(st, valid, bootstrap, gamma, lam, per_batch):
 class SteadyBotPPO(PPO):
     pass_heads = None
 
+    def enable_world_replay(self, capture=True):
+        from .ppo_replay import ReplayGraph
+        self.world_replay = True
+        self.compact_rollout = True
+        self.initial_context = None
+        cuda = torch.device(self.device).type == "cuda"
+        self.critic_stream = torch.cuda.Stream(device=self.device) if cuda else None
+        self.replay_graph = ReplayGraph() if cuda and capture else None
+
     def enable_compact_rollout(self):
         self.compact_rollout = True
         self.initial_context = None
@@ -117,7 +126,7 @@ class SteadyBotPPO(PPO):
         return clean_rows(actions, self.input_valid)
 
     def process_env_step(self, obs, rewards, dones, extras):
-        if getattr(self, "replay_initial_context", False):
+        if getattr(self, "replay_initial_context", False) and not getattr(self, "compact_rollout", False):
             actor_state, critic_state = self.transition.hidden_states
             if critic_state is not None:
                 raise ValueError("Initial-context replay requires a feedforward critic")
@@ -190,6 +199,46 @@ class SteadyBotPPO(PPO):
         result["excluded_transitions"] = excluded
         return result
 
+    def _gradients(self, b, head, keep, packed):
+        if packed:
+            self.actor.replay_worlds(b.observations, b.context, b.dones)
+            predictions = self.critic(b.observations)
+        else:
+            self.actor(b.observations, masks=b.masks, hidden_state=b.hidden_states[0], stochastic_output=True)
+            predictions = self.critic(b.observations, masks=b.masks, hidden_state=b.hidden_states[1])
+        def select(x):
+            if isinstance(head, torch.Tensor):
+                return x.index_select(-1, head)
+            return x[..., head:head + 1]
+        log_prob = self.actor.get_output_log_prob(b.actions)[keep]
+        entropy = self.actor.output_entropy[keep].mean()
+        values = select(predictions)[keep]
+        old_values, targets = select(b.values)[keep], select(b.returns)[keep]
+        advantage = select(b.advantages).squeeze(-1)[keep]
+        if self.normalize_advantage_per_mini_batch:
+            advantage = standardize(advantage)
+        kl = entropy.new_zeros(())
+        if self.desired_kl is not None:
+            with torch.no_grad():
+                kl = self.actor.get_kl_divergence(
+                    tuple(p[keep] for p in b.old_distribution_params),
+                    tuple(p[keep] for p in self.actor.output_distribution_params)).mean()
+        ratio = (log_prob - b.old_actions_log_prob[..., 0][keep]).exp()
+        clip = ((ratio.detach() - 1).abs() > self.clip_param).float().mean()
+        surrogate = torch.maximum(-advantage * ratio, -advantage * ratio.clamp(
+            1 - self.clip_param, 1 + self.clip_param)).mean()
+        error = (values - targets).square()
+        if self.use_clipped_value_loss:
+            clipped = old_values + (values - old_values).clamp(-self.clip_param, self.clip_param)
+            error = torch.maximum(error, (clipped - targets).square())
+        value_loss = error.mean()
+        loss = surrogate + self.value_loss_coef * value_loss - self.entropy_coef * entropy
+        self.optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        for model in (self.actor, self.critic):
+            torch.nn.utils.clip_grad_norm_(model.parameters(), self.max_grad_norm)
+        return torch.stack((kl, clip, value_loss.detach(), surrogate.detach(), entropy.detach()))
+
     def _update_filtered(self):
         # Preserve sequence-shaped model inputs for BPTT. Select loss rows
         # after unpadding, using the same time/world order as stored actions.
@@ -205,9 +254,23 @@ class SteadyBotPPO(PPO):
         kl_sum = clip_sum = 0.
         kl_batches = 0
         initial_context = self.initial_context if getattr(self, "replay_initial_context", False) else None
+        packed = getattr(self, "world_replay", False) and st.num_envs % self.num_mini_batches == 0
+        if packed:
+            from .ppo_replay import world_batches
+            if self.replay_graph is not None:
+                self.replay_graph.refresh_buffers(self)
+            if initial_context is None:
+                initial_context = st.actions.new_zeros(32, st.num_envs, self.actor.width + 1)
+            context_at_start = initial_context
+            def generator(batches, epochs):
+                return world_batches(st, context_at_start, batches, epochs)
+            initial_context = None
         if initial_context is not None:
             # rsl_rl packs trajectories in world-major, then time-major order.
             segments = st.dones[:-1, :, 0].sum(0).long() + 1
+        # Advantages are fixed across all PPO epochs. Check once per rollout
+        # rather than synchronizing CUDA on every boolean gather in each loss.
+        all_finite = bool(torch.isfinite(st.advantages).all())
         for batch_index, b in enumerate(generator(self.num_mini_batches, self.num_learning_epochs)):
             epoch = batch_index // self.num_mini_batches
             if initial_context is not None:
@@ -220,59 +283,45 @@ class SteadyBotPPO(PPO):
                 context[:, first] = initial_context[:, start:stop]
                 b.hidden_states = (context, None)
             head = self.pass_heads[epoch] if self.pass_heads is not None else 0
-            column = slice(head, head + 1)
-            keep = torch.isfinite(b.advantages[..., head])
-            if not keep.any():
-                continue
-            self.actor(b.observations, masks=b.masks, hidden_state=b.hidden_states[0], stochastic_output=True)
-            log_prob = self.actor.get_output_log_prob(b.actions)[keep]
-            entropy = self.actor.output_entropy[keep].mean()
-            values = self.critic(b.observations, masks=b.masks, hidden_state=b.hidden_states[1])[..., column][keep]
-            old_values, targets = b.values[..., column][keep], b.returns[..., column][keep]
-            advantage = b.advantages[..., head][keep]
-            if self.normalize_advantage_per_mini_batch:
-                advantage = standardize(advantage)
+            keep = slice(None)
+            if not all_finite:
+                # Share the same time/world indices across all loss terms.
+                keep = torch.isfinite(b.advantages[..., head]).nonzero(as_tuple=True)
+                if not keep[0].numel():
+                    continue
+            if packed and all_finite and self.replay_graph is not None:
+                metrics = self.replay_graph.run(self, b, head)
+            else:
+                metrics = self._gradients(b, head, keep, packed)
+            kl, clip, value_loss, surrogate, entropy = metrics.tolist()
+            clip_sum += clip
             if self.desired_kl is not None:
-                with torch.no_grad():
-                    kl = self.actor.get_kl_divergence(
-                        tuple(p[keep] for p in b.old_distribution_params),
-                        tuple(p[keep] for p in self.actor.output_distribution_params)).mean()
-                    epoch_kl += float(kl)
-                    kl_sum += float(kl)
-                    kl_batches += 1
-                    if self.schedule == "adaptive" and kl > self.desired_kl * 2:
-                        self.learning_rate = max(5e-6 if staged else 1e-5, self.learning_rate / 1.5)
-                    elif self.schedule == "adaptive" and 0 < kl < self.desired_kl / 2:
-                        self.learning_rate = min(getattr(self, "adaptive_lr_ceiling", 5e-5) if staged else 1e-2, self.learning_rate * 1.5)
-                    for group in self.optimizer.param_groups:
-                        group["lr"] = self.learning_rate
-            ratio = (log_prob - b.old_actions_log_prob[..., 0][keep]).exp()
-            clip_sum += float(((ratio.detach() - 1).abs() > self.clip_param).float().mean())
-            surrogate = torch.maximum(-advantage * ratio, -advantage * ratio.clamp(
-                1 - self.clip_param, 1 + self.clip_param)).mean()
-            error = (values - targets).square()
-            if self.use_clipped_value_loss:
-                clipped = old_values + (values - old_values).clamp(-self.clip_param, self.clip_param)
-                error = torch.maximum(error, (clipped - targets).square())
-            value_loss = error.mean()
-            loss = surrogate + self.value_loss_coef * value_loss - self.entropy_coef * entropy
-            self.optimizer.zero_grad()
-            loss.backward()
-            for model in (self.actor, self.critic):
-                torch.nn.utils.clip_grad_norm_(model.parameters(), self.max_grad_norm)
+                epoch_kl += kl
+                kl_sum += kl
+                kl_batches += 1
+                if self.schedule == "adaptive" and kl > self.desired_kl * 2:
+                    self.learning_rate = max(5e-6 if staged else 1e-5, self.learning_rate / 1.5)
+                elif self.schedule == "adaptive" and 0 < kl < self.desired_kl / 2:
+                    self.learning_rate = min(getattr(self, "adaptive_lr_ceiling", 5e-5) if staged else 1e-2, self.learning_rate * 1.5)
+                for group in self.optimizer.param_groups:
+                    group["lr"] = self.learning_rate
             self.optimizer.step()
             count += 1
             if self.pass_heads is not None:
                 key = "optimizer_steps_" + self.objective_names[head]
                 steps_by_head[key] = steps_by_head.get(key, 0) + 1
             for key, value in zip(totals, (value_loss, surrogate, entropy), strict=True):
-                totals[key] += value.detach().item()
+                totals[key] += value
             completed_batches += 1
             if staged and completed_batches == self.num_mini_batches:
                 if epoch_kl/completed_batches > .02:
                     break
                 epoch_kl = 0.
                 completed_batches = 0
+        if packed and all_finite and self.replay_graph is not None and self.replay_graph.graph is not None:
+            # Graph replay doesn't replace the Python distribution from rollout.
+            # Refresh its std view after Adam so logging sees the current weights.
+            self.actor.distribution.update(self.replay_graph.mean)
         st.clear()
         return {**{key: value / max(1, count) for key, value in totals.items()},
                 "optimizer_steps":count, "policy_kl": kl_sum / max(1, kl_batches),

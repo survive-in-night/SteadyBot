@@ -53,6 +53,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         # Within a rollout this actor starts each new episode with zero valid
         # context. Only the initial context of each world is needed for replay.
         self.alg.replay_initial_context = (program or {}).get("adaptive_reach_rewards") in ("hold_v3", "return_v4")
+        replay = os.getenv("STEADYBOT_PPO_REPLAY", "graph")
+        if (self.alg.replay_initial_context and self.alg.staged_pursuit
+                and hasattr(self.alg.actor, "replay_worlds") and not self.alg.critic.is_recurrent
+                and replay in ("graph", "eager")):
+            self.alg.enable_world_replay(capture=replay == "graph")
+            print("[PPO] Reset-aware world replay", replay, flush=True)
         if self.compute and (program or {}).get("family") == "stand" and self.alg.actor.is_recurrent and not self.alg.critic.is_recurrent:
             self.alg.enable_compact_rollout()
         # Match the saved 150-iteration ReachPoint reference before the

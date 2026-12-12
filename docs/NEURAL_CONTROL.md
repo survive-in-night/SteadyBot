@@ -202,6 +202,29 @@ and marked uncalibrated. `handler=neural` never invokes PID; the independent PID
 handler merely holds the new common drive at zero until a dedicated PID roll
 controller is designed.
 
+## ReachPoint PPO on CUDA
+
+ReachPoint A and B run the actor and critic on separate CUDA streams during
+collection. PPO keeps one column per world. After a reset, the attention mask
+blocks all tokens from earlier episodes, including the initial rollout history.
+This avoids padding short episodes to the full rollout length.
+
+Set `STEADYBOT_PPO_REPLAY` before launching training to compare execution modes.
+
+| Value | Execution |
+| --- | --- |
+| `graph` (default) | Capture forward, loss, backward and gradient clipping after three warm-up mini-batches on CUDA. |
+| `eager` | Keep the same world layout and parallel collection without graph capture. |
+| `reference` | Use the padded trajectory generator and sequential collection. |
+
+Look for `[PPO] CUDA graph captured` in the training log. Rollouts containing
+invalid advantages use eager filtering. Adam, adaptive learning rates and KL
+stopping stay outside the graph. The selected critic output follows the
+scenario's pass order. This setting is independent of `STEADYBOT_TRANSFORMER_CACHE`,
+which controls rollout inference. Switching modes does not require migrating
+checkpoints. Replay no longer samples unused actions, so random sequences can
+diverge from the reference run.
+
 ## Recurrent Transformer for standing
 
 From the repository root, train with Viser and a 1.5-second recovery period:

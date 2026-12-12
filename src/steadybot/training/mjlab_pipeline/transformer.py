@@ -16,7 +16,7 @@ class AttentionBlock(nn.Module):
         self.ff = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 2 * width), nn.GELU(), nn.Linear(2 * width, width))
         self.relative_bias = nn.Parameter(torch.zeros(self.heads, 17))
 
-    def forward(self, tokens, past, valid):
+    def forward(self, tokens, past, valid, same_episode=None):
         # Both replay and inference use the same causal 16-step window.
         context = torch.cat((past, tokens), dim=0)
         q, k, v = self.qkv(self.norm(context)).reshape(context.size(0), -1, self.heads, 48).permute(1, 2, 0, 3).chunk(3, -1)
@@ -24,6 +24,8 @@ class AttentionBlock(nn.Module):
         age = time - torch.arange(context.size(0), device=tokens.device)
         available = torch.cat((valid, torch.ones_like(tokens[:, :, 0], dtype=torch.bool)), 0)
         mask = (age >= 0) & (age <= 16) & available.T[:, None, None, :]
+        if same_episode is not None:
+            mask = mask & same_episode
         scores = q[:, :, 16:] @ k.transpose(-2, -1) * 0.25
         scores = scores + self.relative_bias[:, age.clamp(0, 16)]
         attended = (scores.masked_fill(~mask, -1e9).softmax(-1) @ v).permute(2, 0, 1, 3).flatten(2)
@@ -114,14 +116,26 @@ class RecurrentTransformer(MLPModel):
         cache.warmed = True
         return output
 
-    def sequence(self, observations, memory, lengths):
+    def replay_worlds(self, obs, state, dones):
+        """Replay the original time/world grid without padding after resets."""
+        x = super().get_latent(obs)
+        memory = state[..., :self.width].reshape(2, 16, x.size(1), self.width)
+        # A terminal action still sees its own episode. The next token starts
+        # a new one and cannot attend to either the old tokens or rollout memory.
+        episodes = torch.nn.functional.pad(dones[:-1, :, 0].T, (17, 0)).cumsum(1)
+        same = episodes[:, None, 16:, None] == episodes[:, None, None, :]
+        tokens, _, _ = self.sequence(x, memory, state[0, :, self.width], same)
+        self.distribution.update(self.mlp(tokens))
+        # PPO scores the actions in storage. Sampling again would synchronize CUDA.
+
+    def sequence(self, observations, memory, lengths, same_episode=None):
         tokens = self.embedding(observations)
         valid = torch.arange(16, device=tokens.device)[:, None] >= 16 - lengths
         next_memory = []
         for i, block in enumerate(self.blocks):
             past = memory[i]
             next_memory.append(torch.cat((past, tokens), 0)[-16:])
-            tokens = block(tokens, past, valid)
+            tokens = block(tokens, past, valid, same_episode)
         return tokens, torch.stack(next_memory), (lengths + observations.size(0)).clamp(max=16)
 
     def get_latent(self, obs, masks=None, hidden_state=None):

@@ -150,7 +150,9 @@ def test_graph_rollout_replays_with_gradients_after_weight_update():
         model.cache_backend = "reference"
         torch.testing.assert_close(fast, model(obs[0]), atol=.002, rtol=.002)
 
-def test_start_context_replay_matches_dense_ppo_across_world_resets():
+@pytest.mark.parametrize("world_replay", [False, True])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_start_context_replay_matches_dense_ppo_across_world_resets(world_replay, invalid):
     from rsl_rl.models import MLPModel
     from rsl_rl.storage import RolloutStorage
     from steadybot.training.mjlab_pipeline.ppo_returns import SteadyBotPPO
@@ -164,9 +166,12 @@ def test_start_context_replay_matches_dense_ppo_across_world_resets():
             distribution_cfg={"class_name": "GaussianDistribution", "init_std": .2})
         critic = MLPModel(obs, groups, "critic", 1, hidden_dims=[8])
         storage = RolloutStorage("rl", 4, 6, obs, [2])
-        algo = SteadyBotPPO(actor, critic, storage, num_learning_epochs=2, num_mini_batches=2)
+        algo = SteadyBotPPO(actor, critic, storage, num_learning_epochs=2, num_mini_batches=2,
+                            learning_rate=3e-5 if world_replay else 1e-3)
         algo.staged_pursuit = True
         algo.replay_initial_context = compact
+        if compact and world_replay:
+            algo.enable_world_replay()
         with torch.inference_mode():
             for _ in range(3):
                 actor(obs)
@@ -174,12 +179,83 @@ def test_start_context_replay_matches_dense_ppo_across_world_resets():
                 algo.act(obs)
                 done = torch.tensor([t == 1, False, t in (0, 3), t == 5])
                 obs = TensorDict({"actor": torch.randn(4, 9)}, batch_size=[4])
-                algo.process_env_step(obs, torch.randn(4), done, {})
+                extras = {"invalid_physics": done & invalid}
+                algo.process_env_step(obs, torch.randn(4), done, extras)
             algo.compute_returns(obs)
         algo.update()
         if compact:
             assert storage.saved_hidden_state_a is None
-        return actor.state_dict()
+        return actor.state_dict(), critic.state_dict()
     dense, compact = train(False), train(True)
-    for name in dense:
-        torch.testing.assert_close(compact[name], dense[name], rtol=2e-5, atol=2e-6)
+    torch.testing.assert_close(compact, dense, rtol=2e-5, atol=2e-6)
+
+
+def test_world_replay_matches_padded_log_probs_and_gradients():
+    torch.manual_seed(12)
+    torch.set_num_threads(1)
+    x = torch.randn(24, 4, 9)
+    obs = TensorDict({"actor": x}, batch_size=(24, 4))
+    actor = RecurrentTransformer(obs[0], {"actor": ["actor"]}, "actor", 2, hidden_dims=[8],
+        distribution_cfg={"class_name": "GaussianDistribution", "init_std": .2})
+    dones = torch.zeros(24, 4, 1, dtype=torch.uint8)
+    dones[[0, 1, 7, 23], 1] = 1
+    dones[14, 3] = 1
+    state = torch.randn(32, 4, actor.width + 1)
+    state[0, :, -1] = torch.tensor([16, 8, 0, 4])
+    actions = torch.randn(24, 4, 2)
+    padded, masks = split_and_pad_trajectories(obs, dones)
+    context = state.new_zeros(32, masks.size(1), actor.width + 1)
+    context[:, [0, 1, 5, 6]] = state
+    actor(padded, masks=masks, hidden_state=context, stochastic_output=True)
+    expected = actor.get_output_log_prob(actions)
+    gradients = torch.autograd.grad(expected.mean(), tuple(actor.parameters()))
+    actor.replay_worlds(obs, state, dones)
+    actual = actor.get_output_log_prob(actions)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(torch.autograd.grad(actual.mean(), tuple(actor.parameters())), gradients)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA PPO replay")
+def test_graph_replay_matches_eager_across_filtered_rollout():
+    from types import SimpleNamespace
+    from rsl_rl.storage import RolloutStorage
+    from steadybot.training.mjlab_pipeline.ppo_returns import ObjectiveCritic, ObjectivePPO
+
+    def train(capture):
+        torch.manual_seed(48)
+        obs = TensorDict({"actor": torch.randn(8, 9, device="cuda")}, batch_size=[8], device="cuda")
+        groups = {"actor": ["actor"], "critic": ["actor"]}
+        actor = RecurrentTransformer(obs, groups, "actor", 2, hidden_dims=[8],
+            distribution_cfg={"class_name": "GaussianDistribution", "init_std": .2}).cuda()
+        actor.cache_backend = "graph"
+        critic = ObjectiveCritic(obs, groups, "critic", 1, hidden_dims=[8], objectives=2,
+                                 obs_normalization=True).cuda()
+        storage = RolloutStorage("rl", 8, 6, obs, [2], device="cuda")
+        algo = ObjectivePPO(actor, critic, storage, num_learning_epochs=4, num_mini_batches=2,
+                            learning_rate=2e-5, device="cuda")
+        rates = torch.zeros(8, 2, device="cuda")
+        manager = SimpleNamespace(active_terms=["a", "b"], _step_reward=rates, _scale_by_dt=True)
+        algo.configure_objectives(SimpleNamespace(reward_manager=manager, step_dt=.02),
+                                  {"x": ["a"], "y": ["b"]}, ["x", "x", "y", "y"])
+        algo.staged_pursuit = algo.replay_initial_context = True
+        algo.enable_world_replay(capture=capture)
+        for i in range(4):
+            with torch.inference_mode():
+                for t in range(6):
+                    algo.act(obs)
+                    rates.normal_()
+                    done = (torch.arange(8, device="cuda") == t)
+                    obs = TensorDict({"actor": torch.randn(8, 9, device="cuda") + i},
+                                     batch_size=[8], device="cuda")
+                    algo.process_env_step(obs, rates.sum(1) * .02, done, {"invalid_physics": done & (i == 1)})
+                algo.compute_returns(obs)
+            stats = algo.update()
+            with torch.no_grad():
+                actor.distribution.std_param.clamp_(min=.07)
+            assert torch.isfinite(actor.output_std.mean())
+            assert stats["optimizer_steps_x"] == stats["optimizer_steps_y"] == 4
+        if capture:
+            assert algo.replay_graph.graph is not None
+        return actor.state_dict(), critic.state_dict(), stats
+
+    torch.testing.assert_close(train(False), train(True), rtol=2e-5, atol=2e-6)
