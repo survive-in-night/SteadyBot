@@ -6,6 +6,12 @@ import torch
 from .follow_point import reach_speed_profile
 
 
+def height_cost(height, goal):
+    # Allow 1 cm of suspension travel. Bound the loss during falls.
+    error = ((height - goal["height_target_m"]).abs() - .01).clamp_min(0)
+    return goal["height_penalty"] * (error / .04).clamp_max(1).square()
+
+
 def stopping_cost(distance, speed, yaw_rate, goal):
     """Penalize circling even if radial speed matches the approach command."""
     remaining = (distance - goal["radius_m"]).clamp_min(0.)
@@ -17,7 +23,7 @@ def stopping_cost(distance, speed, yaw_rate, goal):
     allowed_yaw = goal["max_yaw_rate_rad_s"] + 1.05 * (1 - proximity)
     excess_speed = ((speed - allowed_speed) / .4).clamp(0, 1)
     excess_yaw = ((yaw_rate.abs() - allowed_yaw) / 2.5).clamp(0, 1)
-    return proximity * (.35 * excess_speed + .65 * excess_yaw)
+    return goal.get("stopping_multiplier", 1.) * proximity * (.35 * excess_speed + .65 * excess_yaw)
 
 
 def alignment_cost(error, velocity, bearing, distance, goal):
@@ -266,6 +272,8 @@ class PursuitStages:
                 self.groups = {name: self.weights[name][self.stage - 1] * value.clamp(-1, 1)
                                for name, value in raw.items()}
                 self.groups["movement"] += delta * movement.clamp(-1, 1)
+                if "height_penalty" in stationary:
+                    self.groups["balance"] -= height_cost(data.root_link_pos_w[:, 2], stationary)
                 if self.far_speed_reward_boost:
                     distance_gate = speed_gate if brake_radius is not None else ((radius - .35) / .65).clamp(0, 1)
                     closing = (path.approach_speed / .85).clamp(0, 1)

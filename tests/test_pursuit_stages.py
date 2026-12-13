@@ -21,6 +21,7 @@ def test_split_tracking_rewards_slow_final_approach_without_balance(mix):
     angular[:, 2] = torch.tensor([.39, .39, 0., .39, 0., .39, .1])
     data = SimpleNamespace(heading_w=z + torch.deg2rad(torch.tensor(16.)),
                            projected_gravity_b=torch.stack((z, z, z - 1), 1),
+                           root_link_pos_w=torch.stack((z, z, z + .235), 1),
                            root_link_lin_vel_w=velocity, root_link_lin_vel_b=velocity,
                            root_link_ang_vel_b=angular)
     env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)}, step_dt=.02,
@@ -66,9 +67,19 @@ def test_stopping_cost_allows_braking_and_penalizes_orbit_in_both_directions():
     speed = torch.tensor([.08, .14, .9, .31, .31, .31, .27, .27])
     yaw = torch.tensor([.25, .4, 3., 2.64, -2.64, 0., 2.7, 0.])
     cost = stopping_cost(distance, speed, yaw, goal)
+    torch.testing.assert_close(cost, 2 * stopping_cost(distance, speed, yaw, dict(goal, stopping_multiplier=1)))
     assert not cost[:3].any()
     assert cost[3] == cost[4] and cost[3] > cost[5] > 0
     assert cost[3] > cost[6] > cost[7] > 0
+
+
+def test_reach_height_cost():
+    from steadybot.training.mjlab_pipeline.pursuit_stages import height_cost
+
+    goal = load_scenario_program(Path("modes/reach_point_split/scenario.json")).document["stationary_target"]
+    costs = height_cost(torch.tensor([.235, .229, .205, .189, .10]), goal)
+    assert not costs[:2].any()
+    assert 0 < costs[2] < costs[3] < costs[4] == .35
 
 
 def test_pursuit_groups_rank_approach_idle_retreat_and_turn():
@@ -179,6 +190,7 @@ def test_reach_trajectories_and_mastery(initial_mix):
     vel = torch.zeros(6, 3)
     gravity = torch.stack((zero, zero, zero - 1), dim=1)
     data = SimpleNamespace(heading_w=zero.clone(), projected_gravity_b=gravity,
+                           root_link_pos_w=torch.stack((zero, zero, zero + .235), 1),
                            root_link_lin_vel_b=vel, root_link_lin_vel_w=vel,
                            root_link_ang_vel_b=torch.zeros_like(vel))
     env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)}, step_dt=.02,
