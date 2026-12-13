@@ -115,7 +115,9 @@ def randomize_scenario_worlds(
     model.geom_quat[env_grid, geom_grid] = rotation
     model.geom_friction[env_grid, geom_grid] = friction
 
-    counters = getattr(env, "steadybot_episode_counters", torch.zeros(env.num_envs, device=env.device, dtype=torch.long))
+    counters = getattr(env, "steadybot_episode_counters", None)
+    if counters is None:
+        counters = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
     counters[ids] += 1
     env.steadybot_episode_counters = counters
     if not hasattr(env, "steadybot_finished_phase"):
@@ -124,22 +126,32 @@ def randomize_scenario_worlds(
     if hasattr(env, "steadybot_phase_index"):
         env.steadybot_finished_phase[ids] = env.steadybot_phase_index[ids]
         env.steadybot_finished_scenario[ids] = env.steadybot_scenario_ids[ids]
-    scenario_ids = getattr(env, "steadybot_scenario_ids", torch.zeros(env.num_envs, device=env.device, dtype=torch.long))
-    parameters = getattr(env, "steadybot_task_parameters", torch.zeros((env.num_envs, 8), device=env.device))
+    if not hasattr(env, "steadybot_scenario_ids"):
+        env.steadybot_scenario_ids = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
+    scenario_ids = env.steadybot_scenario_ids
+    if not hasattr(env, "steadybot_task_parameters"):
+        env.steadybot_task_parameters = torch.zeros((env.num_envs, 8), device=env.device)
+    parameters = env.steadybot_task_parameters
     scenarios = _runtime_scenarios(program_document)
     difficulty = getattr(env, "steadybot_curriculum_level", 1.0)
 
     if not hasattr(env, "steadybot_episode_difficulty"):
         env.steadybot_episode_difficulty = torch.ones(env.num_envs, device=env.device)
     env.steadybot_episode_difficulty[ids] = difficulty
-    scenario_weights = [float(s.get("weight", 1.0)) for s in scenarios]
-    draws = uniform_batch(env, ids, counters[ids], 410, 0.0, sum(scenario_weights))
-    scenario_ids[ids] = torch.bucketize(draws, cumulative).clamp_(max=len(scenarios) - 1)
+    if len(scenarios) == 1:
+        # Counter-based random streams don't depend on skipped draws. Avoid
+        # a dynamic GPU gather for the common single-scenario reset.
+        scenario_ids[ids] = 0
+        subsets = [ids]
+    else:
+        scenario_weights = [float(s.get("weight", 1.0)) for s in scenarios]
+        draws = uniform_batch(env, ids, counters[ids], 410, 0.0, sum(scenario_weights))
+        scenario_ids[ids] = torch.bucketize(draws, cumulative).clamp_(max=len(scenarios) - 1)
+        assigned = scenario_ids[ids]
+        subsets = [ids[assigned == index] for index in range(len(scenarios))]
     parameters[ids] = 0.0
     parameters[ids, 0] = scenario_ids[ids].float()
 
-    assigned = scenario_ids[ids]
-    subsets = [ids[assigned == index] for index in range(len(scenarios))]
     for selected_ids, scenario in zip(subsets, scenarios, strict=True):
         if selected_ids.numel() == 0:
             continue
@@ -204,14 +216,21 @@ def randomize_scenario_worlds(
                     parameters[worlds, parameter_cursor:parameter_cursor + count] = size[:, 2].view(-1, repeat)[:, :count]
             parameter_cursor += repeat
 
-    size = model.geom_size[env_grid, geom_grid]
-    model.geom_rbound[env_grid, geom_grid] = torch.linalg.vector_norm(size, dim=-1)
-    model.geom_aabb[env_grid, geom_grid, 0] = 0.0
-    model.geom_aabb[env_grid, geom_grid, 1] = size
+    if "terrain_seed" in program_document:
+        model.geom_pos[env_grid, geom_grid] = 0.
+        if not hasattr(env, "land_sizes"):
+            env.land_sizes = torch.as_tensor(env.sim.mj_model.geom_size, device=env.device, dtype=model.geom_size.dtype)
+        model.geom_size[env_grid, geom_grid] = env.land_sizes[geom_grid]
+    else:
+        size = model.geom_size[env_grid, geom_grid]
+        model.geom_rbound[env_grid, geom_grid] = torch.linalg.vector_norm(size, dim=-1)
+        model.geom_aabb[env_grid, geom_grid, 0] = 0.0
+        model.geom_aabb[env_grid, geom_grid, 1] = size
     env.steadybot_scenario_ids = scenario_ids
     env.steadybot_scenario_program = program_document
     env.steadybot_task_parameters = parameters
-    env.steadybot_phase_index = getattr(env, "steadybot_phase_index", torch.zeros(env.num_envs, device=env.device, dtype=torch.long))
+    if not hasattr(env, "steadybot_phase_index"):
+        env.steadybot_phase_index = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
     env.steadybot_phase_index[ids] = 0
     if not hasattr(env, "steadybot_phase_hold"):
         env.steadybot_phase_last_step = torch.full_like(env.steadybot_phase_index, -1)
@@ -220,29 +239,23 @@ def randomize_scenario_worlds(
     env.steadybot_phase_last_step[ids] = -1
     env.steadybot_phase_hold[ids] = 0
     env.steadybot_course_complete[ids] = False
-    env.steadybot_collapse_steps = getattr(
-        env,
-        "steadybot_collapse_steps",
-        torch.zeros(env.num_envs, device=env.device, dtype=torch.long),
-    )
+    if not hasattr(env, "steadybot_collapse_steps"):
+        env.steadybot_collapse_steps = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
     env.steadybot_collapse_steps[ids] = 0
     reset_standing_time(env, ids)
-    env.steadybot_phase_start_step = getattr(env, "steadybot_phase_start_step", torch.zeros(env.num_envs, device=env.device, dtype=torch.long))
+    if not hasattr(env, "steadybot_phase_start_step"):
+        env.steadybot_phase_start_step = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
     # MJLab clears episode_length_buf *after* reset events return.
     env.steadybot_phase_start_step[ids] = 0
     env.steadybot_dsl_geom_ids = geom_ids
-    origins = getattr(
-        env,
-        "steadybot_dsl_geom_origins",
-        torch.zeros((env.num_envs, len(geom_ids), 3), device=env.device),
-    )
+    if not hasattr(env, "steadybot_dsl_geom_origins"):
+        env.steadybot_dsl_geom_origins = torch.zeros((env.num_envs, len(geom_ids), 3), device=env.device)
+    origins = env.steadybot_dsl_geom_origins
     origins[ids] = model.geom_pos[env_grid, geom_grid]
     env.steadybot_dsl_geom_origins = origins
-    quat_origins = getattr(
-        env,
-        "steadybot_dsl_geom_quat_origins",
-        torch.zeros((env.num_envs, len(geom_ids), 4), device=env.device),
-    )
+    if not hasattr(env, "steadybot_dsl_geom_quat_origins"):
+        env.steadybot_dsl_geom_quat_origins = torch.zeros((env.num_envs, len(geom_ids), 4), device=env.device)
+    quat_origins = env.steadybot_dsl_geom_quat_origins
     quat_origins[ids] = model.geom_quat[env_grid, geom_grid]
     env.steadybot_dsl_geom_quat_origins = quat_origins
     for index, binding in getattr(env, "steadybot_motion_bindings", {}).items():
@@ -268,14 +281,10 @@ def randomize_scenario_worlds(
     motion_start[ids] = -1
     env.steadybot_motion_start_step = motion_start
     event_slots = max(len(sc["phases"]) for sc in scenarios) * 16
-    env.steadybot_event_fired = getattr(
-        env, "steadybot_event_fired",
-        torch.zeros((env.num_envs, event_slots), device=env.device, dtype=torch.bool),
-    )
-    env.steadybot_event_trigger_s = getattr(
-        env, "steadybot_event_trigger_s",
-        torch.full((env.num_envs, event_slots), float("inf"), device=env.device),
-    )
+    if not hasattr(env, "steadybot_event_fired"):
+        env.steadybot_event_fired = torch.zeros((env.num_envs, event_slots), device=env.device, dtype=torch.bool)
+    if not hasattr(env, "steadybot_event_trigger_s"):
+        env.steadybot_event_trigger_s = torch.full((env.num_envs, event_slots), float("inf"), device=env.device)
     env.steadybot_event_fired[ids] = False
     env.steadybot_event_trigger_s[ids] = float("inf")
     for selected_ids, scenario in zip(subsets, scenarios, strict=True):
@@ -530,7 +539,8 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
     floors = []
     samples = {}
     for sid, scenario in enumerate(scenarios):
-        rows = (subset_scenarios == sid).nonzero().flatten()
+        rows = (torch.arange(ids.numel(), device=ids.device) if len(scenarios) == 1
+                else (subset_scenarios == sid).nonzero().flatten())
         if not rows.numel():
             continue
         selected = ids[rows]
@@ -552,7 +562,7 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
         if floor is not None:
             geom = env._steadybot_reset_topology[3][f"dsl_{scenario['id']}_{floor}"]
             top = env.sim.model.geom_pos[selected, geom, 2] + env.sim.model.geom_size[selected, geom, 2]
-            floors.append((rows, top))
+            floors.append((rows, torch.zeros_like(top) if 'terrain_seed' in program_document else top))
     positions = defaults[:, :3] + pose[:, :3] + env.scene.env_origins[ids]
     angles = torch.deg2rad(pose[:, 3:])
     orientations = quat_mul(defaults[:, 3:7], quat_from_euler_xyz(*angles.unbind(-1)))
@@ -565,14 +575,14 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
         worlds = ids[rows]
         lowest = env.steadybot_wheel_kinematics.lowest_point(env.sim.data.qpos, worlds, orientations[rows])
         positions[rows, 2] = env.scene.env_origins[worlds, 2] + tops - lowest + pose[rows, 2]
+    if "terrain_seed" in program_document:
+        from .terrain import spawn
+        spawn(env, ids, positions)
     asset.write_root_link_pose_to_sim(torch.cat((positions, orientations), dim=-1), env_ids=ids)
     asset.write_root_link_velocity_to_sim(defaults[:, 7:13] + velocity, env_ids=ids)
-    starts = getattr(
-        env, "steadybot_episode_start_root_pos",
-        torch.zeros((env.num_envs, 3), device=env.device),
-    )
-    starts[ids] = positions
-    env.steadybot_episode_start_root_pos = starts
+    if not hasattr(env, "steadybot_episode_start_root_pos"):
+        env.steadybot_episode_start_root_pos = torch.zeros((env.num_envs, 3), device=env.device)
+    env.steadybot_episode_start_root_pos[ids] = positions
     if program_document.get("id") == "follow-point-v1":
         from .follow_point import Pursuit
         if not hasattr(env, "pursuit"):

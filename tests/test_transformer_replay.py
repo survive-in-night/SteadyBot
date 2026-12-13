@@ -247,7 +247,10 @@ def test_graph_replay_matches_eager_across_filtered_rollout():
                     done = (torch.arange(8, device="cuda") == t)
                     obs = TensorDict({"actor": torch.randn(8, 9, device="cuda") + i},
                                      batch_size=[8], device="cuda")
-                    algo.process_env_step(obs, rates.sum(1) * .02, done, {"invalid_physics": done & (i == 1)})
+                    # Exercise both graph -> filtered and filtered -> graph
+                    # within one epoch, including reuse of captured gradients.
+                    bad = done & (((i == 1) & (t == 1)) | ((i == 2) & (t == 5)))
+                    algo.process_env_step(obs, rates.sum(1) * .02, done, {"invalid_physics": bad})
                 algo.compute_returns(obs)
             stats = algo.update()
             with torch.no_grad():
@@ -259,3 +262,24 @@ def test_graph_replay_matches_eager_across_filtered_rollout():
         return actor.state_dict(), critic.state_dict(), stats
 
     torch.testing.assert_close(train(False), train(True), rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA masked returns")
+@pytest.mark.parametrize("per_batch", [True, False])
+def test_masked_returns_match_cpu(per_batch):
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.ppo_returns import masked_returns
+    torch.manual_seed(413)
+    shape = (96, 128, 1)
+    values, rewards = torch.randn(shape), torch.randn(shape)
+    valid = torch.rand(shape) > .06
+    valid[:, 1] = False
+    dones = (torch.rand(shape) < .07).byte()
+    bootstrap = torch.randn(128, 1)
+    def run(device):
+        st = SimpleNamespace(values=values.to(device), rewards=rewards.to(device),
+                             dones=dones.to(device), returns=torch.empty(shape, device=device),
+                             advantages=torch.empty(shape, device=device))
+        masked_returns(st, valid.to(device), bootstrap.to(device), .99, .95, per_batch)
+        return st.returns.cpu(), st.advantages.cpu()
+    torch.testing.assert_close(run("cuda"), run("cpu"), equal_nan=True, atol=5e-6, rtol=1e-5)

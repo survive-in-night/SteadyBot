@@ -25,6 +25,32 @@ def _returns(values: wp.array3d(dtype=float), rewards: wp.array3d(dtype=float),
         next_value = value
 
 
+@wp.kernel
+def _masked_gae(values: wp.array3d(dtype=float), rewards: wp.array3d(dtype=float),
+                dones: wp.array3d(dtype=wp.uint8), valid: wp.array3d(dtype=wp.bool),
+                bootstrap: wp.array2d(dtype=float), gamma: float, lam: float,
+                returns: wp.array3d(dtype=float)):
+    world = wp.tid()
+    following = bootstrap[world, 0]
+    tail = float(0.0)
+    for offset in range(values.shape[0]):
+        t = values.shape[0] - 1 - offset
+        # A rejected sample breaks both the bootstrap and the GAE chain.
+        if not valid[t, world, 0]:
+            following = float(0.0)
+            tail = float(0.0)
+            returns[t, world, 0] = 0.0
+        else:
+            if dones[t, world, 0] != wp.uint8(0):
+                following = float(0.0)
+                tail = float(0.0)
+            value = values[t, world, 0]
+            delta = rewards[t, world, 0] + gamma * following - value
+            tail = delta + gamma * lam * tail
+            returns[t, world, 0] = tail + value
+            following = value
+
+
 def finite_rows(*values):
     return torch.stack([x.isfinite().reshape(x.shape[0], -1).all(1) for x in values]).all(0)
 
@@ -39,6 +65,22 @@ def standardize(values):
 
 def masked_returns(st, valid, bootstrap, gamma, lam, per_batch):
     following = torch.nan_to_num(bootstrap)
+    if (st.values.is_cuda and st.values.dtype == st.rewards.dtype == st.returns.dtype
+            == following.dtype == torch.float32 and st.dones.dtype == torch.uint8):
+        wp.launch(_masked_gae, dim=st.values.shape[1], inputs=[
+            wp.from_torch(st.values), wp.from_torch(st.rewards), wp.from_torch(st.dones),
+            wp.from_torch(valid), wp.from_torch(following), gamma, lam, wp.from_torch(st.returns)],
+            stream=wp.stream_from_torch(torch.cuda.current_stream(st.values.device)))
+    else:
+        _masked_reference(st, valid, following, gamma, lam)
+    advantages = (st.returns - st.values)[valid]
+    if advantages.numel() and not per_batch:
+        advantages = standardize(advantages)
+    st.advantages.fill_(float("nan"))
+    st.advantages[valid] = advantages
+
+
+def _masked_reference(st, valid, following, gamma, lam):
     tail = torch.zeros_like(following)
     for t in reversed(range(len(st.rewards))):
         continuing = ~st.dones[t].bool()
@@ -48,11 +90,6 @@ def masked_returns(st, valid, bootstrap, gamma, lam, per_batch):
         tail = torch.where(valid[t], delta + gamma * lam * torch.where(continuing, tail, 0.), 0.)
         st.returns[t] = torch.where(valid[t], tail + st.values[t], 0.)
         following = st.values[t]
-    advantages = (st.returns - st.values)[valid]
-    if advantages.numel() and not per_batch:
-        advantages = standardize(advantages)
-    st.advantages.fill_(float("nan"))
-    st.advantages[valid] = advantages
 
 
 class SteadyBotPPO(PPO):
@@ -270,7 +307,14 @@ class SteadyBotPPO(PPO):
             segments = st.dones[:-1, :, 0].sum(0).long() + 1
         # Advantages are fixed across all PPO epochs. Check once per rollout
         # rather than synchronizing CUDA on every boolean gather in each loss.
-        all_finite = bool(torch.isfinite(st.advantages).all())
+        # World batches repeat in the same order each epoch. Transfer one
+        # small bitmap instead of synchronizing for every gradient call.
+        finite = torch.isfinite(st.advantages)
+        if packed:
+            flags = finite.view(finite.size(0), self.num_mini_batches, -1, finite.size(-1)).all((0, 2)).tolist()
+        else:
+            all_finite = bool(finite.all())
+        used_graph = False
         for batch_index, b in enumerate(generator(self.num_mini_batches, self.num_learning_epochs)):
             epoch = batch_index // self.num_mini_batches
             if initial_context is not None:
@@ -284,13 +328,15 @@ class SteadyBotPPO(PPO):
                 b.hidden_states = (context, None)
             head = self.pass_heads[epoch] if self.pass_heads is not None else 0
             keep = slice(None)
-            if not all_finite:
+            clean = flags[batch_index % self.num_mini_batches][head] if packed else all_finite
+            if not clean:
                 # Share the same time/world indices across all loss terms.
                 keep = torch.isfinite(b.advantages[..., head]).nonzero(as_tuple=True)
                 if not keep[0].numel():
                     continue
-            if packed and all_finite and self.replay_graph is not None:
-                metrics = self.replay_graph.run(self, b, head)
+            used_graph = packed and clean and self.replay_graph is not None
+            if packed and self.replay_graph is not None:
+                metrics = self.replay_graph.run(self, b, head, None if clean else keep)
             else:
                 metrics = self._gradients(b, head, keep, packed)
             kl, clip, value_loss, surrogate, entropy = metrics.tolist()
@@ -318,7 +364,7 @@ class SteadyBotPPO(PPO):
                     break
                 epoch_kl = 0.
                 completed_batches = 0
-        if packed and all_finite and self.replay_graph is not None and self.replay_graph.graph is not None:
+        if used_graph and self.replay_graph.graph is not None:
             # Graph replay doesn't replace the Python distribution from rollout.
             # Refresh its std view after Adam so logging sees the current weights.
             self.actor.distribution.update(self.replay_graph.mean)

@@ -75,7 +75,7 @@ class LiveSnapshotReader:
                 self.session = json.loads(
                     self.session_path.read_text(encoding="utf-8")
                 )
-                if self.session.get("status") in {"starting", "running"}:
+                if self.session.get("status") in {"starting", "running", "evaluating"}:
                     training_pid = int(self.session.get("training_pid", -1))
                     if not _process_alive(training_pid):
                         self.session["status"] = "fault"
@@ -325,15 +325,26 @@ class ViserLiveViewer:
         ]
         for geom_id in self.task_geom_ids:
             self.model.geom_group[geom_id] = 5
+        self.land = None
+        if self.model.nhfield and "land_region" in session["fields"]:
+            from .terrain_view import TerrainView
+            self.land = TerrainView(self.model)
+            # Render local terrain patches separately from the robot meshes.
+            for geom in self.task_geom_ids:
+                self.model.geom_type[geom] = mujoco.mjtGeom.mjGEOM_BOX
+                self.model.geom_dataid[geom] = -1
+                self.model.geom_size[geom] = .0001
+            self.task_geom_ids = []
         self.server = viser.ViserServer(
             port=int(os.getenv("STEADYBOT_LIVE_PORT", "0")) or 8080, label="STEADYBOT LIVE TRAINING"
         )
         self.scene = ViserMujocoScene(
             self.server, self.model, len(session["sample_env_ids"])
         )
-        self.server.scene.add_grid("/studio/floor", width=60, height=60, cell_size=.25,
+        extent = 60 if self.land is None else 512
+        self.server.scene.add_grid("/studio/floor", width=extent, height=extent, cell_size=.25,
             section_size=1., cell_color=(67,77,87), section_color=(101,115,126),
-            plane_color=(41,48,57), plane_opacity=1., position=(0,0,.002), shadow_opacity=.3)
+            plane_color=(41,48,57), plane_opacity=1., position=(0,0,.002 if self.land is None else -.95), shadow_opacity=.3)
         self.server.scene.add_light_hemisphere("/studio/fill", sky_color=(205,222,247), ground_color=(104,98,90), intensity=.65)
         self.scene.camera_tracking_enabled = False
         self.scene.show_only_selected = False
@@ -418,7 +429,6 @@ class ViserLiveViewer:
         self.snapshot_fps = 0.0
         self.display_fps = 0.0
         self._last_display_time = time.monotonic()
-        self._camera_targets: dict[int, np.ndarray] = {}
         self._dirty = False
         self._last_frame: dict[str, np.ndarray] | None = None
         self._display_frame: dict[str, np.ndarray] | None = None
@@ -454,7 +464,7 @@ class ViserLiveViewer:
     def _focus_clients(self, *, reset_position: bool) -> None:
         target = self._camera_target()
         self.camera_pivot.position = target
-        for client_id, client in self.server.get_clients().items():
+        for client in self.server.get_clients().values():
             if reset_position:
                 offset = (
                     np.asarray([6.5, -6.5, 4.5])
@@ -466,11 +476,12 @@ class ViserLiveViewer:
                     offset = np.array([heading[0]*1.3,heading[1]*1.3,.14])
                 client.camera.position = target + offset
             elif self.track_camera.value:
-                previous = self._camera_targets.get(client_id, target)
-                client.camera.position = client.camera.position + (target - previous)
+                # Browser camera reports can lag a respawn by several frames.
+                # Take both ends of the viewing vector from the same camera.
+                offset = client.camera.position - client.camera.look_at
+                client.camera.position = target + offset
             if reset_position or self.track_camera.value:
                 client.camera.look_at = target
-            self._camera_targets[client_id] = target.copy()
 
     def _restart_replay(self, _):
         self._clip_version += 1
@@ -523,6 +534,9 @@ class ViserLiveViewer:
         if overview:
             offsets[rows] = _visual_offsets(end-start)
         origins = frame["env_origins"]
+        if overview and self.land is not None:
+            offsets = self.land.overview_offsets(
+                frame["body_xpos"][:, self.base_id, :2] - origins[:, :2], offsets)
         body_xpos = frame["body_xpos"] - origins[:, None, :] + offsets[:, None, :]
         mocap_pos = frame["mocap_pos"] - origins[:, None, :] + offsets[:, None, :]
         scene_index = selected-start
@@ -543,6 +557,8 @@ class ViserLiveViewer:
         geom_quat = frame["geom_quat"]
         visible_worlds = set(range(start, end)) if overview else {world_index}
         for hidden in getattr(self, "_visible_worlds", set(range(len(self.boxes)))) - visible_worlds:
+            if self.land:
+                self.land.hide(hidden)
             self.labels[hidden].visible = False
             if self.goals:
                 self.goals[hidden].visible = False
@@ -551,6 +567,11 @@ class ViserLiveViewer:
         self._visible_worlds = visible_worlds
         for slot in sorted(visible_worlds):
             local = 0 if count == 1 else slot
+            if self.land:
+                self.land.show(self.server, slot, body_xpos[local, self.base_id, :2] - offsets[local,:2],
+                               offsets[local], overview)
+            def surface(xy):
+                return self.land.height(xy - offsets[local,:2]) + offsets[local,2] if self.land else np.zeros(xy.shape[:-1])
             label = self.labels[slot]
             label.visible = self.show_labels.value
             if label.visible:
@@ -570,25 +591,29 @@ class ViserLiveViewer:
                 marker = self.goals[slot]
                 marker.visible = True
                 xy = frame["goal_xy"][local] - origins[local,:2] + offsets[local,:2]
-                marker.position = (float(xy[0]), float(xy[1]), .09)
+                if overview and self.land:
+                    delta = xy - body_xpos[local, self.base_id, :2]
+                    xy = body_xpos[local, self.base_id, :2] + delta / max(1., np.linalg.norm(delta)/1.05)
+                marker.position = (float(xy[0]), float(xy[1]), float(surface(xy)) + .09)
                 if local == selected:
                     if "hold_radius" in frame:
                         angles = np.linspace(0, 2*np.pi, 65)
                         circle = np.column_stack((np.cos(angles), np.sin(angles))) * frame["hold_radius"][local] + xy
-                        ring = np.column_stack((circle, np.full(len(circle), .012)))
+                        ring = np.column_stack((circle, surface(circle) + .012))
                         start_xy = frame["wheel_xy"][local] - origins[local,:2] + offsets[local,:2]
-                        ruler = np.array([[*start_xy, .012], [*xy, .012]])
-                        segments = np.concatenate((np.stack((ring[:-1], ring[1:]), axis=1), ruler[None]))
+                        line = np.linspace(start_xy, xy, 128 if self.land else 2)
+                        ruler = np.column_stack((line, surface(line) + .012))
+                        segments = np.concatenate((np.stack((ring[:-1], ring[1:]), axis=1), np.stack((ruler[:-1], ruler[1:]), axis=1)))
                         self.server.scene.add_line_segments("/studio/goal_range", points=segments.astype(np.float32),
                                                             colors=(255, 170, 72), line_width=2)
-                    key = (int(frame["env_ids"][local]), int(frame["episode"][local]), overview)
+                    key = (int(frame["env_ids"][local]), int(frame["episode"][local]), overview, tuple(offsets[local]))
                     if key != self.trail_key:
                         for trail in self.trails:
                             trail.clear()
                         self.trail_key = key
                     for name, trail, point, color in zip(("robot","target"), self.trails,
                             (body_xpos[local,self.base_id,:2], xy), ((89,190,224),(255,134,60))):
-                        pos = np.array([*point, .012])
+                        pos = np.array([*point, surface(point) + .012])
                         if not trail or np.linalg.norm(pos - trail[-1]) > .015:
                             trail.append(pos)
                         points = np.asarray(list(trail) if len(trail) > 1 else [pos,pos], dtype=np.float32)
@@ -687,6 +712,11 @@ class ViserLiveViewer:
                 "new steadybot-train run without <code>--max-iterations 1</code> to "
                 "watch continuous learning.</div>"
             )
+        elif status == "evaluating":
+            state_notice = (
+                "<div style='padding:8px;background:#305270;color:white;border-radius:6px'>"
+                "<b>CHECKPOINT EVALUATION</b><br>Training will resume automatically.</div>"
+            )
         elif status == "fault":
             state_notice = (
                 "<div style='padding:10px;margin-bottom:8px;background:#8b1e2d;"
@@ -727,6 +757,13 @@ class ViserLiveViewer:
             points = points - origins[selected] + offsets[selected]
             self.server.scene.add_point_cloud("/selected_contacts", points=(points if self.contacts.value else points[:0]).astype(np.float32),
                 colors=np.array([255,90,35], dtype=np.uint8), point_size=0.015)
+        if self.land:
+            pos = frame["body_xpos"][selected,self.base_id] - origins[selected]
+            h = self.land.height(pos[:2])
+            slope = np.linalg.norm(self.land.height(pos[:2] + np.eye(2)*.1) - h) / .1
+            signals += (f"<p>Map 256 x 256 m | zone {int(frame['land_region'][selected])+1}/4"
+                        f"<br>XY {pos[0]:.1f}, {pos[1]:.1f} m | slope {math.degrees(math.atan(slope)):.1f} deg"
+                        f"<br>Height above ground {pos[2]-h:.3f} m</p>")
         if "fall" in frame and frame["fall"][selected]:
             signals += "<p>Fall detected</p>"
         if "last_outcome" in frame:

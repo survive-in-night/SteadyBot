@@ -184,12 +184,22 @@ class LiveTrainingBridge:
         # halves gather/copy interference while the viewer still renders the
         # two exact poses at 30 FPS by interpolation.
         self._snapshot_tick_stride = 2 if self.env.num_envs >= 1024 else 1
+        self._adaptive = self.env.num_envs >= 1024 and bool(self.env.sim.mj_model.nhfield)
+        self._fps_limit = min(15, config.fps) if self._adaptive else config.fps
+        self._snapshot_fps = self._fps_limit
+        self._sample_window = (0, 0)
+        if self._adaptive:
+            self._snapshot_tick_stride = 1
         self._copy_requested_at = 0.0
         self._event: torch.cuda.Event | None = None
         self._writer: DoubleBufferWriter | None = None
         self._viewer: subprocess.Popen | None = None
         self._closed = False
         self._stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
+        self._copy_start = self._copy_end = None
+        if self._adaptive and self._stream is not None:
+            self._copy_start = torch.cuda.Event(enable_timing=True)
+            self._copy_end = torch.cuda.Event(enable_timing=True)
         self._save_model()
         self._write_session("starting")
 
@@ -254,6 +264,9 @@ class LiveTrainingBridge:
                     raise
                 time.sleep(0.01)
 
+    def set_evaluating(self, active: bool) -> None:
+        self._write_session("evaluating" if active else "running")
+
     def update_training(self, iteration: int, phase: str, fps: float = 0.0) -> None:
         self.iteration = int(iteration)
         self.phase = phase
@@ -305,15 +318,29 @@ class LiveTrainingBridge:
         self._control_ticks += 1
         self._finish_pending()
         now = time.monotonic()
+        period = 1.0 / self._snapshot_fps
+        if self._adaptive:
+            # One pending transfer at most. Count backlog, not the wall time
+            # between simulation steps (which includes PPO and logging).
+            ticks, busy = self._sample_window
+            ticks += 1
+            copy_budget_ms = 0.10 * period * 1000
+            busy += int((self._pending is not None and now - self._last_request >= period)
+                        or self.snapshot_copy_ms > copy_budget_ms)
+            if ticks >= 32:
+                delta = -2 if busy >= 3 else int(busy == 0)
+                self._snapshot_fps = min(self._fps_limit, max(3, self._snapshot_fps + delta))
+                ticks = busy = 0
+            self._sample_window = ticks, busy
         tick_due = self._control_ticks % self._snapshot_tick_stride == 0
         if (
             tick_due
             and self._pending is None
-            and now - self._last_request >= 1.0 / self.config.fps
+            and now - self._last_request >= period
         ):
             self._request_snapshot(rewards[self.sample_ids], dones[self.sample_ids].bool())
             self._last_request = now
-        elif self._pending is not None and now - self._last_request >= 1.0 / self.config.fps:
+        elif self._pending is not None and now - self._last_request >= period:
             self.dropped += 1
 
     def _snapshot_tensors(
@@ -420,6 +447,8 @@ class LiveTrainingBridge:
                 fields["hold_required"] = torch.full_like(path.distance[ids], path.stationary["hold_s"])
                 fields["hold_radius"] = torch.full_like(path.distance[ids], path.stationary["radius_m"])
                 fields["wheel_xy"] = self.env.scene["robot"].data.body_link_pos_w[ids][:, path.wheels, :2].mean(1)
+            if hasattr(self.env, "land_region"):
+                fields["land_region"] = self.env.land_region[ids]
             fields["goal_xy"] = path.target[ids]
             fields["goal_error"] = path.distance[ids]
             if path.recovery:
@@ -467,6 +496,8 @@ class LiveTrainingBridge:
             return
         self._stream.wait_stream(torch.cuda.current_stream(self.env.device))
         with torch.cuda.stream(self._stream):
+            if self._copy_start is not None:
+                self._copy_start.record(self._stream)
             for name, value in source.items():
                 target = self._staging.get(name)
                 if (
@@ -483,7 +514,7 @@ class LiveTrainingBridge:
                 value.record_stream(self._stream)
                 target.copy_(value, non_blocking=True)
                 pending[name] = target
-            self._event = torch.cuda.Event()
+            self._event = self._copy_end if self._copy_end is not None else torch.cuda.Event()
             self._event.record(self._stream)
         self._pending = pending
 
@@ -494,7 +525,9 @@ class LiveTrainingBridge:
             return
         arrays = {name: value.numpy() for name, value in self._pending.items()}
         arrays["captured_at"] = np.asarray([self._capture_wall_time], dtype=np.float64)
-        self.snapshot_copy_ms = (time.perf_counter() - self._copy_requested_at) * 1000.0
+        self.snapshot_copy_ms = (self._copy_start.elapsed_time(self._copy_end)
+                                 if self._copy_start is not None else
+                                 (time.perf_counter() - self._copy_requested_at) * 1000.0)
         if self._writer is None:
             self._writer = DoubleBufferWriter(self.mapping_name, arrays)
         sequence = self._writer.write(arrays, self.dropped)
@@ -545,9 +578,11 @@ class LiveTrainingBridge:
 
                 viewer_process = psutil.Process(self._viewer.pid)
                 viewer_process.nice(psutil.IDLE_PRIORITY_CLASS)
-                logical_cpus = psutil.cpu_count(logical=True) or 1
-                if logical_cpus > 2:
-                    viewer_process.cpu_affinity([logical_cpus - 1])
+                available = viewer_process.cpu_affinity()
+                if len(available) > 2:
+                    # Mesh encoding and websocket traffic can overlap on large maps.
+                    workers = 2 if self._adaptive and len(available) >= 8 else 1
+                    viewer_process.cpu_affinity(available[-workers:])
             except (ImportError, psutil.Error, ValueError):
                 pass
         viewer_log.close()

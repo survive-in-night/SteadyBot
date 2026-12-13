@@ -194,28 +194,32 @@ class Pursuit:
         episodes = env.steadybot_episode_counters[ids]
         def sample(stream, lo, hi):
             return uniform_batch(env,ids,episodes,stream,lo,hi)
-        level = torch.as_tensor(getattr(env,"steadybot_curriculum_level",.15),device=env.device)
-        difficulty = ((level-.15)/.85).clamp(0,1)
-        if getattr(env.cfg, "auto_reset", True) is False:
-            difficulty = torch.ones_like(difficulty)
-        mirror = torch.where(sample(1603,0,1) < .5, -1., 1.)
-        turn_sign = torch.where(sample(1604,0,1) < .5, -1., 1.)
-        self.params[ids] = torch.stack((
-            sample(1600,26,40), .25 + sample(1601,0,1)*(.10+.30*difficulty),
-            sample(1602,.85,1.18), mirror, sample(1605,-math.pi,math.pi),
-            sample(1606,3,6), sample(1607,.4,.6),
-            turn_sign * sample(1608,math.pi/2,math.pi),
-        ),1)
+        # Stationary terrain training uses only counter streams 1617/1618.
+        # Still populate the route metadata for offline evaluation reports.
+        if not (self.stationary and hasattr(env, "land_region") and env.cfg.auto_reset):
+            level = torch.as_tensor(getattr(env,"steadybot_curriculum_level",.15),device=env.device)
+            difficulty = ((level-.15)/.85).clamp(0,1)
+            if getattr(env.cfg, "auto_reset", True) is False:
+                difficulty = torch.ones_like(difficulty)
+            mirror = torch.where(sample(1603,0,1) < .5, -1., 1.)
+            turn_sign = torch.where(sample(1604,0,1) < .5, -1., 1.)
+            self.params[ids] = torch.stack((
+                sample(1600,26,40), .25 + sample(1601,0,1)*(.10+.30*difficulty),
+                sample(1602,.85,1.18), mirror, sample(1605,-math.pi,math.pi),
+                sample(1606,3,6), sample(1607,.4,.6),
+                turn_sign * sample(1608,math.pi/2,math.pi),
+            ),1)
+            if self.recovery:
+                peak = sample(1613, self.recovery.get("burst_min_m_s", .55),
+                              self.recovery.get("burst_max_m_s", .70))
+                hold = (torch.full_like(peak, self.recovery["burst_hold_s"])
+                        if "burst_hold_s" in self.recovery else sample(1614, 2, 3))
+                self.maneuvers[ids] = torch.stack((
+                    sample(1610,10,14), sample(1611,10,14), sample(1606,3,6),
+                    sample(1612,.25,.45), peak, hold,
+                    sample(1605,-math.pi,math.pi), turn_sign*sample(1615,math.radians(60),math.radians(110)),
+                    sample(1616,1.5,2.5)), 1)
         if self.recovery:
-            peak = sample(1613, self.recovery.get("burst_min_m_s", .55),
-                          self.recovery.get("burst_max_m_s", .70))
-            hold = (torch.full_like(peak, self.recovery["burst_hold_s"])
-                    if "burst_hold_s" in self.recovery else sample(1614, 2, 3))
-            self.maneuvers[ids] = torch.stack((
-                sample(1610,10,14), sample(1611,10,14), sample(1606,3,6),
-                sample(1612,.25,.45), peak, hold,
-                sample(1605,-math.pi,math.pi), turn_sign*sample(1615,math.radians(60),math.radians(110)),
-                sample(1616,1.5,2.5)), 1)
             self.history[:,ids] = 0
             self.window_sum[ids] = 0
             self.window_count[ids] = 0

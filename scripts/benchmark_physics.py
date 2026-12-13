@@ -1,10 +1,11 @@
 """Run an isolated PPO benchmark or collect repeatable physics traces.
 
-Pass "bench", "verify", "hold" or a new trace .pt filename, then the input checkpoint,
+Pass "bench", "profile", "verify", "hold" or a new trace .pt filename, then the input checkpoint,
 then steadybot.entrypoints.train arguments with --_probe-envs instead of
 --num-envs. The probe uses a temporary run directory, no viewer.
 """
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -17,21 +18,25 @@ from steadybot.training.mjlab_pipeline.runner import SteadyBotOnPolicyRunner
 
 
 def benchmark(runner, env):
+    iterations = int(os.getenv("STEADYBOT_BENCH_ITERATIONS", "25"))
+    print("Runner", sys.modules[SteadyBotOnPolicyRunner.__module__].__file__)
     samples = []
     log = runner.logger.log
     calls = {"step": [], "forward": []}
 
-    def instrument(name):
-        original = getattr(env.sim, name)
+    def instrument(obj, name, label):
+        calls[label] = []
+        original = getattr(obj, name)
 
-        def timed():
+        def timed(*args, **kwargs):
             start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
             start.record()
-            original()
+            result = original(*args, **kwargs)
             end.record()
-            calls[name].append((start, end))
+            calls[label].append((start, end))
+            return result
 
-        setattr(env.sim, name, timed)
+        setattr(obj, name, timed)
 
     def report(**kw):
         torch.cuda.synchronize()
@@ -47,11 +52,55 @@ def benchmark(runner, env):
         log(**kw)
 
     for name in calls:
-        instrument(name)
+        instrument(env.sim, name, name)
+    for obj, name, label in ((env, "_reset_idx", "reset"), (runner.alg, "act", "policy"),
+                             (env.reward_manager, "compute", "reward"),
+                             (runner.alg, "process_env_step", "storage")):
+        instrument(obj, name, label)
     runner.logger.log = report
     runner.save = lambda *args, **kwargs: None
-    original_learn(runner, 25)
-    assert len(samples) == 25
+    original_learn(runner, iterations)
+    assert len(samples) == iterations
+
+
+@torch.inference_mode()
+def profile(runner, env):
+    """Time individual graphs on a disposable rollout, never the live simulator."""
+    import mujoco_warp as mjw
+    import warp as wp
+    from mujoco_warp._src import collision_driver
+    from steadybot.training.mjlab_pipeline.physics import _solve
+
+    sim = env.sim
+    m, d = sim.wp_model, sim.wp_data
+    actor = runner.get_inference_policy()
+    obs = runner.env.get_observations()
+    for _ in range(64):
+        obs, _, done, _ = runner.env.step(actor(obs))
+        actor.reset(done)
+
+    with wp.ScopedDevice(sim.wp_device):
+        def measure(label, operation):
+            with wp.ScopedCapture() as capture:
+                operation()
+            wp.capture_launch(capture.graph)
+            wp.synchronize_device()
+            start = time.perf_counter()
+            for _ in range(40):
+                wp.capture_launch(capture.graph)
+            wp.synchronize_device()
+            print("PROFILE", label, (time.perf_counter() - start) * 25, "ms")
+
+        print("PROFILE max rows", wp.to_torch(d.nefc).max().item())
+        measure("solver_full", lambda: mjw.solve(m, d))
+        expected = wp.to_torch(d.qacc).clone()
+        for width in (32, 64, 96, 128):
+            measure(f"solver_{width}", lambda: _solve(m, d, width))
+            print("PROFILE acceleration error", (wp.to_torch(d.qacc) - expected).abs().max().item())
+        measure("collision", lambda: collision_driver.collision(m, d))
+        # Restore the matching constraint rows before integration.
+        mjw.forward(m, d)
+        measure("implicit", lambda: mjw.implicit(m, d))
 
 
 def solver_pair(sim):
@@ -162,6 +211,8 @@ def run(self, *args, **kwargs):
           env.sim.wp_model.nv, env.sim.wp_model.ngeom, env.sim.wp_model.block_dim)
     if mode == "bench":
         benchmark(self, env)
+    elif mode == "profile":
+        profile(self, env)
     elif mode == "verify":
         trace(self, env, None)
     elif mode == "hold":
@@ -172,7 +223,7 @@ def run(self, *args, **kwargs):
 
 if __name__ == "__main__":
     mode, checkpoint = sys.argv[1:3]
-    if mode not in {"bench", "verify", "hold"} and (Path(mode).exists() or not mode.endswith(".pt")):
+    if mode not in {"bench", "profile", "verify", "hold"} and (Path(mode).exists() or not mode.endswith(".pt")):
         raise ValueError("Provide a new trace .pt path or bench, verify, hold")
     del sys.argv[1:3]
     original_learn = SteadyBotOnPolicyRunner.learn

@@ -245,16 +245,22 @@ def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
 def load_scenario_program(path: Path) -> ScenarioProgram:
     path = path.resolve()
     document = _load_inherited(path, set())
-    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m", "adaptive_reach_rewards", "far_speed_reward_boost"}, "document")
+    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m", "adaptive_reach_rewards", "far_speed_reward_boost", "terrain_seed"}, "document")
+    if "terrain_seed" in document:
+        if (type(document["terrain_seed"]) is not int or document["terrain_seed"] < 0
+                or document.get("adaptive_reach_rewards") != "return_v4"
+                or document.get("target_spawn_radius_m", [0, 100])[1] > 15
+                or document.get("ppo_objectives")):
+            raise ScenarioValidationError("terrain_seed requires single-critic ReachPoint within 15 m")
     if "stationary_target" in document:
         goal = document["stationary_target"]
         if (document.get("id") != "follow-point-v1" or "group_weights" not in document or not isinstance(goal, dict)
                 or set(goal) - {"braking_radius_m", "heading_penalty", "orbit_penalty", "hold_bonus",
-                                "height_target_m", "height_penalty", "stopping_multiplier"}
+                                "height_target_m", "height_penalty", "stopping_multiplier", "roll_penalty"}
                 != {"radius_m","max_speed_m_s","max_yaw_rate_rad_s","hold_s","deadline_s"}
                 or ("height_target_m" in goal) != ("height_penalty" in goal)
                 or ("stopping_multiplier" in goal and "braking_radius_m" not in goal)
-                or ({"heading_penalty", "orbit_penalty", "hold_bonus", "height_penalty"}.intersection(goal)
+                or ({"heading_penalty", "orbit_penalty", "hold_bonus", "height_penalty", "roll_penalty"}.intersection(goal)
                     and document.get("adaptive_reach_rewards") != "return_v4")
                 or not all(type(v) in (float,int) and math.isfinite(v) and v > 0 for v in goal.values())
                 or ("braking_radius_m" in goal and (goal["braking_radius_m"] <= goal["radius_m"]
@@ -525,6 +531,9 @@ def _asset_geom(path: Path, name: str) -> ET.Element:
 
 def compile_scene_spec(program: ScenarioProgram) -> mujoco.MjSpec:
     """Compile the union topology; activation remains a per-world model field."""
+    if "terrain_seed" in program.document:
+        from .terrain import terrain_spec
+        return terrain_spec(program.document["terrain_seed"])
     geoms: list[str] = []
     for scenario in program.document["scenarios"]:
         for obj in scenario.get("topology", []):

@@ -12,6 +12,18 @@ def height_cost(height, goal):
     return goal["height_penalty"] * (error / .04).clamp_max(1).square()
 
 
+def roll_alignment(gravity):
+    # Project onto the body YZ plane to remove pitch from the balance score.
+    lateral, down = gravity[:, 1], -gravity[:, 2]
+    return (down * torch.rsqrt((lateral.square() + down.square()).clamp_min(1e-8))).clamp(0, 1)
+
+
+def roll_cost(alignment, goal):
+    neutral = math.cos(math.radians(4))
+    span = neutral - math.cos(math.radians(20))
+    return goal["roll_penalty"] * ((neutral - alignment) / span).clamp(0, 1)
+
+
 def stopping_cost(distance, speed, yaw_rate, goal):
     """Penalize circling even if radial speed matches the approach command."""
     remaining = (distance - goal["radius_m"]).clamp_min(0.)
@@ -87,19 +99,21 @@ class PursuitStages:
 
     def assign(self, env, ids, path, sample, orientations):
         level = self.level if env.cfg.auto_reset else 4
-        prior = (sample(1710, 0, 1) * (level - 1)).long() + 1
-        replay = (
-            (sample(1711, 0, 1) < 0.20)
-            if env.cfg.auto_reset
-            else torch.zeros_like(ids, dtype=torch.bool)
-        )
-        stage = torch.where(replay, prior, level)
+        if hasattr(env, "land_region"):
+            stage = env.land_region[ids] + 1
+        else:
+            prior = (sample(1710, 0, 1) * (level - 1)).long() + 1
+            replay = (
+                (sample(1711, 0, 1) < 0.20)
+                if env.cfg.auto_reset
+                else torch.zeros_like(ids, dtype=torch.bool)
+            )
+            stage = torch.where(replay, prior, level)
         self.stage[ids] = stage
         self.good[ids] = self.samples[ids] = 0
         self.previous_angle[ids] = 0
         self.history[:, ids] = 0
         self.recovery_time[ids] = 0
-        m = path.maneuvers[ids]
         # World-space trajectories originate at the yaw written by the reset event.
         w, x, y, z = orientations.unbind(1)
         yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
@@ -112,6 +126,9 @@ class PursuitStages:
                 self.previous_motion[ids] = 0
             self.best_hold[ids] = 0
             self.useful_start[ids] = False
+        if hasattr(env, "land_region") and env.cfg.auto_reset and path.stationary:
+            return
+        m = path.maneuvers[ids]
         m[:, 6] = yaw + torch.where(stage <= 2, 0.0, m[:, 6])
         m[:, 3] = torch.where(
             stage == 1,
@@ -170,14 +187,25 @@ class PursuitStages:
         turning = turn.clamp_min(0) * (angle > 0.2) * (toward_yaw > 0.05)
         far = radius >= 1
         credit = torch.where(far, torch.maximum(approach.clamp_min(0), turning), 1.0)
-        balance = 2 * (-data.projected_gravity_b[:, 2]).clamp(0, 1).pow(8) - 1
+        stationary = getattr(path, "stationary", None)
+        alignment = (roll_alignment(data.projected_gravity_b)
+                     if stationary and "roll_penalty" in stationary
+                     else (-data.projected_gravity_b[:, 2]).clamp(0, 1))
+        balance = 2 * alignment.pow(8) - 1
         if self.posture:
             p = self.posture
             roll_deg = data.joint_pos[:, self.roll_ids].abs().amax(1).rad2deg()
             wrench = env.sim.data.xfrc_applied
             lateral_force = wrench[..., :2].abs().amax(dim=(1, 2))
             self.recovery_time = torch.where(lateral_force > .1, 0.6, (self.recovery_time - env.step_dt).clamp_min(0))
-            balance -= leg_posture_cost(roll_deg, path.command[:, 2], self.recovery_time, p)
+            posture_cost = leg_posture_cost(roll_deg, path.command[:, 2], self.recovery_time, p)
+            if hasattr(env, "land_region"):
+                from .mdp import support_height
+                support_height(env)
+                _, left, right = env.scene["robot"]._steadybot_support_bodies
+                z = data.body_link_pos_w[..., 2]
+                posture_cost *= 1 - .75 * ((z[:, left] - z[:, right]).abs() / .03).clamp_max(1)
+            balance -= posture_cost
         movement = 2 * torch.exp(-(tracking / 0.20).square()) - 1 - reverse
         direction = torch.where(radius > 0.2, 0.5 * bearing.cos() + 0.5 * turn, 0.0)
         cost = radius.pow(4) / (radius.pow(4) + 16)
@@ -188,7 +216,6 @@ class PursuitStages:
             .mean(1)
         )
         smoothness = -torch.tanh(jerk)
-        stationary = getattr(path, "stationary", None)
         if stationary:
             inside = radius <= stationary["radius_m"]
             planar_speed = data.root_link_lin_vel_w[:, :2].norm(dim=1)
@@ -272,8 +299,14 @@ class PursuitStages:
                 self.groups = {name: self.weights[name][self.stage - 1] * value.clamp(-1, 1)
                                for name, value in raw.items()}
                 self.groups["movement"] += delta * movement.clamp(-1, 1)
+                if "roll_penalty" in stationary:
+                    self.groups["balance"] -= roll_cost(alignment, stationary)
                 if "height_penalty" in stationary:
-                    self.groups["balance"] -= height_cost(data.root_link_pos_w[:, 2], stationary)
+                    height = data.root_link_pos_w[:, 2]
+                    if hasattr(env, "land_region"):
+                        from .mdp import support_height
+                        height = support_height(env) + .075
+                    self.groups["balance"] -= height_cost(height, stationary)
                 if self.far_speed_reward_boost:
                     distance_gate = speed_gate if brake_radius is not None else ((radius - .35) / .65).clamp(0, 1)
                     closing = (path.approach_speed / .85).clamp(0, 1)
@@ -354,13 +387,16 @@ class PursuitStages:
     def record(self, env, ids):
         if self.adaptive_reach:
             ids = ids[env.episode_length_buf[ids] > 0]
+            if hasattr(env, "land_region"):
+                from .terrain import record
+                record(self, env, ids)
             while len(ids):
                 count = min(len(ids), 2048 - self.mastery_window[0])
                 self.mastery_window[0] += count
-                self.mastery_window[1] += int(self.useful_start[ids[:count]].sum())
+                self.mastery_window[1] = self.mastery_window[1] + self.useful_start[ids[:count]].sum()
                 ids = ids[count:]
                 if self.mastery_window[0] == 2048:
-                    self.start_rate = self.mastery_window[1] / 2048
+                    self.start_rate = int(self.mastery_window[1]) / 2048
                     target = min(1., max(0., (self.start_rate - .4) / .4))
                     self.pending_mix += min(.1, max(-.1, target - self.pending_mix))
                     self.mastery_window = [0, 0]

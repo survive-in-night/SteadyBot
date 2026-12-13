@@ -63,6 +63,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             self.alg.enable_compact_rollout()
         # Match the saved 150-iteration ReachPoint reference before the
         # regular 500-update evaluations.
+        self.terrain = "terrain_seed" in (program or {})
         self.reach_reference_iteration = 150 if (program or {}).get("adaptive_reach_rewards") == "return_v4" else None
         self.alg.adaptive_lr_ceiling = 3e-5 if (program or {}).get("adaptive_reach_rewards") in ("hold_v3", "return_v4") else 5e-5
         if objectives:
@@ -80,6 +81,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             )
             print(f"[WARM START] Loaded actor/normalizer; reset PPO state from {warm_start}")
         self._set_or_clamp_action_std(initial_action_std if warm_start else None)
+        if self.terrain:
+            self.alg.adaptive_lr_ceiling = 1e-5
         requested_lr = float(train_cfg["algorithm"]["learning_rate"])
         actual_lr = float(self.alg.optimizer.param_groups[0]["lr"])
         print(json.dumps({
@@ -136,7 +139,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 assert self.live_bridge is not None
                 self.live_bridge.update_training(iteration, "rollout", fps)
                 value = original_log(*args, **log_kwargs)
-                if (iteration + 1) % 500 == 0 and self.logger.log_dir:
+                if not self.terrain and (iteration + 1) % 500 == 0 and self.logger.log_dir:
                     self.log_checkpoint_for_comparison(iteration)
                 return value
 
@@ -194,9 +197,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         checkpoint_infos = dict(infos or {})
         stages = getattr(getattr(self._steadybot_training_env.unwrapped,"pursuit",None),"stages",None)
         if stages is not None:
-            checkpoint_infos["pursuit_curriculum"] = (stages.level, stages.window.copy(), stages.streak)
+            checkpoint_infos["pursuit_curriculum"] = (stages.level, list(map(int, stages.window)), stages.streak)
             if stages.adaptive_reach:
-                checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, stages.mastery_window.copy())
+                checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, list(map(int, stages.mastery_window)))
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
             "compute": self.compute,
@@ -220,7 +223,30 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         shutil.copyfile(checkpoint, temporary)
         os.replace(temporary, latest)
         iteration = self.current_learning_iteration
-        if stages is not None and ((iteration + 1) % 500 == 0 or iteration == self.reach_reference_iteration):
+        if self.terrain:
+            if ((checkpoint.parent / "provenance.json").is_file()
+                    and (iteration % 250 == 0 or iteration == 4999)
+                    and getattr(self, "_last_terrain_eval", None) != iteration):
+                output = checkpoint.parent / "evaluations"
+                output.mkdir(exist_ok=True)
+                clean = {k:v for k,v in os.environ.items() if k not in
+                         {"STEADYBOT_INITIALIZE_ACTOR", "STEADYBOT_LIVE_PORT", "STEADYBOT_LIVE_VIEWER"}}
+                # Don't time-slice the GPU between two Warp contexts or let
+                # evaluations race to replace the current best checkpoint.
+                started = time.monotonic()
+                self._last_terrain_eval = iteration
+                print(f"[EVAL] Starting terrain and flat checks for {iteration}", flush=True)
+                if self.live_bridge is not None:
+                    self.live_bridge.set_evaluating(True)
+                with (output / f"{iteration}.log").open("w") as stream:
+                    result = subprocess.run(
+                        [sys.executable, "-u", "-m", "steadybot.training.mjlab_pipeline.terrain_eval", str(checkpoint)],
+                        stdout=stream, stderr=subprocess.STDOUT, env=clean,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if self.live_bridge is not None:
+                    self.live_bridge.set_evaluating(False)
+                print(f"[EVAL] exit={result.returncode} seconds={time.monotonic()-started:.1f}", flush=True)
+        elif stages is not None and ((iteration + 1) % 500 == 0 or iteration == self.reach_reference_iteration):
             output = checkpoint.parent / "evaluations"
             output.mkdir(exist_ok=True)
             settings = checkpoint.parent / "training.json"
@@ -275,6 +301,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             )
         if load_cfg is not None:
             return infos
+        if self.terrain:
+            # The saved iteration already includes its optimizer update.
+            self.current_learning_iteration += 1
+            self.alg.learning_rate = float(self.alg.optimizer.param_groups[0]["lr"])
         if state := infos.get("pursuit_curriculum"):
             stages = self._steadybot_training_env.unwrapped.pursuit.stages
             stages.level, stages.window, stages.streak = state

@@ -39,15 +39,18 @@ class ReplayGraph:
                     if current is not buffers[name]:
                         buffers[name].copy_(current)
 
-    def run(self, algo, batch, head):
-        if self.warmup:
-            if self.warmup == 3:
-                self.stream = torch.cuda.Stream(device=batch.actions.device)
-            self.warmup -= 1
+    def run(self, algo, batch, head, keep=None):
+        if not hasattr(self, "stream"):
+            self.stream = torch.cuda.Stream(device=batch.actions.device)
+        if self.warmup or keep is not None:
+            # Keep filtered backward passes on the capture stream too.
+            # Autograd may retain AccumulateGrad nodes across minibatches.
+            if keep is None:
+                self.warmup -= 1
             current = torch.cuda.current_stream(batch.actions.device)
             self.stream.wait_stream(current)
             with torch.cuda.stream(self.stream):
-                result = algo._gradients(batch, head, slice(None), True)
+                result = algo._gradients(batch, head, slice(None) if keep is None else keep, True)
             current.wait_stream(self.stream)
             result.record_stream(current)
             return result
