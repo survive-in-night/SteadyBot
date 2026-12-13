@@ -4,5 +4,5 @@
   "target_spawn_radius_m": [1.5, 15.0],
   "pursuit_limits": {"lost_distance_m": 18.0},
   "far_speed_reward_boost": 1.0,
-  "stationary_target": {"deadline_s": 45, "roll_penalty": 0.25}
+  "stationary_target": {"radius_m": 0.35, "deadline_s": 45, "roll_penalty": 0.25}
 }

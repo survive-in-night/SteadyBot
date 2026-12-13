@@ -81,9 +81,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             )
             print(f"[WARM START] Loaded actor/normalizer; reset PPO state from {warm_start}")
         self._set_or_clamp_action_std(initial_action_std if warm_start else None)
-        if self.terrain:
-            self.alg.adaptive_lr_ceiling = 1e-5
         requested_lr = float(train_cfg["algorithm"]["learning_rate"])
+        if self.terrain:
+            self.alg.adaptive_lr_ceiling = requested_lr
         actual_lr = float(self.alg.optimizer.param_groups[0]["lr"])
         print(json.dumps({
             "ppo_learning_rate": {
@@ -304,7 +304,18 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if self.terrain:
             # The saved iteration already includes its optimizer update.
             self.current_learning_iteration += 1
-            self.alg.learning_rate = float(self.alg.optimizer.param_groups[0]["lr"])
+            # Preserve adapted LR unless the scenario's configured rate changed.
+            settings = Path(path).parent / "training.json"
+            previous_lr = (json.loads(settings.read_text(encoding="utf-8")).get("ppo", {}).get("learning_rate")
+                           if settings.is_file() else None)
+            ceiling = self.alg.adaptive_lr_ceiling
+            rate = min(float(self.alg.optimizer.param_groups[0]["lr"]), ceiling)
+            if previous_lr is not None and previous_lr != ceiling:
+                rate = ceiling
+            self.alg.learning_rate = rate
+            for group in self.alg.optimizer.param_groups:
+                group["lr"] = rate
+            print(f"[RESUME] Terrain optimizer LR={rate:g}, ceiling={ceiling:g}", flush=True)
         if state := infos.get("pursuit_curriculum"):
             stages = self._steadybot_training_env.unwrapped.pursuit.stages
             stages.level, stages.window, stages.streak = state

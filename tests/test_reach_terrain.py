@@ -44,6 +44,7 @@ def test_map_and_random_routes():
     config = load_scenario_program(Path("modes/reach_point_terrain/scenario.json"))
     assert config.document["target_spawn_radius_m"] == [1.5, 15.]
     assert config.document["stationary_target"]["deadline_s"] == 45
+    assert config.document["stationary_target"]["radius_m"] == .35
     assert "ppo_passes" not in config.document
     model = compile_scene_spec(config).compile()
     surface = TerrainView(model)

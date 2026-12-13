@@ -2,5 +2,5 @@
   "extends": "../reach_point/qat.json",
   "adaptive": {"num_envs": 16384},
   "environment": {"num_envs": 16384, "episode_length_s": 50},
-  "ppo": {"learning_rate": 0.00001, "max_iterations": 5000}
+  "ppo": {"learning_rate": 0.00002, "max_iterations": 5000}
 }
