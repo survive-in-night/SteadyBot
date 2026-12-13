@@ -350,18 +350,21 @@ def test_terrain_entry_is_once_and_occupancy_is_per_second():
     settings = load_scenario_program(Path("modes/reach_point_terrain/scenario.json")).document
     z, env, data, radius, path = _tracking_sample(settings)
     goal = path.stationary
-    plain = {k:v for k,v in goal.items() if k not in ("first_entry_bonus", "zone_reward_per_s", "level_bonus")}
+    plain = {k:v for k,v in goal.items() if k not in (
+        "first_entry_bonus", "zone_reward_per_s", "level_bonus", "zone_exit_penalty")}
     stages = [PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4") for _ in range(2)]
     for stage in stages:
         stage.best_distance.fill_(1.)
     path.fallen[-1] = True
-    for distance, bonus in [(.36, 0.), (.35, .4006), (.2, .0006), (.5, 0.), (.3, .0006)]:
+    for distance, bonus in [(.36, 0.), (.35, .4006), (.2, .0006), (.5, -.4),
+                            (.6, 0.), (.3, .0006), (.351, -.4), (.4, 0.)]:
         radius.fill_(distance)
         path.error[:, 0] = radius
         for stage, config in zip(stages, [goal, plain]):
             path.stationary = config
             stage.update(env, path, z + 4)
         delta = (stages[0].groups["pursuit"] - stages[1].groups["pursuit"]) * env.step_dt
-        torch.testing.assert_close(delta, (~path.fallen).float() * bonus)
+        expected = torch.full_like(delta, bonus) if bonus < 0 else (~path.fallen).float() * bonus
+        torch.testing.assert_close(delta, expected)
         level = stages[0].groups["balance"] - stages[1].groups["balance"]
         torch.testing.assert_close(level, (~path.fallen).float() * .08)

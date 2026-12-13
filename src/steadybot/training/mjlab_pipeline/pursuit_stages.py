@@ -75,6 +75,7 @@ class PursuitStages:
         self.streak = 0
         self.stage = torch.ones_like(env.episode_length_buf)
         self.good = torch.zeros_like(self.stage)
+        self.was_inside = torch.zeros_like(self.stage, dtype=torch.bool)
         self.samples = torch.zeros_like(self.stage)
         self.previous_angle = torch.zeros_like(self.stage, dtype=torch.float)
         self.weights = {
@@ -111,6 +112,7 @@ class PursuitStages:
             stage = torch.where(replay, prior, level)
         self.stage[ids] = stage
         self.good[ids] = self.samples[ids] = 0
+        self.was_inside[ids] = False
         self.previous_angle[ids] = 0
         self.history[:, ids] = 0
         self.recovery_time[ids] = 0
@@ -327,6 +329,11 @@ class PursuitStages:
                     self.groups["pursuit"] += entered.float() * (stationary["first_entry_bonus"] / env.step_dt)
                 if "zone_reward_per_s" in stationary:
                     self.groups["pursuit"] += (inside & ~path.fallen).float() * stationary["zone_reward_per_s"]
+                if "zone_exit_penalty" in stationary:
+                    # Crossing the boundary counts even before the hold timer starts.
+                    exited = self.was_inside & ~inside
+                    self.groups["pursuit"] -= exited.float() * (stationary["zone_exit_penalty"] / env.step_dt)
+                    self.was_inside.copy_(inside)
                 if "heading_penalty" in stationary or "orbit_penalty" in stationary:
                     heading, orbit = alignment_cost(
                         path.error, data.root_link_lin_vel_w[:, :2], bearing, radius, stationary
