@@ -368,3 +368,59 @@ def test_terrain_entry_is_once_and_occupancy_is_per_second():
         torch.testing.assert_close(delta, expected)
         level = stages[0].groups["balance"] - stages[1].groups["balance"]
         torch.testing.assert_close(level, (~path.fallen).float() * .08)
+
+
+def test_terrain_stall_window_and_corrections():
+    settings = load_scenario_program(Path("modes/reach_point_terrain/scenario.json")).document
+    z, env, data, radius, path = _tracking_sample(settings)
+    stage = PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4")
+    stage.best_distance.fill_(1.)
+    radius.fill_(.46)
+    radius[5:] = .35
+    for i in range(76):
+        radius[0] = .46 - .0006 * i
+        path.error[:, 0] = radius
+        stage.update(env, path, z + 4)
+        if i < 25:
+            assert not stage.stall_cost.any()
+        if i == 49:
+            assert stage.stall_cost[2].item() == pytest.approx(.2)
+    assert stage.stall_cost[2] >= .4
+    assert sum(stage.groups.values())[2] <= -.04999
+    assert not stage.stall_cost[[0, 5, 6]].any()
+    data.heading_w[1] -= .02
+    data.root_link_ang_vel_b[1, 2] = -.5
+    stage.previous_motion[3] = 1.
+    stage.previous_planar_speed[3] = .6
+    path.approach_speed[3] = .3
+    stage.update(env, path, z + 4)
+    assert stage.braking[3]
+    assert not stage.stall_cost[[1, 3]].any()
+    radius[2] = .35
+    stage.update(env, path, z + 4)
+    assert stage.stall_steps[2] == 0
+    radius[2] = .46
+    stage.update(env, path, z + 4)
+    assert stage.stall_cost[2] == 0
+
+
+def test_terrain_direction_and_fresh_credit():
+    from steadybot.training.mjlab_pipeline.pursuit_stages import travel_direction_xyz
+    settings = load_scenario_program(Path("modes/reach_point_terrain/scenario.json")).document
+    z, env, data, radius, path = _tracking_sample(settings)
+    env.pursuit = path
+    radius[:] = torch.tensor([.46, .46, .35, .7, 1., 2.5, 15.])
+    path.error[:, 0] = radius
+    length = travel_direction_xyz(env, 2.5).norm(dim=1)
+    assert (length <= 1).all()
+    torch.testing.assert_close(length, ((radius - .35) / 2.15).clamp(0, 1).sqrt())
+    scores = []
+    for multiplier in [2., 1.]:
+        stage = PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4")
+        stage.best_distance.fill_(1.)
+        stage.best_distance[1] = .4
+        path.stationary["fresh_approach_multiplier"] = multiplier
+        stage.update(env, path, z + 4)
+        scores.append(stage.groups["pursuit"])
+    assert scores[0][0] > scores[1][0]
+    torch.testing.assert_close(scores[0][1:], scores[1][1:])

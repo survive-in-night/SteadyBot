@@ -437,6 +437,12 @@ class LiveTrainingBridge:
                     fields["step_terms"] = torch.where(sampled_done[:, None], 0., step_terms)
                     fields["best_distance"] = path.stages.best_distance[ids]
                     fields["braking"] = path.stages.braking[ids]
+                    if "stall_penalty_per_s" in path.stationary:
+                        stages = path.stages
+                        zero = torch.zeros_like(path.distance)
+                        fields["stall_seconds"] = getattr(stages, "stall_steps", zero)[ids] * self.env.step_dt
+                        fields["progress_window"] = getattr(stages, "progress_window", zero)[ids]
+                        fields["stall_cost"] = getattr(stages, "stall_cost", zero)[ids] * self.env.step_dt
                 fields["hold_seconds"] = path.stages.good[ids] * self.env.step_dt
                 # The initial snapshot precedes the first termination check.
                 zero = torch.zeros_like(path.distance)

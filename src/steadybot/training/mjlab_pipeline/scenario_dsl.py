@@ -257,12 +257,14 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         if (document.get("id") != "follow-point-v1" or "group_weights" not in document or not isinstance(goal, dict)
                 or set(goal) - {"braking_radius_m", "heading_penalty", "orbit_penalty", "hold_bonus",
                                 "height_target_m", "height_penalty", "stopping_multiplier", "roll_penalty",
-                                "level_bonus", "first_entry_bonus", "zone_reward_per_s", "zone_exit_penalty"}
+                                "level_bonus", "first_entry_bonus", "zone_reward_per_s", "zone_exit_penalty",
+                                "stall_penalty_per_s", "direction_exponent", "fresh_approach_multiplier"}
                 != {"radius_m","max_speed_m_s","max_yaw_rate_rad_s","hold_s","deadline_s"}
                 or ("height_target_m" in goal) != ("height_penalty" in goal)
-                or ("stopping_multiplier" in goal and "braking_radius_m" not in goal)
+                or ({"stall_penalty_per_s", "fresh_approach_multiplier", "stopping_multiplier"}.intersection(goal) and "braking_radius_m" not in goal)
                 or ({"heading_penalty", "orbit_penalty", "hold_bonus", "height_penalty", "roll_penalty",
-                                "level_bonus", "first_entry_bonus", "zone_reward_per_s", "zone_exit_penalty"}.intersection(goal)
+                                "level_bonus", "first_entry_bonus", "zone_reward_per_s", "zone_exit_penalty",
+                                "stall_penalty_per_s", "direction_exponent", "fresh_approach_multiplier"}.intersection(goal)
                     and document.get("adaptive_reach_rewards") != "return_v4")
                 or not all(type(v) in (float,int) and math.isfinite(v) and v > 0 for v in goal.values())
                 or ("braking_radius_m" in goal and (goal["braking_radius_m"] <= goal["radius_m"]

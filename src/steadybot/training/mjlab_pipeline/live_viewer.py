@@ -812,6 +812,10 @@ class ViserLiveViewer:
                 status = "Turning toward target" if y * rate > 0 else "Turning away from target"
             signals += (f"<p>XYZ ({x:+.3f}, {y:+.3f}, {z:+.3f}) | Length {length:.3f}<br>"
                         f"Actual yaw {rate:+.2f} rad/s | <strong>{status}</strong></p>")
+        if "stall_seconds" in frame:
+            signals += (f"<p>Stall {frame['stall_seconds'][selected]:.2f} s | "
+                        f"Progress (0.5 s) {100 * frame['progress_window'][selected]:+.1f} cm | "
+                        f"Stall penalty/step {-frame['stall_cost'][selected]:.5f}</p>")
         if "reach_speed_weight" in frame:
             signals += (f"<p>Progress weight {frame['reach_progress_weight'][selected]:.2f} | "
                         f"Speed weight {frame['reach_speed_weight'][selected]:.2f} | "

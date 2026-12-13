@@ -98,6 +98,30 @@ class PursuitStages:
             if adaptive_reach in ('hold_v3', 'return_v4'):
                 self.previous_motion = torch.zeros_like(self.previous_angle)
 
+    def _apply_stall_cost(self, distance, active, correcting, dt, rate):
+        # A full window in the approach band is required. This also invalidates
+        # stale ring entries on partial resets without clearing the entire ring.
+        if not hasattr(self, "stall_steps"):
+            self.distance_ring = distance.new_zeros((max(1, round(.5 / dt)), len(distance)))
+            self.ring_index = 0
+            self.near_steps = torch.zeros_like(self.stage)
+            self.stall_steps = torch.zeros_like(self.stage)
+        slot = self.distance_ring[self.ring_index]
+        self.near_steps = torch.where(active, self.near_steps + 1, 0)
+        ready = self.near_steps > len(self.distance_ring)
+        self.progress_window = torch.where(ready, slot - distance, 0.)
+        slot.copy_(distance)
+        self.ring_index = (self.ring_index + 1) % len(self.distance_ring)
+        stalled = ready & (self.progress_window < .01 - 1e-6)
+        # Pause during useful corrections so a single steering twitch cannot
+        # buy another grace period. Clear on progress, entry or leaving the band.
+        self.stall_steps = torch.where(stalled, self.stall_steps + (~correcting).long(), 0)
+        ramp = (self.stall_steps * dt).clamp(max=1.)
+        total = sum(self.groups.values())
+        cost = torch.where(ramp >= 1., torch.maximum(rate * ramp, total + .05), rate * ramp)
+        self.stall_cost = torch.where(stalled & ~correcting, cost, 0.)
+        self.groups["pursuit"] -= self.stall_cost
+
     def assign(self, env, ids, path, sample, orientations):
         level = self.level if env.cfg.auto_reset else 4
         if hasattr(env, "land_region"):
@@ -113,6 +137,10 @@ class PursuitStages:
         self.stage[ids] = stage
         self.good[ids] = self.samples[ids] = 0
         self.was_inside[ids] = False
+        if hasattr(self, "stall_steps"):
+            self.stall_steps[ids] = self.near_steps[ids] = 0
+            self.previous_planar_speed[ids] = 0
+            self.stall_cost[ids] = self.progress_window[ids] = 0
         self.previous_angle[ids] = 0
         self.history[:, ids] = 0
         self.recovery_time[ids] = 0
@@ -358,7 +386,18 @@ class PursuitStages:
                     steady = (3 - yaw_rate / stationary["max_yaw_rate_rad_s"]).clamp(0, 1) * .5
                     facing = ((bearing.cos() - .5) * 2).clamp(0, 1)
                     credit = .25 * (closing + torch.minimum(closing, fresh))
+                    if "fresh_approach_multiplier" in stationary:
+                        credit *= 1 + (stationary["fresh_approach_multiplier"] - 1) * (gain > 0)
                     self.groups["pursuit"] += (~inside & ~path.fallen) * proximity * slow * steady * facing * credit
+                if "stall_penalty_per_s" in stationary:
+                    active = ~inside & ~path.fallen & (radius <= brake_radius)
+                    if not hasattr(self, "previous_planar_speed"):
+                        self.previous_planar_speed = torch.zeros_like(planar_speed)
+                    slowing = ((self.previous_planar_speed > stationary["max_speed_m_s"])
+                               & (planar_speed < self.previous_planar_speed) & (path.approach_speed > 0))
+                    self.previous_planar_speed.copy_(planar_speed)
+                    correcting = (turning > 0) | slowing
+                    self._apply_stall_cost(radius, active, correcting, env.step_dt, stationary["stall_penalty_per_s"])
                 return success
             progress = (path.approach_speed / .4).clamp(-1, 1)
             credit = torch.where(inside, 1., torch.maximum(progress.clamp_min(0), turning))
@@ -462,6 +501,8 @@ def travel_direction_xyz(env, full_speed_distance_m):
     local = torch.stack((yaw.cos()*x + yaw.sin()*y, yaw.cos()*y - yaw.sin()*x, torch.zeros_like(x)), 1)
     radius = path.stationary["radius_m"]
     magnitude = ((path.distance - radius) / (full_speed_distance_m - radius)).clamp(0, 1)
+    if "direction_exponent" in path.stationary:
+        magnitude = magnitude.pow(path.stationary["direction_exponent"])
     # Normalize after rotation. Leave a few ULPs at saturation so FP32
     # rounding of diagonal directions cannot push the XYZ norm above one.
     limit = 1. - 3 * torch.finfo(local.dtype).eps

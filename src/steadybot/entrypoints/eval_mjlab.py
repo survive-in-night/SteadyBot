@@ -821,6 +821,17 @@ def main() -> None:
                 "exit_fraction_among_entered": float(exited.sum() / entered.sum()) if entered.any() else None,
                 "mean_first_entry_s_among_successes": float(first_entry_s[success_ids].mean()) if success_ids else None,
             }
+            goal = env.pursuit.stationary
+            window = max(1, round(.5 / env.step_dt))
+            if "braking_radius_m" in goal and len(series) > window:
+                # Same distance-only measure for old and new policies, including
+                # corrections. Exclude windows spanning a reset or zone entry.
+                distances = series[:, :, 1]
+                band = active & ~inside & (distances <= goal["braking_radius_m"])
+                stalled = band.unfold(0, window + 1, 1).all(-1) & (
+                    distances[:-window] - distances[window:] < .01 - 1e-6)
+                report["reach_point_first_episode"]["mean_low_progress_s_per_start"] = float(
+                    stalled.sum(0).float().mean() * env.step_dt)
         if env.pursuit.recovery:
             series = torch.stack(pursuit_samples).cpu()
             recovery = {}
