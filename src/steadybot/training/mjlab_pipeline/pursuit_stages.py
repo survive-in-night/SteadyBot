@@ -232,6 +232,10 @@ class PursuitStages:
             if self.adaptive_reach:
                 threshold = math.ceil(stationary["hold_s"] / env.step_dt)
                 gain = (self.best_distance - radius).clamp_min(0)
+                # The episode minimum is reset at spawn. Check it before
+                # updating so crossing the boundary again cannot earn entry.
+                if "first_entry_bonus" in stationary:
+                    entered = inside & ~path.fallen & (self.best_distance > stationary["radius_m"])
                 self.best_distance = torch.minimum(self.best_distance, radius)
                 new_hold = self.good > self.best_hold
                 completed = success & (self.best_hold < threshold)
@@ -301,6 +305,11 @@ class PursuitStages:
                 self.groups["movement"] += delta * movement.clamp(-1, 1)
                 if "roll_penalty" in stationary:
                     self.groups["balance"] -= roll_cost(alignment, stationary)
+                if "level_bonus" in stationary:
+                    # Roll only. Full credit up to 4 degrees, zero at 12.
+                    lo, hi = math.cos(math.radians(12)), math.cos(math.radians(4))
+                    level = ((roll_alignment(data.projected_gravity_b) - lo) / (hi - lo)).clamp(0, 1)
+                    self.groups["balance"] += stationary["level_bonus"] * level * ~path.fallen
                 if "height_penalty" in stationary:
                     height = data.root_link_pos_w[:, 2]
                     if hasattr(env, "land_region"):
@@ -313,6 +322,11 @@ class PursuitStages:
                     bonus = self.groups["movement"].clamp_min(0) * closing * distance_gate
                     self.groups["movement"] += self.far_speed_reward_boost * bonus
                 self.groups["pursuit"] += completed.float() / env.step_dt - delta * pursuit
+                # Reward manager multiplies rates by the control timestep.
+                if "first_entry_bonus" in stationary:
+                    self.groups["pursuit"] += entered.float() * (stationary["first_entry_bonus"] / env.step_dt)
+                if "zone_reward_per_s" in stationary:
+                    self.groups["pursuit"] += (inside & ~path.fallen).float() * stationary["zone_reward_per_s"]
                 if "heading_penalty" in stationary or "orbit_penalty" in stationary:
                     heading, orbit = alignment_cost(
                         path.error, data.root_link_lin_vel_w[:, :2], bearing, radius, stationary

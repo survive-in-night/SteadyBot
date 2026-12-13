@@ -101,7 +101,7 @@ def test_terrain_roll_penalty():
     flat = load_scenario_program(Path("modes/reach_point/scenario.json"))
     assert "roll_penalty" not in flat.document["stationary_target"]
     angles = torch.tensor([0., 4., -10., 10., 15., 20., 80.])
-    assert terrain.document["far_speed_reward_boost"] == 1.
+    assert terrain.document["far_speed_reward_boost"] == 1.5
     roll = angles.deg2rad()
     for pitch in (0., .45, -.45):
         c = float(np.cos(pitch))

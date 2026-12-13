@@ -12,26 +12,7 @@ from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
 @pytest.mark.parametrize("mix", [0., .95, 1.])
 def test_split_tracking_rewards_slow_final_approach_without_balance(mix):
     settings = load_scenario_program(Path("modes/reach_point_split/scenario.json")).document
-    z = torch.zeros(7)
-    # Fresh approach, return, parked, circling, retreat, rotating inside, held.
-    velocity = torch.zeros(7, 3)
-    velocity[:, 0] = torch.tensor([.03, .03, 0., 0., -.03, .01, .01])
-    velocity[3, 1] = .3
-    angular = torch.zeros_like(velocity)
-    angular[:, 2] = torch.tensor([.39, .39, 0., .39, 0., .39, .1])
-    data = SimpleNamespace(heading_w=z + torch.deg2rad(torch.tensor(16.)),
-                           projected_gravity_b=torch.stack((z, z, z - 1), 1),
-                           root_link_pos_w=torch.stack((z, z, z + .235), 1),
-                           root_link_lin_vel_w=velocity, root_link_lin_vel_b=velocity,
-                           root_link_ang_vel_b=angular)
-    env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)}, step_dt=.02,
-                          num_envs=7, device="cpu", episode_length_buf=z.long(),
-                          action_manager=SimpleNamespace(action=velocity, prev_action=velocity))
-    radius = torch.tensor([.153] * 5 + [.02, .02])
-    path = SimpleNamespace(distance=radius, error=torch.stack((radius, z), 1),
-                           velocity=velocity[:, :2]*0, approach_speed=velocity[:, 0],
-                           command=velocity, stationary=settings["stationary_target"],
-                           fallen=z.bool(), end_time=z+30)
+    z, env, data, radius, path = _tracking_sample(settings)
     stages = PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4")
     stages.mix = mix
     stages.previous_angle.copy_(data.heading_w - .39 * env.step_dt)
@@ -339,3 +320,48 @@ def test_reach_trajectories_and_mastery(initial_mix):
     stage.useful_start.zero_()
     stage.record(env, ids)
     assert stage.pending_mix == 0
+
+
+def _tracking_sample(settings):
+    z = torch.zeros(7)
+    # Fresh approach, return, parked, circling, retreat, rotating inside, held.
+    velocity = torch.zeros(7, 3)
+    velocity[:, 0] = torch.tensor([.03, .03, 0., 0., -.03, .01, .01])
+    velocity[3, 1] = .3
+    angular = torch.zeros_like(velocity)
+    angular[:, 2] = torch.tensor([.39, .39, 0., .39, 0., .39, .1])
+    data = SimpleNamespace(heading_w=z + torch.deg2rad(torch.tensor(16.)),
+                           projected_gravity_b=torch.stack((z, z, z - 1), 1),
+                           root_link_pos_w=torch.stack((z, z, z + .235), 1),
+                           root_link_lin_vel_w=velocity, root_link_lin_vel_b=velocity,
+                           root_link_ang_vel_b=angular)
+    env = SimpleNamespace(scene={"robot": SimpleNamespace(data=data)}, step_dt=.02,
+                          num_envs=7, device="cpu", episode_length_buf=z.long(),
+                          action_manager=SimpleNamespace(action=velocity, prev_action=velocity))
+    radius = torch.tensor([.153] * 5 + [.02, .02])
+    path = SimpleNamespace(distance=radius, error=torch.stack((radius, z), 1),
+                           velocity=velocity[:, :2]*0, approach_speed=velocity[:, 0],
+                           command=velocity, stationary=settings["stationary_target"],
+                           fallen=z.bool(), end_time=z+30)
+    return z, env, data, radius, path
+
+
+def test_terrain_entry_is_once_and_occupancy_is_per_second():
+    settings = load_scenario_program(Path("modes/reach_point_terrain/scenario.json")).document
+    z, env, data, radius, path = _tracking_sample(settings)
+    goal = path.stationary
+    plain = {k:v for k,v in goal.items() if k not in ("first_entry_bonus", "zone_reward_per_s", "level_bonus")}
+    stages = [PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4") for _ in range(2)]
+    for stage in stages:
+        stage.best_distance.fill_(1.)
+    path.fallen[-1] = True
+    for distance, bonus in [(.36, 0.), (.35, .4006), (.2, .0006), (.5, 0.), (.3, .0006)]:
+        radius.fill_(distance)
+        path.error[:, 0] = radius
+        for stage, config in zip(stages, [goal, plain]):
+            path.stationary = config
+            stage.update(env, path, z + 4)
+        delta = (stages[0].groups["pursuit"] - stages[1].groups["pursuit"]) * env.step_dt
+        torch.testing.assert_close(delta, (~path.fallen).float() * bonus)
+        level = stages[0].groups["balance"] - stages[1].groups["balance"]
+        torch.testing.assert_close(level, (~path.fallen).float() * .08)
