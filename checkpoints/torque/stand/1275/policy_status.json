@@ -1,0 +1,8 @@
+{
+  "status": "experimental",
+  "deployable": false,
+  "blocker": "actuator parameters are uncalibrated",
+  "latest_checkpoint": "model_1275.pt",
+  "morphology_hash": "b2b1d3d1cc5ed820bdc96b41ca311ca31b447adb092681f4e9f172a017d112eb",
+  "checkpoint_schema": 2
+}

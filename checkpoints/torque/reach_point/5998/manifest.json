@@ -1,0 +1,9 @@
+{
+  "source_checkpoint": "logs/rsl_rl/steadybot_follow_point_flat_reach_qat_a/2026-12-13_09-07-28/model_5998.pt",
+  "iteration": 5998,
+  "sha256": "140e0e04ea2f177966e3fdb31361023cc15ae45bc8b0840e50b5ba9d7892a3f1",
+  "seed": 42,
+  "task": "Mjlab-FollowPoint-Flat-SteadyBot",
+  "parent_checkpoint": "logs/rsl_rl/steadybot_follow_point_flat_reach_qat_a/2026-12-13_08-53-20/model_5050.pt",
+  "parent_sha256": "a0675a92a5a170479872b7a851f084c23847710d88b71303f584b6033d65abe0"
+}

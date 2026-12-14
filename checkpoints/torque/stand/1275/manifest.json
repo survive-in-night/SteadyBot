@@ -1,0 +1,7 @@
+{
+  "source_checkpoint": "logs/rsl_rl/steadybot_stand_flat_xyz_qat/2026-12-11_23-44-25/model_1275.pt",
+  "iteration": 1275,
+  "sha256": "81b81e7e0d90b2cefc22c8a012480c839dc22a4e4345814973adc8864d1c864c",
+  "seed": 42,
+  "task": "Mjlab-Stand-Flat-SteadyBot"
+}
