@@ -10,7 +10,25 @@ from .robot import DEFAULT as DEFAULT_ROBOT
 from .robot import Profile
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT = ROOT / "logs/torque_baseline_model_2725/model_2725.pt"
+CHECKPOINTS = ROOT / "checkpoints"
+DEFAULT = CHECKPOINTS / "torque/reach_point_terrain/2725/model_2725.pt"
+_legacy = ROOT / "logs/torque_baseline_model_2725/model_2725.pt"
+if not DEFAULT.exists() and _legacy.exists():
+    DEFAULT = _legacy
+
+
+def catalog():
+    """Only show complete bundles. Keep raw training runs in the file picker."""
+    return {
+        path.relative_to(CHECKPOINTS).as_posix(): path
+        for path in sorted(CHECKPOINTS.rglob("*.pt"))
+        if all(
+            path.with_name(name).is_file()
+            for name in ("scenario.json", "training.json")
+        )
+    }
+
+
 TASK = "Mjlab-FollowPoint-Flat-SteadyBot"
 
 

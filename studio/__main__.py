@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .engine import DEFAULT, ROOT, TASK, World
+from .engine import DEFAULT, ROOT, TASK, World, catalog
 from .robot import DEFAULT as DEFAULT_ROBOT
 from .robot import Profile, available, duplicate
 from .scene import Scene
@@ -58,9 +58,16 @@ def launcher(args):
     ttk.Label(box, text="SteadyBot Studio", font=("Segoe UI", 20, "bold")).grid(
         row=0, column=0, columnspan=3, sticky="w"
     )
-    model = tk.StringVar(value=str(args.checkpoint))
+    choices = catalog()
+    selected = next(
+        (name for name, path in choices.items() if path == args.checkpoint),
+        str(args.checkpoint),
+    )
+    model = tk.StringVar(value=selected)
     ttk.Label(box, text="Чекпойнт").grid(row=1, column=0, sticky="w")
-    ttk.Entry(box, textvariable=model, width=62).grid(row=1, column=1, pady=12)
+    ttk.Combobox(box, textvariable=model, values=list(choices), width=62).grid(
+        row=1, column=1, pady=12
+    )
 
     def browse():
         path = filedialog.askopenfilename(
@@ -136,7 +143,7 @@ def launcher(args):
                 profile.resolve(profile.validate())
             except Exception as exc:
                 return messagebox.showerror("Версия робота", str(exc))
-            args.checkpoint = Path(model.get())
+            args.checkpoint = choices.get(model.get(), Path(model.get()))
             if not args.checkpoint.is_file():
                 return messagebox.showerror("Модель", "Выберите файл .pt")
             for config in ("scenario.json", "training.json"):

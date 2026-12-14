@@ -1,5 +1,5 @@
 {
-  "checkpoint": "logs/torque_baseline_model_2725/model_2725.pt",
+  "checkpoint": "checkpoints/torque/reach_point_terrain/2725/model_2725.pt",
   "task": null,
   "terrain": false,
   "seed": 42,

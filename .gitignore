@@ -14,3 +14,6 @@ logs/
 artifacts/
 recordings/
 studio/demo/film_*.mp4
+# Keep additional Studio bundles local unless explicitly selected for release.
+/checkpoints/*/*/*/
+!/checkpoints/torque/reach_point_terrain/2725/

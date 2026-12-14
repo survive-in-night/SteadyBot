@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "id": "follow-point-v1",
+  "family": "drive",
+  "observe_target_bearing": false,
+  "target_spawn_radius_m": [
+    1.5,
+    15.0
+  ],
+  "pursuit_recovery": {
+    "burst_ramp_s": 0.3,
+    "burst_min_m_s": 1.0,
+    "burst_max_m_s": 1.2,
+    "burst_hold_s": 0.8,
+    "window_s": 1.0,
+    "closing_speed_m_s": 0.05,
+    "approach_speed_m_s": 0.25,
+    "full_bonus_speed_m_s": 0.6,
+    "inner_radius_m": 0.2,
+    "max_penalty_refund": 0.5
+  },
+  "pursuit_limits": {
+    "fade_start_m": 0.5,
+    "fade_end_m": 1.0,
+    "lost_distance_m": 18.0,
+    "lost_duration_s": 5.0
+  },
+  "scenarios": [
+    {
+      "id": "follow_point",
+      "weight": 1,
+      "topology": [
+        {
+          "id": "floor",
+          "type": "box",
+          "position": [
+            0,
+            0,
+            -0.05
+          ],
+          "size": [
+            28,
+            28,
+            0.05
+          ],
+          "friction": [
+            0.7,
+            1.0,
+            1.4
+          ]
+        }
+      ],
+      "spawn": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation_deg": [
+          0,
+          0,
+          [
+            -180,
+            0,
+            180
+          ]
+        ],
+        "linear_velocity": [
+          0,
+          0,
+          0
+        ],
+        "angular_velocity": [
+          0,
+          0,
+          0
+        ],
+        "ground_on": "floor"
+      },
+      "phases": [
+        {
+          "id": "pursue",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "timer",
+            "value": 49
+          }
+        }
+      ],
+      "rewards": {
+        "follow_distance": 18,
+        "follow_distance_quartic": -0.02,
+        "follow_velocity": 4,
+        "level_chassis": 3,
+        "support_height": 3,
+        "action_rate": -0.03
+      },
+      "success": {
+        "operator": "course_complete"
+      },
+      "termination": {
+        "operator": "all",
+        "conditions": [
+          {
+            "operator": "timer",
+            "value": 1.5
+          },
+          {
+            "operator": "fallen",
+            "max": 1.134
+          }
+        ]
+      }
+    }
+  ],
+  "curriculum": {
+    "operator": "success",
+    "promote": 0.8,
+    "demote": 0.45
+  },
+  "randomization": {
+    "difficulty": [
+      0.15,
+      1.0
+    ]
+  },
+  "collapse_dwell_s": 1.5,
+  "vary_early_routes": true,
+  "group_weights": {
+    "balance": [
+      0.2,
+      0.2,
+      0.2,
+      0.2
+    ],
+    "movement": [
+      0.2,
+      0.2,
+      0.2,
+      0.2
+    ],
+    "direction": [
+      0.15,
+      0.15,
+      0.15,
+      0.15
+    ],
+    "pursuit": [
+      0.4,
+      0.4,
+      0.4,
+      0.4
+    ],
+    "smoothness": [
+      0.05,
+      0.05,
+      0.05,
+      0.05
+    ]
+  },
+  "leg_posture": {
+    "weight": 0.1,
+    "neutral_deg": 2,
+    "maneuver_deg": 8
+  },
+  "adaptive_reach_rewards": "return_v4",
+  "far_speed_reward_boost": 1.5,
+  "full_speed_distance_m": 2.5,
+  "stationary_target": {
+    "radius_m": 0.35,
+    "braking_radius_m": 0.7,
+    "height_target_m": 0.235,
+    "height_penalty": 0.35,
+    "stopping_multiplier": 2.0,
+    "heading_penalty": 0.15,
+    "orbit_penalty": 0.3,
+    "hold_bonus": 0.6,
+    "max_speed_m_s": 0.1,
+    "max_yaw_rate_rad_s": 0.25,
+    "hold_s": 2,
+    "deadline_s": 45,
+    "roll_penalty": 1.2,
+    "roll_reward_gate": true,
+    "level_bonus": 0.08,
+    "first_entry_bonus": 0.4,
+    "zone_exit_penalty": 0.4,
+    "stall_penalty_per_s": 0.4,
+    "direction_exponent": 0.5,
+    "fresh_approach_multiplier": 2.0,
+    "zone_reward_per_s": 0.03
+  },
+  "terrain_seed": 70813
+}

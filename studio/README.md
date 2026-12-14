@@ -4,6 +4,8 @@
 
 ## Первый заезд
 
+В списке **Чекпойнт** доступны [готовые комплекты](../checkpoints/README.md). Studio автоматически находит веса в папке `checkpoints`, если рядом лежат `training.json` и `scenario.json`. Для записи демо использовался `torque/reach_point_terrain/2725`.
+
 В поле **Версия робота** выберите `steadybot_v1` для внешности из ролика или `physics` для геометрии из MuJoCo. Чтобы добавить версию, нажмите **Создать копию**. [Как заменить детали, физику и проверить новую версию](robots/README.md).
 
 1. Дважды щёлкните **SteadyBot Studio.cmd** в корне проекта. Запуск из PowerShell также работает через `python -m studio` в окружении torch.
@@ -59,7 +61,7 @@ def camera(t):
 
 ```powershell
 # Ручной заезд с автоматическим стартом записи
-python -m studio --live --record --checkpoint logs/torque_baseline_model_2725/model_2725.pt
+python -m studio --live --record --checkpoint checkpoints/torque/reach_point_terrain/2725/model_2725.pt
 
 # Вертикальное видео
 python -m studio --batch --script studio/scenarios/eight.py --size shorts
@@ -109,6 +111,6 @@ arrow_trail_speed = frames[:, 38:41]
 
 ## Зависимости
 
-На этом компьютере запуск настроен на окружение Anaconda torch и локальную папку `.venv-studio`. При переносе проекта нужны окружение обучения SteadyBot с MJLab, Tk, FFmpeg и FFprobe в PATH, OpenGL 3.3 и дополнительные пакеты из `python -m pip install -r studio/requirements.txt`. Чекпойнты хранятся отдельно в logs и исключены из Git.
+На этом компьютере запуск настроен на окружение Anaconda torch и локальную папку `.venv-studio`. При переносе проекта нужны окружение обучения SteadyBot с MJLab, Tk, FFmpeg и FFprobe в PATH, OpenGL 3.3 и дополнительные пакеты из `python -m pip install -r studio/requirements.txt`. Демонстрационная модель 2725 входит в репозиторий. Каталог logs с рабочими запусками исключён из Git.
 
 Для импорта STEP нужны cadquery-ocp 7.8.1.1.post1 и cadquery_vtk 9.3.1. Утилита `python -m studio.build_mesh` пересобирает только исходную CAD-версию `steadybot_v1` по старому порядку деталей. Для новых конструкций используйте [профили](robots/README.md). Файл `studio/assets/robot.npz` оставьте без изменений для совместимости со старыми записями.
