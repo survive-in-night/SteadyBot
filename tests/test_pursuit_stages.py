@@ -424,3 +424,34 @@ def test_terrain_direction_and_fresh_credit():
         scores.append(stage.groups["pursuit"])
     assert scores[0][0] > scores[1][0]
     torch.testing.assert_close(scores[0][1:], scores[1][1:])
+
+
+def test_terrain_roll_scales_credits_but_preserves_exit_and_motion_costs():
+    settings = load_scenario_program(Path("modes/reach_point_terrain/scenario.json")).document
+    z, env, data, radius, path = _tracking_sample(settings)
+    angles = torch.tensor([4., -8., 12., -16., 20., 25., 0.])
+    expected = torch.tensor([1., .75, .40, .10, 0., 0., 1.])
+    pitch = torch.tensor(.45)
+    data.projected_gravity_b = torch.stack(
+        (z + pitch.sin(), -angles.deg2rad().sin()*pitch.cos(), -angles.deg2rad().cos()*pitch.cos()), 1)
+    stage = PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4")
+    stage.best_distance.fill_(1.)
+    data.root_link_lin_vel_w.zero_()
+    data.root_link_ang_vel_b.zero_()
+    stage.update(env, path, z + 4)
+    torch.testing.assert_close(stage.body_roll_deg, angles)
+    torch.testing.assert_close(stage.body_pitch_deg, z + pitch.rad2deg())
+    torch.testing.assert_close(stage.roll_scale, expected)
+    for name in ("movement", "pursuit"):
+        credit = stage.groups[name]
+        assert credit[0] > 0
+        torch.testing.assert_close(credit, expected * credit[0])
+    radius.fill_(.6)
+    path.error[:, 0] = radius
+    data.root_link_lin_vel_w[:, 0] = -.3
+    stage.update(env, path, z + 5)
+    for name in ("movement", "pursuit"):
+        cost = stage.groups[name]
+        assert cost[0] < 0
+        torch.testing.assert_close(cost, cost[0].expand_as(cost))
+    assert stage.groups["pursuit"][4] * env.step_dt <= -.4

@@ -24,6 +24,13 @@ def roll_cost(alignment, goal):
     return goal["roll_penalty"] * ((neutral - alignment) / span).clamp(0, 1)
 
 
+def roll_reward_scale(roll_deg):
+    """Linear segments at 4, 8, 12, 16 and 20 degrees, symmetric about zero."""
+    x = (roll_deg.abs() - 4.) / 4.
+    return (1. - .25 * x.clamp(0, 1) - .35 * (x - 1).clamp(0, 1)
+            - .30 * (x - 2).clamp(0, 1) - .10 * (x - 3).clamp(0, 1)).clamp_min(0.)
+
+
 def stopping_cost(distance, speed, yaw_rate, goal):
     """Penalize circling even if radial speed matches the approach command."""
     remaining = (distance - goal["radius_m"]).clamp_min(0.)
@@ -333,8 +340,15 @@ class PursuitStages:
                 self.groups = {name: self.weights[name][self.stage - 1] * value.clamp(-1, 1)
                                for name, value in raw.items()}
                 self.groups["movement"] += delta * movement.clamp(-1, 1)
+                scale = 1.
                 if "roll_penalty" in stationary:
-                    self.groups["balance"] -= roll_cost(alignment, stationary)
+                    self.roll_cost_rate = roll_cost(alignment, stationary)
+                    self.groups["balance"] -= self.roll_cost_rate
+                    if stationary.get("roll_reward_gate"):
+                        gx, gy, gz = data.projected_gravity_b.unbind(1)
+                        self.body_roll_deg = torch.atan2(-gy, -gz).rad2deg()
+                        self.body_pitch_deg = gx.clamp(-1, 1).asin().rad2deg()
+                        self.roll_scale = scale = roll_reward_scale(self.body_roll_deg)
                 if "level_bonus" in stationary:
                     # Roll only. Full credit up to 4 degrees, zero at 12.
                     lo, hi = math.cos(math.radians(12)), math.cos(math.radians(4))
@@ -351,12 +365,19 @@ class PursuitStages:
                     closing = (path.approach_speed / .85).clamp(0, 1)
                     bonus = self.groups["movement"].clamp_min(0) * closing * distance_gate
                     self.groups["movement"] += self.far_speed_reward_boost * bonus
-                self.groups["pursuit"] += completed.float() / env.step_dt - delta * pursuit
+                self.groups["pursuit"] -= delta * pursuit
+                # Gate credits before subtracting independent costs so even a
+                # large simultaneous bonus cannot dilute an exit or orbit penalty.
+                if stationary.get("roll_reward_gate"):
+                    for name in ("movement", "pursuit"):
+                        value = self.groups[name]
+                        self.groups[name] = torch.where(value > 0, value * scale, value)
+                self.groups["pursuit"] += completed.float() * scale / env.step_dt
                 # Reward manager multiplies rates by the control timestep.
                 if "first_entry_bonus" in stationary:
-                    self.groups["pursuit"] += entered.float() * (stationary["first_entry_bonus"] / env.step_dt)
+                    self.groups["pursuit"] += entered.float() * scale * (stationary["first_entry_bonus"] / env.step_dt)
                 if "zone_reward_per_s" in stationary:
-                    self.groups["pursuit"] += (inside & ~path.fallen).float() * stationary["zone_reward_per_s"]
+                    self.groups["pursuit"] += (inside & ~path.fallen).float() * scale * stationary["zone_reward_per_s"]
                 if "zone_exit_penalty" in stationary:
                     # Crossing the boundary counts even before the hold timer starts.
                     exited = self.was_inside & ~inside
@@ -372,7 +393,7 @@ class PursuitStages:
                     # Reward each milestone once. Re-entering the circle cannot
                     # repeatedly collect the first few ticks of the hold.
                     fraction = (self.good / threshold).clamp(max=1)
-                    self.groups["pursuit"] += stationary["hold_bonus"] * new_hold * (.5 + .5 * fraction)
+                    self.groups["pursuit"] += stationary["hold_bonus"] * new_hold * (.5 + .5 * fraction) * scale
                 if "braking_radius_m" in stationary:
                     # Keep this cost independent of the adaptive progress/speed mix.
                     self.groups["pursuit"] -= stopping_cost(radius, planar_speed, yaw_rate, stationary)
@@ -388,7 +409,7 @@ class PursuitStages:
                     credit = .25 * (closing + torch.minimum(closing, fresh))
                     if "fresh_approach_multiplier" in stationary:
                         credit *= 1 + (stationary["fresh_approach_multiplier"] - 1) * (gain > 0)
-                    self.groups["pursuit"] += (~inside & ~path.fallen) * proximity * slow * steady * facing * credit
+                    self.groups["pursuit"] += (~inside & ~path.fallen) * proximity * slow * steady * facing * credit * scale
                 if "stall_penalty_per_s" in stationary:
                     active = ~inside & ~path.fallen & (radius <= brake_radius)
                     if not hasattr(self, "previous_planar_speed"):

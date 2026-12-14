@@ -437,6 +437,13 @@ class LiveTrainingBridge:
                     fields["step_terms"] = torch.where(sampled_done[:, None], 0., step_terms)
                     fields["best_distance"] = path.stages.best_distance[ids]
                     fields["braking"] = path.stages.braking[ids]
+                    if path.stationary.get("roll_reward_gate"):
+                        # Use the pose at reward computation, before reset/forward.
+                        for key in ("body_roll_deg", "body_pitch_deg", "roll_scale", "roll_cost_rate"):
+                            value = getattr(path.stages, key, None)
+                            sample = value[ids] if value is not None else torch.zeros_like(path.distance[ids])
+                            fields[key] = torch.where(sampled_done, 0., sample)
+                        fields["roll_cost_step"] = fields.pop("roll_cost_rate") * self.env.step_dt
                     if "stall_penalty_per_s" in path.stationary:
                         stages = path.stages
                         zero = torch.zeros_like(path.distance)

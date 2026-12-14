@@ -255,7 +255,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
     if "stationary_target" in document:
         goal = document["stationary_target"]
         if (document.get("id") != "follow-point-v1" or "group_weights" not in document or not isinstance(goal, dict)
-                or set(goal) - {"braking_radius_m", "heading_penalty", "orbit_penalty", "hold_bonus",
+                or set(goal) - {"roll_reward_gate", "braking_radius_m", "heading_penalty", "orbit_penalty", "hold_bonus",
                                 "height_target_m", "height_penalty", "stopping_multiplier", "roll_penalty",
                                 "level_bonus", "first_entry_bonus", "zone_reward_per_s", "zone_exit_penalty",
                                 "stall_penalty_per_s", "direction_exponent", "fresh_approach_multiplier"}
@@ -266,7 +266,10 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                                 "level_bonus", "first_entry_bonus", "zone_reward_per_s", "zone_exit_penalty",
                                 "stall_penalty_per_s", "direction_exponent", "fresh_approach_multiplier"}.intersection(goal)
                     and document.get("adaptive_reach_rewards") != "return_v4")
-                or not all(type(v) in (float,int) and math.isfinite(v) and v > 0 for v in goal.values())
+                or not isinstance(goal.get("roll_reward_gate", False), bool)
+                or (goal.get("roll_reward_gate") and "roll_penalty" not in goal)
+                or not all(type(v) in (float,int) and math.isfinite(v) and v > 0
+                           for k, v in goal.items() if k != "roll_reward_gate")
                 or ("braking_radius_m" in goal and (goal["braking_radius_m"] <= goal["radius_m"]
                                                    or document.get("adaptive_reach_rewards") != "return_v4"))
                 or goal["hold_s"] >= goal["deadline_s"]):

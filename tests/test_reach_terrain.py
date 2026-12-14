@@ -111,7 +111,7 @@ def test_terrain_roll_penalty():
         cost = roll_cost(alignment, terrain.document["stationary_target"])
         torch.testing.assert_close(cost[:2], torch.zeros(2))
         assert cost[2] == cost[3] and 0 < cost[3] < cost[4] < cost[5]
-        torch.testing.assert_close(cost[5:], torch.full((2,), .50))
+        torch.testing.assert_close(cost[5:], torch.ones(2))
         if pitch == 0.:
             baseline = cost
         else:
