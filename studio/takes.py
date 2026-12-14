@@ -20,11 +20,17 @@ CAMERAS = {
 SIZES = {"1080p": (1920, 1080), "shorts": (1080, 1920), "720p": (1280, 720)}
 
 
-def normalize(value):
+def normalize(value, limit=1.0):
+    if not np.isfinite(limit) or limit <= 0:
+        raise ValueError("MAX_LENGTH must be positive and finite")
     v = np.asarray(value, dtype=float)
     if v.shape != (2,) or not np.isfinite(v).all():
         raise ValueError("command(t) must return two finite numbers")
-    return v / max(1, np.linalg.norm(v))
+    return v / max(1, np.linalg.norm(v) / limit)
+
+
+def script_vector(script, t):
+    return normalize(script["command"](t), script.get("MAX_LENGTH", 1.0))
 
 
 def screen_vector(dx, up, azimuth):
