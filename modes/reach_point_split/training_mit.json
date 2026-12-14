@@ -1,0 +1,4 @@
+{
+  "extends": "../reach_point/qat.json",
+  "mit_mode": true
+}

@@ -1,0 +1,4 @@
+{
+  "extends": "../follow_point_v2/training.json",
+  "mit_mode": true
+}

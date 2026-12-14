@@ -1,0 +1,4 @@
+{
+  "extends": "get_up.json",
+  "mit_mode": true
+}

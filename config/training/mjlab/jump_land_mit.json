@@ -1,0 +1,4 @@
+{
+  "extends": "jump_land.json",
+  "mit_mode": true
+}

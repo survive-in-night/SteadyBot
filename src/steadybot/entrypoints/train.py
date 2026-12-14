@@ -76,6 +76,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("task_id")
     parser.add_argument("--config", type=Path)
+    parser.add_argument("--mit-mode", action="store_true",
+                        help="Use joint position control for legs and torque control for wheels")
     parser.add_argument("--experiment", help="separate log directory and training lock for a parallel experiment")
     parser.add_argument(
         "--scenario-config", type=Path,
@@ -159,7 +161,8 @@ def main() -> None:
             args.scenario_config = snapshot
         if args.config is None and (previous.parent / "training.json").exists():
             config_path = previous.parent / "training.json"
-    overlay = load_overlay(config_path)
+    overlay = load_overlay(config_path, mit_mode=args.mit_mode)
+    mit = bool(overlay.get("actuator", {}).get("mit_mode"))
     scenario_program = None
     if args.scenario_config is not None:
         scenario_program = load_scenario_program(args.scenario_config)
@@ -222,11 +225,17 @@ def main() -> None:
         report = {"mode": "dry-run", "adaptive": adaptive.enabled}
     else:
         from steadybot.training.mjlab_pipeline.adaptive import preflight_fixed, select_environment_count
-        if adaptive.enabled:
-            selected, report = select_environment_count(args.task_id, config_path, adaptive)
-        else:
-            selected = adaptive.num_envs
-            report = preflight_fixed(args.task_id, config_path, selected, adaptive)
+        # The isolated probe and its cache must see exactly the resolved MIT profile.
+        with tempfile.TemporaryDirectory(prefix="steadybot_config_") as folder:
+            probe_path = config_path
+            if mit:
+                probe_path = Path(folder) / "training.json"
+                probe_path.write_text(json.dumps(overlay), encoding="utf-8")
+            if adaptive.enabled:
+                selected, report = select_environment_count(args.task_id, probe_path, adaptive)
+            else:
+                selected = adaptive.num_envs
+                report = preflight_fixed(args.task_id, probe_path, selected, adaptive)
     env_cfg.scene.num_envs = selected
     live = {
         "enabled": True,
@@ -262,6 +271,7 @@ def main() -> None:
         "independent_warp_worlds": selected,
         "adaptive_report": report,
         "config": str(config_path),
+        "control_mode": "mit_mode" if mit else "torque",
         "scenario_config": str(args.scenario_config.resolve()) if args.scenario_config else "built-in JSON DSL",
         "scenario_hash": scenario_program.digest if scenario_program else env_cfg.commands["motion"].scenario_program and "built-in",
         "live_view": live,
@@ -328,7 +338,7 @@ def main() -> None:
         destination = log_root / run_name / "scenario.json"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
-        if "group_weights" in snapshot or overlay.get("observations", {}).get("actor_architecture") == "spatial_stand_transformer":
+        if mit or "group_weights" in snapshot or overlay.get("observations", {}).get("actor_architecture") == "spatial_stand_transformer":
             destination.with_name("training.json").write_text(json.dumps(overlay, indent=2), encoding="utf-8")
         if args.task_id.split("-")[1] == "FollowPoint":
             import hashlib

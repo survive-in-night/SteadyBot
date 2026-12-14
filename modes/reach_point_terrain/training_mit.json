@@ -1,0 +1,4 @@
+{
+  "extends": "training.json",
+  "mit_mode": true
+}

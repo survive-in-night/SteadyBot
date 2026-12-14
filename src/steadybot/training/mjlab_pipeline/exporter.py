@@ -24,6 +24,49 @@ ACTOR_OBSERVATION_TERMS = (
 )
 
 
+def _with_mit_output(base, infos):
+    profile = infos.get("mit_mode")
+    if not profile:
+        return base, "normalized_torque"
+    import torch
+    from .mit import motor_rows
+
+    cfg = infos["actuator_config"]
+    rows = motor_rows(profile)
+    limits = cfg["torque_limits_nm"]
+
+    class MixedPolicy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.base = base
+            for index, key in enumerate(("negative", "positive")):
+                values = [abs(row[index]) if row[2] else limits[i] for i, row in enumerate(rows)]
+                self.register_buffer(key, torch.tensor(values + [0.], dtype=torch.float32))
+
+        def forward(self, observation, *memory):
+            result = self.base(observation, *memory)
+            action = result[0] if memory else result
+            dead = cfg["dead_zone"]
+            action = action.sign() * (action.abs() - dead).clamp_min(0.) / (1. - dead)
+            command = action * torch.where(action < 0, self.negative, self.positive)
+            return (command, *result[1:]) if memory else command
+
+    return MixedPolicy().eval(), "joint_position_rad_wheel_torque_nm"
+
+
+def _describe_mit(manifest, infos):
+    profile = infos.get("mit_mode")
+    if profile:
+        from .robot import ACTUATED_JOINT_NAMES
+        cfg = infos["actuator_config"]
+        manifest.update(format_version=4, control_mode="mit_mode", mit_mode=profile,
+                        action_order=[*ACTUATED_JOINT_NAMES, "reserved"],
+                        output_units=["rad", "rad", "Nm", "rad", "rad", "rad", "Nm", "inactive"],
+                        dead_zone=cfg["dead_zone"], desired_velocity_rad_s=0., leg_feedforward_nm=0.,
+                        previous_requested_action="normalized_after_dead_zone",
+                        previous_applied_action="normalized_delivered_torque")
+
+
 def export_rsl_checkpoint(
     task_id: str, checkpoint: Path, output: Path, *, seed: int = 1234, quantization=None
 ) -> dict[str, object]:
@@ -51,16 +94,21 @@ def export_rsl_checkpoint(
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     if any(k in saved["actor_state_dict"] for k in ("blocks.0.relative_bias","blocks.0.gates.weight")):
         return export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization)
-    if (saved.get("infos") or {}).get("mit_mode"):
-        raise ValueError("MIT export requires the recurrent policy contract")
+    infos = saved.get("infos") or {}
     if quantization == "int8":
         raise ValueError("INT8 requires a spatial transformer")
     if saved["actor_state_dict"]["mlp.0.weight"].shape[1] != 45:
         raise ValueError("experimental observation layout is not supported by the 45-input deployment contract")
     del saved
     env_cfg = load_env_cfg(task_id, play=True)
-    env_cfg.scene.num_envs = 1
     agent_cfg = load_rl_cfg(task_id)
+    if infos.get("mit_mode"):
+        from .config_overlay import apply_overlay, load_overlay
+        from .env_cfg import apply_scenario_program
+        from .scenario_dsl import load_scenario_program
+        apply_scenario_program(env_cfg, load_scenario_program(checkpoint.parent / "scenario.json"))
+        apply_overlay(env_cfg, agent_cfg, load_overlay(checkpoint.parent / "training.json"))
+    env_cfg.scene.num_envs = 1
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     env = ManagerBasedRlEnv(cfg=env_cfg, device=device)
     wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
@@ -70,7 +118,7 @@ def export_rsl_checkpoint(
         str(checkpoint), load_cfg={"actor": True}, strict=True, map_location=device
     )
     actor = runner.alg.get_policy()
-    policy = BoundedOnnxPolicy(actor).cpu().eval()
+    policy, output_name = _with_mit_output(BoundedOnnxPolicy(actor).cpu().eval(), infos)
     output.parent.mkdir(parents=True, exist_ok=True)
     dummy = torch.zeros((1, 45), dtype=torch.float32)
     torch.onnx.export(
@@ -78,8 +126,8 @@ def export_rsl_checkpoint(
         dummy,
         str(output),
         input_names=["observation"],
-        output_names=["normalized_torque"],
-        dynamic_axes={"observation": {0: "batch"}, "normalized_torque": {0: "batch"}},
+        output_names=[output_name],
+        dynamic_axes={"observation": {0: "batch"}, output_name: {0: "batch"}},
         opset_version=18,
         dynamo=False,
     )
@@ -89,7 +137,7 @@ def export_rsl_checkpoint(
     with torch.no_grad():
         expected = policy(torch.from_numpy(corpus)).numpy()
     session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
-    actual = session.run(["normalized_torque"], {"observation": corpus})[0]
+    actual = session.run([output_name], {"observation": corpus})[0]
     max_error = float(np.max(np.abs(expected - actual)))
     if max_error > 1e-5:
         env.close()
@@ -120,11 +168,12 @@ def export_rsl_checkpoint(
             "calibrated": False,
         },
         "input_name": "observation",
-        "output_name": "normalized_torque",
+        "output_name": output_name,
         "output_activation": "tanh",
         "parity_seed": seed,
         "parity_max_abs_error": max_error,
     }
+    _describe_mit(manifest, infos)
     manifest_path = output.with_suffix(".manifest.json")
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     env.close()
@@ -171,33 +220,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
     length = torch.zeros(1, dtype=torch.long)
     inputs = ["observation", "memory", "length"]
     outputs = ["normalized_torque", "next_memory", "next_length"]
-    profile = saved["infos"].get("mit_mode")
-    if profile:
-        from .mit import motor_rows
-        from .robot import ACTUATED_JOINT_NAMES
-        cfg = saved["infos"]["actuator_config"]
-        rows = motor_rows(profile)
-        limits = cfg["torque_limits_nm"]
-        if delta:
-            raise ValueError("MIT export requires the spatial transformer")
-
-        class MixedPolicy(torch.nn.Module):
-            def __init__(self, base):
-                super().__init__()
-                self.base = base
-                for index, key in enumerate(("negative", "positive")):
-                    values = [abs(row[index]) if row[2] else limits[i] for i, row in enumerate(rows)]
-                    self.register_buffer(key, torch.tensor(values + [0.], dtype=torch.float32))
-
-            def forward(self, observation, memory, length):
-                action, state, count = self.base(observation, memory, length)
-                dead = cfg["dead_zone"]
-                action = action.sign() * (action.abs() - dead).clamp_min(0.) / (1. - dead)
-                command = action * torch.where(action < 0, self.negative, self.positive)
-                return command, state, count
-
-        graph = MixedPolicy(graph).eval()
-        outputs[0] = "joint_position_rad_wheel_torque_nm"
+    graph, outputs[0] = _with_mit_output(graph, saved["infos"])
     output.parent.mkdir(parents=True, exist_ok=True)
     if delta:
         inputs, outputs = inputs[:2], outputs[:2]
@@ -229,12 +252,6 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
                     memory_shape=list(memory.shape), input_name=inputs[0], output_name=outputs[0],
                     quantization=quantization, model_bytes=output.stat().st_size,
                     parity_seed=seed, parity_max_abs_error=error)
-    if profile:
-        manifest.update(format_version=4, control_mode="mit_mode", mit_mode=profile,
-                        action_order=[*ACTUATED_JOINT_NAMES, "reserved"],
-                        output_units=["rad", "rad", "Nm", "rad", "rad", "rad", "Nm", "inactive"],
-                        dead_zone=cfg["dead_zone"], desired_velocity_rad_s=0., leg_feedforward_nm=0.,
-                        previous_requested_action="normalized_after_dead_zone",
-                        previous_applied_action="normalized_delivered_torque")
+    _describe_mit(manifest, saved["infos"])
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"onnx":str(output), **manifest}

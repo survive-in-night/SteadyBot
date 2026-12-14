@@ -84,3 +84,46 @@ def test_restore_displaced_joint():
         d.joint_vel[:, 0] += .002 * t._delivered_torque[:, 0] / .01
         d.joint_pos[:, 0] += .002 * d.joint_vel[:, 0]
     assert d.joint_pos[:, 0].abs().max() < .01
+
+
+def test_mit_switch_for_every_registered_task():
+    from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+    from steadybot.entrypoints.train import _default_overlay
+    from steadybot.training.mjlab_pipeline.config_overlay import apply_overlay
+    from steadybot.training.mjlab_pipeline.registry import STEADYBOT_TASKS
+
+    for task in STEADYBOT_TASKS:
+        path = _default_overlay(task)
+        original = load_overlay(path)
+        assert not original["actuator"].get("mit_mode")
+        cfg = load_overlay(path, mit_mode=True)
+        assert cfg["ppo"] == original["ppo"]
+        env = load_env_cfg(task)
+        apply_overlay(env, load_rl_cfg(task), cfg)
+        assert env.actions["torque"].mit_mode == profile()
+        assert env.events["actuator_parameters"].params["delay_jitter_steps"] == (0, 2)
+
+
+@pytest.mark.parametrize("name", ["follow_point", "follow_point_v2", "follow_point_split",
+                                  "follow_point_terrain", "reach_point", "reach_point_split",
+                                  "reach_point_terrain"])
+def test_mit_follow_scenarios(name, tmp_path):
+    import json
+    from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+    from steadybot.training.mjlab_pipeline.config_overlay import apply_overlay
+    from steadybot.training.mjlab_pipeline.env_cfg import apply_scenario_program
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    task = "Mjlab-FollowPoint-Flat-SteadyBot"
+    env = load_env_cfg(task)
+    root = Path("modes") / name
+    cfg = load_overlay(root / "training_mit.json")
+    program = load_scenario_program(root / "scenario.json")
+    apply_scenario_program(env, program)
+    agent = load_rl_cfg(task)
+    apply_overlay(env, agent, cfg)
+    assert env.actions["torque"].mit_mode == profile()
+    assert agent.algorithm.class_name.endswith("ObjectivePPO") == name.endswith("_split")
+    snapshot = tmp_path / "training.json"
+    snapshot.write_text(json.dumps(cfg))
+    assert load_overlay(snapshot) == cfg

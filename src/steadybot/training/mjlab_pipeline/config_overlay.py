@@ -64,14 +64,20 @@ def _merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def load_overlay(path: Path) -> dict[str, Any]:
+def load_overlay(path: Path, *, mit_mode: bool = False) -> dict[str, Any]:
     path = path.resolve()
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("training overlay must be a JSON object")
     parent = data.pop("extends", None)
     merged = load_overlay(path.parent / parent) if parent else {}
+    enable_mit = data.pop("mit_mode", False)
+    if type(enable_mit) is not bool:
+        raise ValueError("mit_mode must be boolean")
     merged = _merge(merged, data)
+    if (mit_mode or enable_mit) and "mit_mode" not in merged.get("actuator", {}):
+        profile = Path(__file__).resolve().parents[4] / "config/training/actuators/mit.json"
+        merged = _merge(merged, load_overlay(profile))
     _reject_unknown(merged, _TOP_LEVEL - {"extends"}, "top-level")
     for key, allowed in (
         ("adaptive", _ADAPTIVE), ("environment", _ENVIRONMENT),

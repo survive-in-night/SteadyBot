@@ -1,0 +1,4 @@
+{
+  "extends": "stand.json",
+  "mit_mode": true
+}

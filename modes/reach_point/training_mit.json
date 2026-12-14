@@ -1,0 +1,4 @@
+{
+  "extends": "qat.json",
+  "mit_mode": true
+}

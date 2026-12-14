@@ -14,6 +14,30 @@ python -m steadybot.entrypoints.train Mjlab-Stand-Flat-SteadyBot `
 Для продолжения используйте MIT-чекпойнт с тем же профилем. Старые
 чекпойнты с управлением моментом несовместимы.
 
+## Другие сценарии
+
+Добавьте `--mit-mode` к обычной команде обучения MJLab. Для ReachPoint
+на рельефе команда выглядит так
+
+```powershell
+python -m steadybot.entrypoints.train Mjlab-FollowPoint-Flat-SteadyBot `
+  --experiment reach_terrain_mit --mit-mode `
+  --config modes/reach_point_terrain/training.json `
+  --scenario-config modes/reach_point_terrain/scenario.json `
+  --live-viewer viser
+```
+
+Для всех вариантов ReachPoint и FollowPoint можно также выбрать
+`training_mit.json` рядом с соответствующим `scenario.json` и опустить
+флаг. Для обычных задач в `config/training/mjlab` есть `stand_mit.json`,
+`drive_mit.json`, `jump_land_mit.json` и `get_up_mit.json`.
+Пользовательские настройки обучения могут включить общий профиль полем
+`"mit_mode": true` на верхнем уровне JSON.
+
+При продолжении с явным путём к чекпойнту сохраните имя эксперимента
+и опустите `--config`. Программа восстановит параметры из папки прогона.
+Для переноса между задачами нужны совместимые архитектура и входы модели.
+
 ## Как устроен привод
 
 Политика обновляет команду каждые 20 мс. Локальный контроллер пересчитывает
@@ -26,7 +50,7 @@ python -m steadybot.entrypoints.train Mjlab-Stand-Flat-SteadyBot `
 −62…26°, у общего бокового привода −10…10°. Заданная скорость и добавочный
 момент ног равны нулю. Kp задаётся в Н·м/рад, Kd в Н·м·с/рад.
 
-Параметры в [training.json](training.json) условные. Константы момента
+Параметры в [общем профиле MIT](../../config/training/actuators/mit.json) условные. Константы момента
 приведены к выходу передачи. Ток ограничивает электромагнитный момент
 каждого канала по формуле `current_limit_a × kt_nm_a`. Пассивное трение
 учитывается отдельно. Скоростная характеристика приближённая, номинал
