@@ -1,0 +1,4 @@
+{
+  "extends": "../reach_point_terrain/training.json",
+  "ppo": {"schedule": "fixed", "learning_rate": 0.000005, "max_iterations": 500}
+}

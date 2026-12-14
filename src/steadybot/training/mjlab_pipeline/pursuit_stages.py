@@ -520,10 +520,14 @@ def travel_direction_xyz(env, full_speed_distance_m):
     yaw = env.scene["robot"].data.heading_w
     x, y = path.error.unbind(1)
     local = torch.stack((yaw.cos()*x + yaw.sin()*y, yaw.cos()*y - yaw.sin()*x, torch.zeros_like(x)), 1)
-    radius = path.stationary["radius_m"]
-    magnitude = ((path.distance - radius) / (full_speed_distance_m - radius)).clamp(0, 1)
-    if "direction_exponent" in path.stationary:
-        magnitude = magnitude.pow(path.stationary["direction_exponent"])
+    if path.stationary:
+        radius = path.stationary["radius_m"]
+        magnitude = ((path.distance - radius) / (full_speed_distance_m - radius)).clamp(0, 1)
+        if "direction_exponent" in path.stationary:
+            magnitude = magnitude.pow(path.stationary["direction_exponent"])
+    else:
+        # Moving targets have no stationary hold radius.
+        magnitude = (path.distance / full_speed_distance_m).clamp(0, 1).sqrt()
     # Normalize after rotation. Leave a few ULPs at saturation so FP32
     # rounding of diagonal directions cannot push the XYZ norm above one.
     limit = 1. - 3 * torch.finfo(local.dtype).eps

@@ -230,6 +230,9 @@ class Pursuit:
         self.origin[ids] = positions[:,:2] + self.spawn_offset[ids]
         if hasattr(self, "stages"):
             self.stages.assign(env, ids, self, sample, orientations)
+        # Stage assignment can replace both cruise and burst speeds.
+        if self.recovery and not self.stationary and "speed_scale" in self.recovery:
+            self.maneuvers[ids, 3:5] *= self.recovery["speed_scale"]
         self.target[ids] = self.origin[ids]
         self.time_close[ids] = 0
         self.lost_steps[ids] = 0

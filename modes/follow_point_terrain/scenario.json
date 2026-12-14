@@ -1,0 +1,6 @@
+{
+  "extends": "../follow_point_v2/scenario.json",
+  "terrain_seed": 70813,
+  "full_speed_distance_m": 2.5,
+  "pursuit_recovery": {"speed_scale": 1.2}
+}

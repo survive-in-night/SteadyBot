@@ -455,3 +455,30 @@ def test_terrain_roll_scales_credits_but_preserves_exit_and_motion_costs():
         assert cost[0] < 0
         torch.testing.assert_close(cost, cost[0].expand_as(cost))
     assert stage.groups["pursuit"][4] * env.step_dt <= -.4
+
+
+def test_moving_terrain_speed_and_xyz():
+    from steadybot.training.mjlab_pipeline.follow_point import Pursuit
+    from steadybot.training.mjlab_pipeline.pursuit_stages import travel_direction_xyz
+    doc = load_scenario_program(Path("modes/follow_point_terrain/scenario.json")).document
+    n = 128
+    ids = torch.arange(n)
+    robot = SimpleNamespace(find_bodies=lambda *a, **k: ([0, 1], None),
+                            data=SimpleNamespace(heading_w=torch.zeros(n)))
+    env = SimpleNamespace(num_envs=n, step_dt=.02, device="cpu", scene={"robot": robot},
+                          cfg=SimpleNamespace(auto_reset=True, seed=742), land_region=ids % 4,
+                          steadybot_episode_counters=ids * 0, episode_length_buf=ids * 0)
+    recovery = doc["pursuit_recovery"]
+    paths = []
+    for settings in (dict(recovery, speed_scale=1.), recovery):
+        path = Pursuit(env, doc["pursuit_limits"], settings, doc["target_spawn_radius_m"])
+        path.stages = PursuitStages(env, doc["group_weights"], vary_early_routes=True)
+        path.reset(env, ids, torch.zeros(n, 3), torch.tensor([[1., 0., 0., 0.]]).repeat(n, 1))
+        paths.append(path)
+    torch.testing.assert_close(paths[1].maneuvers[:, 3:5], paths[0].maneuvers[:, 3:5] * 1.2)
+    env.pursuit = path
+    path.error = torch.stack((torch.linspace(0, 5, n), torch.zeros(n)), 1)
+    path.distance = path.error.norm(dim=1)
+    xyz = travel_direction_xyz(env, doc["full_speed_distance_m"])
+    torch.testing.assert_close(xyz[:, 0], (path.distance / 2.5).clamp_max(1).sqrt())
+    assert xyz.shape == (n, 3) and (xyz.norm(dim=1) <= 1).all()

@@ -247,11 +247,13 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
     document = _load_inherited(path, set())
     _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m", "adaptive_reach_rewards", "far_speed_reward_boost", "terrain_seed"}, "document")
     if "terrain_seed" in document:
+        moving = ("stationary_target" not in document and document.get("id") == "follow-point-v1"
+                  and {"pursuit_recovery", "group_weights"} <= document.keys())
         if (type(document["terrain_seed"]) is not int or document["terrain_seed"] < 0
-                or document.get("adaptive_reach_rewards") != "return_v4"
+                or (not moving and document.get("adaptive_reach_rewards") != "return_v4")
                 or document.get("target_spawn_radius_m", [0, 100])[1] > 15
                 or document.get("ppo_objectives")):
-            raise ScenarioValidationError("terrain_seed requires single-critic ReachPoint within 15 m")
+            raise ScenarioValidationError("terrain_seed requires single-critic ReachPoint or staged FollowPoint within 15 m")
     if "stationary_target" in document:
         goal = document["stationary_target"]
         if (document.get("id") != "follow-point-v1" or "group_weights" not in document or not isinstance(goal, dict)
@@ -276,9 +278,10 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             raise ScenarioValidationError("invalid stationary_target settings")
     if "full_speed_distance_m" in document:
         distance = document["full_speed_distance_m"]
-        if ("stationary_target" not in document or type(distance) not in (float, int)
-                or not math.isfinite(distance) or distance <= document["stationary_target"]["radius_m"]):
-            raise ScenarioValidationError("full_speed_distance_m must exceed the stationary target radius")
+        if (("stationary_target" not in document and "terrain_seed" not in document)
+                or type(distance) not in (float, int) or not math.isfinite(distance)
+                or distance <= document.get("stationary_target", {}).get("radius_m", 0.)):
+            raise ScenarioValidationError("full_speed_distance_m must exceed the target radius")
     if "target_spawn_radius_m" in document:
         radius = document["target_spawn_radius_m"]
         if (document.get("id") != "follow-point-v1" or not isinstance(radius, list) or len(radius) != 2
@@ -339,7 +342,8 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         keys = {"window_s", "closing_speed_m_s", "approach_speed_m_s", "full_bonus_speed_m_s",
                 "inner_radius_m", "max_penalty_refund"}
         burst_keys = {"burst_ramp_s", "burst_min_m_s", "burst_max_m_s", "burst_hold_s"}
-        if ("pursuit_limits" not in document or not isinstance(settings, dict) or set(settings) not in (keys, keys | burst_keys)
+        if ("pursuit_limits" not in document or not isinstance(settings, dict)
+                or set(settings) - {"speed_scale"} not in (keys, keys | burst_keys)
                 or not all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in settings.values())
                 or settings["max_penalty_refund"] >= 1
                 or settings["inner_radius_m"] >= document["pursuit_limits"]["fade_end_m"]):
