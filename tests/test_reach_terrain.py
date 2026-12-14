@@ -109,10 +109,13 @@ def test_terrain_roll_penalty():
         alignment = roll_alignment(g)
         torch.testing.assert_close(alignment, roll.cos())
         cost = roll_cost(alignment, terrain.document["stationary_target"])
-        assert cost[0] == 0
-    torch.testing.assert_close(cost[:2], torch.zeros(2))
-    assert cost[2] == cost[3] and 0 < cost[3] < cost[4] < cost[5]
-    torch.testing.assert_close(cost[5:], torch.full((2,), .25))
+        torch.testing.assert_close(cost[:2], torch.zeros(2))
+        assert cost[2] == cost[3] and 0 < cost[3] < cost[4] < cost[5]
+        torch.testing.assert_close(cost[5:], torch.full((2,), .50))
+        if pitch == 0.:
+            baseline = cost
+        else:
+            torch.testing.assert_close(cost, baseline)
 
 
 def test_terrain_curriculum():

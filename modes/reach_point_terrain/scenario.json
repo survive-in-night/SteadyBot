@@ -7,7 +7,7 @@
   "stationary_target": {
     "radius_m": 0.35,
     "deadline_s": 45,
-    "roll_penalty": 0.25,
+    "roll_penalty": 0.50,
     "level_bonus": 0.08,
     "first_entry_bonus": 0.4,
     "zone_exit_penalty": 0.4,
