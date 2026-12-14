@@ -9,7 +9,8 @@ import numpy as np
 
 class OnnxPolicy:
     def __init__(self, model_path: str | Path, manifest_path: str | Path,
-                 *, expected_schema_hash: str, intra_op_threads: int | None = None) -> None:
+                 *, expected_schema_hash: str, intra_op_threads: int | None = None,
+                 expected_control_mode: str = "torque") -> None:
         try:
             import onnxruntime as ort
         except ImportError as exc:
@@ -19,6 +20,8 @@ class OnnxPolicy:
             ) from exc
         self.model_path = Path(model_path)
         manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        if manifest.get("control_mode", "torque") != expected_control_mode:
+            raise ValueError("ONNX control mode mismatch: joint angles cannot be applied as torques")
         if manifest["schema_hash"] != expected_schema_hash:
             raise ValueError("policy morphology/observation schema hash mismatch")
         self.input_size = int(manifest["input_size"])

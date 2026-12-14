@@ -66,6 +66,7 @@ class SteadyBotTorqueActionCfg(ActionTermCfg):
     stribeck_speed_rad_s: float = 0.5
     backlash_rad: float = 0.002
     calibrated: bool = False
+    mit_mode: dict | None = None
     hip_roll_soft_limit_rad: float = 0.1396263402  # 8 deg
     hip_roll_hard_limit_rad: float = 0.1745329252  # 10 deg
 
@@ -83,7 +84,7 @@ class SteadyBotTorqueAction(ActionTerm):
     def __init__(self, cfg: SteadyBotTorqueActionCfg, env) -> None:
         super().__init__(cfg, env)
         self.cfg = cfg
-        validate_delay_range(cfg.delay_steps, (0, 1), max(2, cfg.delay_steps + 2))
+        validate_delay_range(cfg.delay_steps, (0, 1), max(2, cfg.delay_steps + (3 if cfg.mit_mode else 2)))
         target_ids, target_names = self._entity.find_joints_by_actuator_names(
             cfg.actuator_names
         )
@@ -114,9 +115,12 @@ class SteadyBotTorqueAction(ActionTerm):
         )
         self._delivered_torque = torch.zeros_like(self._applied_torque)
         self._delay = torch.zeros(
-            (max(2, cfg.delay_steps + 2), self.num_envs, 8), device=self.device
+            (max(2, cfg.delay_steps + (3 if cfg.mit_mode else 2)), self.num_envs, 8), device=self.device
         )
         self._delay_index = 0
+        if cfg.mit_mode:
+            from .mit import initialize
+            initialize(self)
         self.strength_scale = torch.ones((self.num_envs, 1), device=self.device)
         self.battery_scale = torch.ones((self.num_envs, 1), device=self.device)
         self.response_time_scale = torch.ones((self.num_envs, 1), device=self.device)
@@ -158,10 +162,17 @@ class SteadyBotTorqueAction(ActionTerm):
             (magnitude - self.dead_zone) / (1.0 - self.dead_zone), min=0.0
         )
         self._raw_actions.copy_(action)
-        self._delay[self._delay_index].copy_(action)
+        if not self.cfg.mit_mode:
+            self._push_command()
+
+    def _push_command(self):
+        self._delay[self._delay_index].copy_(self._raw_actions)
         self._delay_index = (self._delay_index + 1) % self._delay.shape[0]
 
     def apply_actions(self) -> None:
+        if self.cfg.mit_mode:
+            # MIT delays the setpoint by physics ticks, not entire policy frames.
+            self._push_command()
         if self._raw_actions.is_cuda:
             from .drive_kernel import apply_drive
             apply_drive(self)
@@ -177,11 +188,16 @@ class SteadyBotTorqueAction(ActionTerm):
         delayed8 = self._delay[read_indices, world_ids]
         requested = delayed8[:, self._active_indices] * self._active_limits
         velocity = self._entity.data.joint_vel[:, self._target_ids]
+        voltage = 1.
+        if self.cfg.mit_mode:
+            from .mit import request
+            requested = request(self, delayed8[:, self._active_indices], velocity)
+            voltage = self.cfg.mit_mode["voltage_v"] / 24.
         speed_envelope = torch.clamp(
             1.0 - torch.abs(velocity) / self._speed_limits, min=0.0, max=1.0
         )
         sag = torch.clamp(
-            self.battery_scale
+            self.battery_scale * voltage
             - self.cfg.battery_sag_fraction * torch.abs(requested) / self._active_limits,
             min=0.0,
             max=1.2,
@@ -190,6 +206,10 @@ class SteadyBotTorqueAction(ActionTerm):
             self._active_limits * speed_envelope * sag
             * self.strength_scale * self.thermal_scale
         )
+        if self.cfg.mit_mode:
+            limit = torch.minimum(limit, torch.minimum(self.mit_params[:, 4], self._active_limits))
+            self.mit_diag[:, :, 2] = requested
+            self.mit_diag[:, :, 3] = requested.abs() > limit
         target = torch.clamp(requested, min=-limit, max=limit)
         roll = self._entity.data.joint_pos[:, self._target_ids[3]]
         soft = self.cfg.hip_roll_soft_limit_rad
@@ -217,6 +237,8 @@ class SteadyBotTorqueAction(ActionTerm):
         desired_delta = alpha * (target - self._applied_torque)
         max_delta = self.cfg.max_slew_nm_s * dt
         self._applied_torque.add_(torch.clamp(desired_delta, -max_delta, max_delta))
+        if self.cfg.mit_mode:
+            self._applied_torque.clamp_(min=-limit, max=limit)
         friction_magnitude = (
             self.cfg.coulomb_friction_nm
             + self.cfg.stribeck_friction_nm
@@ -245,6 +267,8 @@ class SteadyBotTorqueAction(ActionTerm):
         self._applied_torque[env_ids] = 0.0
         self._delivered_torque[env_ids] = 0.0
         self._delay[:, env_ids] = 0.0
+        if self.cfg.mit_mode:
+            self.mit_diag[env_ids] = 0.
         self._backlash_remaining[env_ids] = 0.0
         self._previous_target_sign[env_ids] = 0.0
 
@@ -265,6 +289,10 @@ def randomize_actuator_parameters(
     low, high = validate_delay_range(term.cfg.delay_steps, delay_jitter_steps, len(term._delay))
     counters = getattr(env, "steadybot_episode_counters", None)
     selected_counters = counters[env_ids] if counters is not None else torch.zeros_like(env_ids)
+    if term.cfg.mit_mode:
+        variation = term.cfg.mit_mode["gain_variation"]
+        term.mit_gains[env_ids] = uniform_batch(
+            env, env_ids, selected_counters, 107, 1 - variation, 1 + variation, (2,))
     term.strength_scale[env_ids, 0] = uniform_batch(env, env_ids, selected_counters, 101, *strength_range)
     term.battery_scale[env_ids, 0] = uniform_batch(env, env_ids, selected_counters, 102, *battery_range)
     term.response_time_scale[env_ids, 0] = uniform_batch(env, env_ids, selected_counters, 103, *response_time_scale_range)

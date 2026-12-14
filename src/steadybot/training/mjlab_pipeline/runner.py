@@ -26,6 +26,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
     def __init__(self, env, train_cfg: dict, log_dir: str | None = None,
                  device: str = "cpu", **kwargs) -> None:
         self._steadybot_training_env = env
+        self.mit_mode = env.unwrapped.cfg.actions["torque"].mit_mode
         if os.getenv("STEADYBOT_PHYSICS_PROFILE", "default") != "default":
             from .physics import configure_physics
             configure_physics(env.unwrapped.sim)
@@ -202,6 +203,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, list(map(int, stages.mastery_window)))
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
+            "mit_mode": self.mit_mode,
+            "control_mode": "mit_mode" if self.mit_mode else "torque",
+            "actuator_config": (vars(self._steadybot_training_env.unwrapped.cfg.actions["torque"]).copy()
+                                if self.mit_mode else None),
             "compute": self.compute,
             "lr_decay": self.lr_decay,
             "lr_decay_updates": self.lr_decay_updates,
@@ -277,8 +282,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         )
 
     def load(self, path: str, load_cfg=None, strict: bool = True, map_location=None):
+        from .mit import check_mode
+        saved = torch.load(path, map_location="cpu", weights_only=False)
+        check_mode(saved, self.mit_mode)
+        if load_cfg is not None:
+            del saved
         if load_cfg is None:
-            saved = torch.load(path, map_location="cpu", weights_only=False)
             if saved.get("infos", {}).get("actor_only_migration"):
                 raise ValueError("migrated checkpoint supports actor initialization only, not resume")
             del saved

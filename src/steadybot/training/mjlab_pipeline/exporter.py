@@ -51,6 +51,8 @@ def export_rsl_checkpoint(
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     if any(k in saved["actor_state_dict"] for k in ("blocks.0.relative_bias","blocks.0.gates.weight")):
         return export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization)
+    if (saved.get("infos") or {}).get("mit_mode"):
+        raise ValueError("MIT export requires the recurrent policy contract")
     if quantization == "int8":
         raise ValueError("INT8 requires a spatial transformer")
     if saved["actor_state_dict"]["mlp.0.weight"].shape[1] != 45:
@@ -169,6 +171,33 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
     length = torch.zeros(1, dtype=torch.long)
     inputs = ["observation", "memory", "length"]
     outputs = ["normalized_torque", "next_memory", "next_length"]
+    profile = saved["infos"].get("mit_mode")
+    if profile:
+        from .mit import motor_rows
+        from .robot import ACTUATED_JOINT_NAMES
+        cfg = saved["infos"]["actuator_config"]
+        rows = motor_rows(profile)
+        limits = cfg["torque_limits_nm"]
+        if delta:
+            raise ValueError("MIT export requires the spatial transformer")
+
+        class MixedPolicy(torch.nn.Module):
+            def __init__(self, base):
+                super().__init__()
+                self.base = base
+                for index, key in enumerate(("negative", "positive")):
+                    values = [abs(row[index]) if row[2] else limits[i] for i, row in enumerate(rows)]
+                    self.register_buffer(key, torch.tensor(values + [0.], dtype=torch.float32))
+
+            def forward(self, observation, memory, length):
+                action, state, count = self.base(observation, memory, length)
+                dead = cfg["dead_zone"]
+                action = action.sign() * (action.abs() - dead).clamp_min(0.) / (1. - dead)
+                command = action * torch.where(action < 0, self.negative, self.positive)
+                return command, state, count
+
+        graph = MixedPolicy(graph).eval()
+        outputs[0] = "joint_position_rad_wheel_torque_nm"
     output.parent.mkdir(parents=True, exist_ok=True)
     if delta:
         inputs, outputs = inputs[:2], outputs[:2]
@@ -200,5 +229,12 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
                     memory_shape=list(memory.shape), input_name=inputs[0], output_name=outputs[0],
                     quantization=quantization, model_bytes=output.stat().st_size,
                     parity_seed=seed, parity_max_abs_error=error)
+    if profile:
+        manifest.update(format_version=4, control_mode="mit_mode", mit_mode=profile,
+                        action_order=[*ACTUATED_JOINT_NAMES, "reserved"],
+                        output_units=["rad", "rad", "Nm", "rad", "rad", "rad", "Nm", "inactive"],
+                        dead_zone=cfg["dead_zone"], desired_velocity_rad_s=0., leg_feedforward_nm=0.,
+                        previous_requested_action="normalized_after_dead_zone",
+                        previous_applied_action="normalized_delivered_torque")
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"onnx":str(output), **manifest}

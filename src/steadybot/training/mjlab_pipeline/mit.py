@@ -1,0 +1,61 @@
+"""Joint-side MIT simulation. Constants are effective output values, not motor specs."""
+import math
+
+import torch
+
+
+def validate_profile(profile):
+    fields = {"calibrated", "voltage_v", "current_limit_a", "gain_variation",
+              "hip", "knee", "roll", "wheel"}
+    if not isinstance(profile, dict) or set(profile) != fields or type(profile["calibrated"]) is not bool:
+        raise ValueError("Invalid MIT profile")
+    numbers = [profile["voltage_v"], profile["current_limit_a"]]
+    for name in ("hip", "knee", "roll", "wheel"):
+        row = profile[name]
+        expected = {"kt_nm_a"} if name == "wheel" else {"kt_nm_a", "kp", "kd"}
+        if not isinstance(row, dict) or set(row) != expected:
+            raise ValueError(f"Invalid MIT parameters for {name}")
+        numbers.extend(row.values())
+    if not all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in numbers):
+        raise ValueError("MIT physical parameters must be finite and positive")
+    a = profile["gain_variation"]
+    if type(a) not in (float, int) or not 0 <= a < 1:
+        raise ValueError("Invalid MIT gain variation")
+
+
+def motor_rows(profile):
+    validate_profile(profile)
+    # Columns match the seven physical actuators. Position commands interpolate
+    # either side of the zero pose, including asymmetric knee travel.
+    rows = []
+    for name, low, high in (("hip", -20, 30), ("knee", -62, 26),
+                            ("wheel", 0, 0), ("roll", -10, 10)):
+        cfg = profile[name]
+        rows.append([math.radians(low), math.radians(high), cfg.get("kp", 0.),
+                     cfg.get("kd", 0.), cfg["kt_nm_a"] * profile["current_limit_a"]])
+    return rows + rows[:3]
+
+
+def initialize(term):
+    term.mit_params = term._active_limits.new_tensor(motor_rows(term.cfg.mit_mode))
+    term.mit_gains = term._active_limits.new_ones((term.num_envs, 2))
+    term.mit_diag = term._active_limits.new_zeros((term.num_envs, 7, 4))
+
+
+def request(term, commands, velocity):
+    low, high, kp, kd, _ = term.mit_params.T
+    desired = commands * torch.where(commands < 0, -low, high)
+    actual = term._entity.data.joint_pos[:, term._target_ids]
+    effort = (kp * term.mit_gains[:, :1] * (desired - actual)
+              - kd * term.mit_gains[:, 1:] * velocity)
+    term.mit_diag[:, :, 0] = desired
+    term.mit_diag[:, :, 1] = actual
+    return torch.where(kp > 0, effort, commands * term._active_limits)
+
+
+def check_mode(saved, profile):
+    infos = saved.get("infos") or {}
+    previous = infos.get("mit_mode")
+    expected = "mit_mode" if profile else "torque"
+    if infos.get("control_mode", "torque") != expected or (previous is None) != (profile is None):
+        raise ValueError("Incompatible checkpoint: MIT position and direct torque actions differ")

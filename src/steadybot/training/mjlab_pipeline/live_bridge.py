@@ -470,6 +470,9 @@ class LiveTrainingBridge:
                 fields["approach_speed"] = path.approach_speed[ids]
                 fields["lost_seconds"] = path.lost_steps[ids] * self.env.step_dt
         torque = self.env.action_manager.get_term("torque")
+        if hasattr(torque, "mit_diag"):
+            fields["mit_diag"] = torque.mit_diag[ids]
+            fields["mit_delivered"] = torque._delivered_torque[ids]
         robot = self.env.scene["robot"].data
         fields.update(requested_action=torque.raw_action[ids], applied_action=torque.applied_normalized_action[ids],
                       tilt_deg=torch.rad2deg(torch.acos((-robot.projected_gravity_b[ids,2]).clamp(-1,1))),

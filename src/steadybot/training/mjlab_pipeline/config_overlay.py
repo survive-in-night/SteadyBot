@@ -35,7 +35,7 @@ _PPO = {
 }
 _COMMANDS = {"vx_range", "vy_range", "yaw_rate_range", "standing_fraction", "resampling_time_range"}
 _ACTUATOR = {
-    "delay_steps", "dead_zone", "response_time_s", "max_slew_nm_s",
+    "mit_mode", "delay_steps", "dead_zone", "response_time_s", "max_slew_nm_s",
     "battery_sag_fraction", "viscous_friction_nm_s_rad", "coulomb_friction_nm",
     "stribeck_friction_nm", "stribeck_speed_rad_s", "backlash_rad",
     "hip_roll_torque_limit_nm", "hip_roll_soft_limit_rad",
@@ -84,6 +84,9 @@ def load_overlay(path: Path) -> dict[str, Any]:
             if not isinstance(merged[key], dict):
                 raise ValueError(f"{key} must be an object")
             _reject_unknown(merged[key], allowed, key)
+    if "mit_mode" in merged.get("actuator", {}):
+        from .mit import validate_profile
+        validate_profile(merged["actuator"]["mit_mode"])
     compute = merged.get("compute", {})
     options = {"precision": ("fp32", "bf16"), "quantization": ("none", "int8"),
                "inference_backend": ("torch", "int8")}
@@ -215,7 +218,9 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
     actuator = overlay.get("actuator", {})
     torque = env_cfg.actions["torque"]
     for key, value in actuator.items():
-        if key == "hip_roll_torque_limit_nm":
+        if key == "mit_mode":
+            torque.mit_mode = value
+        elif key == "hip_roll_torque_limit_nm":
             limits = list(torque.torque_limits_nm)
             limits[3] = float(value)
             torque.torque_limits_nm = tuple(limits)

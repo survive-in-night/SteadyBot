@@ -10,7 +10,8 @@ from steadybot.training.mjlab_pipeline.drive_kernel import apply_drive, posture_
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-def test_drive_and_posture_match_reference():
+@pytest.mark.parametrize("mit", [False, True])
+def test_drive_and_posture_match_reference(mit):
     wp.init()
     device = "cuda"
     worlds = 256
@@ -26,7 +27,15 @@ def test_drive_and_posture_match_reference():
                            delay_jitter_steps=torch.randint(2, (worlds,), device=device))
     for name in ("battery_scale", "thermal_scale", "strength_scale", "response_time_scale"):
         setattr(term, name, torch.rand(worlds, 1, device=device) + .5)
+    if mit:
+        from pathlib import Path
+        from steadybot.training.mjlab_pipeline.config_overlay import load_overlay
+        from steadybot.training.mjlab_pipeline.mit import initialize
+        term.cfg.mit_mode = load_overlay(Path("modes/stand_mit/training.json"))["actuator"]["mit_mode"]
+        initialize(term)
     reference = SimpleNamespace(**vars(term))
+    if mit:
+        initialize(reference)
     fields = ("_previous_target_sign", "_backlash_remaining", "_applied_torque", "_delivered_torque", "_applied_normalized")
     for item in (reference, term):
         for field in fields:
@@ -37,6 +46,8 @@ def test_drive_and_posture_match_reference():
         term._delay.normal_()
         SteadyBotTorqueAction._apply_reference(reference)
         apply_drive(term)
+        if mit:
+            torch.testing.assert_close(term.mit_diag, reference.mit_diag, atol=2e-6, rtol=1e-5)
         for field in fields:
             torch.testing.assert_close(getattr(term, field), getattr(reference, field), atol=2e-6, rtol=1e-5)
     gravity = torch.randn(worlds, 3, device=device)

@@ -752,6 +752,16 @@ class ViserLiveViewer:
             signals = (f"<p>Tilt {frame['tilt_deg'][selected]:.1f} deg | Height {frame['base_height'][selected]:.3f} m</p>"
                        f"<p>Requested {np.round(frame['requested_action'][selected],2)}<br>"
                        f"Applied {np.round(frame['applied_action'][selected],2)}</p>")
+        if "mit_diag" in frame:
+            signals += "<p>MIT | goal / actual / error (deg) | requested / delivered (Nm)<br>"
+            for motor, name in enumerate(("L hip", "L knee", "L wheel", "Roll", "R hip", "R knee", "R wheel")):
+                goal, actual, effort, saturated = frame["mit_diag"][selected, motor]
+                delivered = frame["mit_delivered"][selected, motor]
+                angles = "" if motor in (2, 6) else (
+                    f"{math.degrees(goal):+.1f} / {math.degrees(actual):+.1f} / "
+                    f"{math.degrees(goal - actual):+.1f} | ")
+                signals += f"{name} {angles}{effort:+.2f} / {delivered:+.2f} {'LIMIT' if saturated else ''}<br>"
+            signals += "</p>"
         if "contact_points" in frame:
             points = frame["contact_points"][selected][frame["contact_mask"][selected] > 0]
             points = points - origins[selected] + offsets[selected]
