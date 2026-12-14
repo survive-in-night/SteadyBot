@@ -1,0 +1,16 @@
+{
+  "checkpoint": "logs/torque_baseline_model_2725/model_2725.pt",
+  "task": null,
+  "terrain": false,
+  "seed": 42,
+  "script": "studio\\scenarios\\turns.py",
+  "duration": null,
+  "size": "1080p",
+  "camera": "recorded",
+  "hide": [],
+  "output": "studio/demo",
+  "replay": null,
+  "batch": true,
+  "record": false,
+  "live": false
+}

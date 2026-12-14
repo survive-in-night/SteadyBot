@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "mjcf": "robot.xml",
+  "base": "base",
+  "wheels": [
+    "left_wheel",
+    "right_wheel"
+  ],
+  "geometry": "geometry.npz",
+  "parts": {},
+  "colors": {}
+}

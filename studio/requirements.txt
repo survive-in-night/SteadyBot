@@ -1,0 +1,5 @@
+moderngl>=5.12,<6
+glcontext>=3,<4
+pygame>=2.6,<3
+Pillow>=10,<13
+trimesh>=4.5,<5
