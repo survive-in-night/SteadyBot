@@ -13,11 +13,22 @@ import trimesh
 
 from . import robot
 from .engine import ROOT
-from .scenarios import eight, square, turns
-from .takes import normalize, screen_vector
+from .scenarios import eight, length, square, turns
+from .takes import normalize, screen_vector, script_vector
 
 
 class StudioTests(unittest.TestCase):
+    def test_arrow_length(self):
+        run = vars(length)
+        np.testing.assert_allclose(script_vector(run, 9), [1.9, 0])
+        np.testing.assert_allclose(script_vector(run, 6), [1, 0])
+        np.testing.assert_allclose(script_vector(run, 14), [0.3, 0])
+        np.testing.assert_allclose(
+            script_vector({"command": length.command}, 9), [1, 0]
+        )
+        with self.assertRaises(ValueError):
+            normalize([1, 0], limit=float("nan"))
+
     def test_legacy_recording(self):
         folder = ROOT / "studio/demo"
         model = mj.MjModel.from_binary_path(str(folder / "world.mjb"))

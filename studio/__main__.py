@@ -14,7 +14,7 @@ from .engine import DEFAULT, ROOT, TASK, World, catalog
 from .robot import DEFAULT as DEFAULT_ROBOT
 from .robot import Profile, available, duplicate
 from .scene import Scene
-from .takes import CAMERAS, SIZES, Take, export, normalize, screen_vector
+from .takes import CAMERAS, SIZES, Take, export, script_vector, screen_vector
 
 OUTPUT = ROOT / "recordings"
 SCRIPTS = ROOT / "studio/scenarios"
@@ -263,7 +263,7 @@ def live(args, world, script, limit, flags):
                 view = list(script["camera"](t))
             keys = pg.key.get_pressed()
             if script:
-                cmd = normalize(script["command"](t))
+                cmd = script_vector(script, t)
             elif pg.mouse.get_pressed()[0]:
                 x, y = pg.mouse.get_pos()
                 cmd = power * screen_vector(
@@ -342,7 +342,7 @@ def main():
         take = Take()
         for i in range(limit):
             t = i * world.dt
-            cmd = normalize(script["command"](t))
+            cmd = script_vector(script, t)
             camera = (
                 script.get("camera", lambda t: CAMERAS["orbit"])(t)
                 if args.camera == "recorded"
