@@ -1,68 +1,88 @@
 # SteadyBot
 
-**[SteadyBot Studio](studio/README.md)** · Откройте `SteadyBot Studio.cmd`, чтобы управлять вектором, записывать заезды и менять камеру в сохранённой сцене.
+SteadyBot is a two-wheeled robot with articulated legs. Drive a trained policy in MuJoCo, explore how a PID/LQI controller balances the robot, or train your own policy with PPO.
 
-**Симулятор колёсного робота с шарнирными ногами.** В MuJoCo можно управлять роботом с клавиатуры, наблюдать за работой подвески и учить его держать равновесие. Для сравнения доступны два способа управления — классический регулятор PID/LQI и нейросетевая политика, обученная методом PPO.
+![SteadyBot in MuJoCo with its articulated legs and two drive wheels](docs/images/steadybot.webp)
 
-![Модель SteadyBot в MuJoCo: корпус, шарнирные ноги и два ведущих колеса](docs/images/steadybot.webp)
+[Watch a 12-second demo](studio/demo/film.mp4) · [Drive with WASD](#drive-with-wasd) · [Try the PID simulator](#try-the-pid-simulator) · [Train with Viser](#train-with-viser)
 
-[Запуск симулятора](#запуск-симулятора) · [Обучение с Viser](#обучение-с-viser) · [Сценарии и документация](#сценарии-и-документация)
+## Drive with WASD
 
-## Запуск симулятора
+From the repository root, run this command in an environment with the [Studio dependencies](#install-the-dependencies).
 
-Для первого запуска достаточно Python 3.11 и базовых зависимостей. Команды для Windows PowerShell открывают симулятор с готовым регулятором.
+```powershell
+python -m studio --demo
+```
+
+The demo opens a top-down view of one simulated robot. It loads the bundled [torque policy 2725](checkpoints/torque/reach_point_terrain/2725) and runs independently of any training session. No training run or local checkpoint is required.
+
+Hold **W** to drive toward the top of the screen. Add **D** to move diagonally. Release both keys to request a stop. The robot may roll a little while it regains balance.
+
+| Control | Action |
+| --- | --- |
+| W / A / S / D | Drive up / left / down / right relative to the camera |
+| − / + | Decrease or increase command strength |
+| 1 / 2 / 3 / 4 | Side, orbit, top, or low camera |
+| Right drag / mouse wheel | Rotate the view or zoom |
+| Space | Pause or resume. The demo also pauses when the window loses focus. |
+| Esc | Exit |
+
+For uneven ground, run `python -m studio --demo --terrain`. To pick another checkpoint, record a run, or edit the camera, open [SteadyBot Studio](studio/README.md) with `python -m studio`.
+
+## Install the dependencies
+
+These commands use Windows PowerShell. Use an existing Python 3.11+ environment such as `conda activate torch` or activate a virtual environment. Run all commands from the repository root.
 
 ```powershell
 git clone https://github.com/survive-in-night/SteadyBot.git
 cd SteadyBot
-py -3.11 -m venv .venv
-.\.venv\Scripts\python -m pip install -e .
-.\.venv\Scripts\steadybot-sim --config config/soft_pid.json
 ```
 
-Попробуйте набрать скорость стрелкой **↑**, повернуть с помощью **←** или **→**, затем нажать **пробел**. На остановке удобно наблюдать, как движения колёс и ног помогают корпусу удерживать равновесие.
-
-| Клавиши | Действие |
-| --- | --- |
-| ↑ / ↓ | Изменить заданную продольную скорость |
-| ← / → | Изменить заданную скорость поворота |
-| Пробел | Остановиться и удерживать позицию |
-| U / J · I / K | Изменить смещение тазобедренных или коленных суставов |
-| C · R | Снять ручные смещения или сбросить симуляцию |
-| L | Показать или скрыть лучи двух передних лидаров |
-
-## Обучение с Viser
-
-В задаче **Stand** робот учится держать равновесие на колёсах. MJLab запускает параллельные симуляции на видеокарте NVIDIA, PPO обновляет веса модели, а Viser показывает роботов в браузере.
-
-### 1. Установите зависимости и проверьте GPU
-
-Откройте PowerShell в корне репозитория. Для всех команд ниже используйте одно окружение с Python 3.11 или новее.
-
-- **Conda** — активируйте своё окружение, например `conda activate torch`.
-- **[Окружение симулятора](#запуск-симулятора)** — замените `python` в командах ниже на `.\.venv\Scripts\python.exe`.
-
-Если вы уже обучали SteadyBot в выбранном окружении, переходите к шагу 2.
-
-Сначала установите **PyTorch с поддержкой CUDA 12.8**, затем **SteadyBot с зависимостями для обучения** из [pyproject.toml](pyproject.toml).
+For Studio and GPU training, install CUDA-enabled PyTorch and the [training dependencies](pyproject.toml). The last command adds the graphics packages for Studio, which requires OpenGL 3.3.
 
 ```powershell
-python -m pip install torch==2.9.1 `
-  --index-url https://download.pytorch.org/whl/cu128
+python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
 python -m pip install -e ".[training]"
+python -m pip install -r studio/requirements.txt
 ```
 
-Проверьте, что PyTorch видит видеокарту NVIDIA и Warp может выполнить шаг симуляции.
+## Try the PID simulator
+
+The classic controller only needs the base package. Run these commands in your Python environment.
+
+```powershell
+python -m pip install -e .
+python -m steadybot.entrypoints.run_sim --config config/soft_pid.json
+```
+
+The arrow keys adjust persistent speed targets. Press **Space** to stop and watch the wheels and legs correct the robot's balance.
+
+| Control | Action |
+| --- | --- |
+| ↑ / ↓ | Adjust forward speed |
+| ← / → | Adjust yaw rate |
+| Space | Stop and hold position |
+| U / J and I / K | Adjust hip and knee offsets |
+| C / R | Clear manual leg offsets / reset the simulation |
+| L | Toggle both front lidar beams |
+
+## Train with Viser
+
+In **Stand**, the robot learns to balance on its wheels. MJLab simulates independent worlds on an NVIDIA GPU. PPO updates one policy using experience from all worlds. Viser displays a sample of the training worlds in your browser.
+
+### Check the GPU
+
+After installing the training dependencies, run the hardware check.
 
 ```powershell
 python -m steadybot.entrypoints.windows_check
 ```
 
-В выводе найдите название видеокарты в поле `gpu` и число обработанных миров в `independent_worlds_stepped`.
+Check that `gpu` names your NVIDIA card and `independent_worlds_stepped` reports a positive count.
 
-### 2. Проверьте запуск на восьми роботах
+### Run one update with eight robots
 
-Скопируйте блок целиком. Обратная кавычка в конце строки продолжает команду на следующей строке PowerShell.
+Copy the whole block into PowerShell. Each trailing backtick continues the command on the next line.
 
 ```powershell
 python -m steadybot.entrypoints.train Mjlab-Stand-Flat-SteadyBot `
@@ -72,31 +92,28 @@ python -m steadybot.entrypoints.train Mjlab-Stand-Flat-SteadyBot `
   --live-viewer viser
 ```
 
-| Часть команды | Зачем она нужна |
+| Argument | Purpose |
 | --- | --- |
-| `python -m steadybot.entrypoints.train` | Запускает модуль обучения в активном окружении Python. |
-| `Mjlab-Stand-Flat-SteadyBot` | Выбирает задачу стойки на ровной поверхности. |
-| `--config` | Загружает [настройки модели](config/training/mjlab/stand_transformer.json). Здесь используется рекуррентный трансформер, который учитывает недавние наблюдения робота. |
-| `--num-envs 8` | Запускает восемь независимых миров. Все роботы собирают опыт для одной модели. |
-| `--max-iterations 1` | Останавливает обучение после одного цикла сбора опыта и обновления весов. |
-| `--live-viewer viser` | Открывает в браузере 3D-сцену текущего обучения. |
+| `Mjlab-Stand-Flat-SteadyBot` | Select the flat-ground balance task |
+| `--config` | Load the [recurrent transformer settings](config/training/mjlab/stand_transformer.json) |
+| `--num-envs 8` | Simulate eight independent robots |
+| `--max-iterations 1` | Collect one rollout, update the weights, and exit |
+| `--live-viewer viser` | Display the training session in a browser |
 
-Для любого сценария MJLab можно добавить `--mit-mode`. Нейросеть будет задавать углы пяти приводов ног и моменты двух колёс. [Настройки приводов](config/training/actuators/mit.json) общие для всех задач. Для первого запуска используйте отдельное имя эксперимента и начните с нуля. [Примеры запуска и совместимость весов](modes/stand_mit/README.md).
+Look for the iteration time in the terminal. This short run checks the pipeline. Learning to balance takes many updates.
 
-### 3. Проверьте результат
+### Choose the actuator model
 
-После проверки GPU в браузере откроется Viser, а в терминале появится время итерации. **Пробный запуск завершится автоматически.** За одну итерацию робот ещё не успеет научиться стоять.
+Add `--mit-mode` to an MJLab task to command five leg angles and two wheel torques. The simulated motor controllers use [shared MIT settings](config/training/actuators/mit.json). Start a separate experiment with fresh weights or a compatible MIT checkpoint. See [MIT examples and checkpoint compatibility](modes/stand_mit/README.md).
 
-| Что хотите сделать дальше | Куда перейти |
+## Scenarios and documentation
+
+| Goal | Guide |
 | --- | --- |
-| Научить робота держать стойку и восстанавливаться после потери равновесия | [Длительное обучение Stand и проверка сохранённых весов](docs/NEURAL_CONTROL.md#recurrent-transformer-for-standing) |
-| Ускорить расчёт физики и измерить прирост скорости | [Профиль MuJoCo для GPU](docs/MUJOCO_GPU.md) |
-| Использовать обученную модель вне тренера | [Оценка модели и экспорт в ONNX](docs/NEURAL_CONTROL.md#native-windows-mjlab-training) |
-
-## Сценарии и документация
-
-| Задача | Где посмотреть |
-| --- | --- |
-| Задать стойку, движение, прыжок или восстановление после падения | [Описание сценариев](docs/SCENARIO_DSL.md) · [Готовые курсы](config/scenarios/courses) |
-| Разобраться в геометрии, суставах и датчиках | [Физическая модель MuJoCo](docs/MUJOCO_MODEL.md) · [Камера и лидары](docs/CAMERA_AND_LIDAR.md) |
-| Проследить путь от команды до момента на колесе | [Архитектура симулятора](docs/ARCHITECTURE.md) · [Контур управления](docs/CONTROL_FLOW.md) |
+| Train balance and recovery over a longer run | [Stand training and checkpoints](docs/NEURAL_CONTROL.md#recurrent-transformer-for-standing) |
+| Reach a point or chase a moving target | [ReachPoint](modes/reach_point_terrain/scenario.json) · [FollowPoint](modes/follow_point_terrain/scenario.json) |
+| Measure physics performance | [MuJoCo GPU profiles](docs/MUJOCO_GPU.md) |
+| Evaluate a policy or export ONNX | [Neural control](docs/NEURAL_CONTROL.md#native-windows-mjlab-training) |
+| Design a course | [Scenario format](docs/SCENARIO_DSL.md) · [Example courses](config/scenarios/courses) |
+| Inspect joints and sensors | [MuJoCo model](docs/MUJOCO_MODEL.md) · [Camera and lidar](docs/CAMERA_AND_LIDAR.md) |
+| Trace a command to wheel torque | [Architecture](docs/ARCHITECTURE.md) · [Control flow](docs/CONTROL_FLOW.md) |

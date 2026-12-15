@@ -22,6 +22,7 @@ SCRIPTS = ROOT / "studio/scenarios"
 
 def arguments():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--demo", action="store_true", help="Drive the robot with WASD in a dedicated live window")
     p.add_argument("--checkpoint", type=Path, default=DEFAULT)
     p.add_argument("--robot", default=DEFAULT_ROBOT, help="Profile under studio/robots")
     p.add_argument("--task", help="Override automatic MJLab task selection")
@@ -43,7 +44,13 @@ def arguments():
         "--record", action="store_true", help="Start live recording immediately"
     )
     p.add_argument("--live", action="store_true")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.demo:
+        if args.script or args.replay or args.batch:
+            p.error("--demo requires manual control, without --script, --batch or --replay")
+        if args.camera == "recorded":
+            args.camera = "top"
+    return args
 
 
 def launcher(args):
@@ -175,12 +182,32 @@ def launcher(args):
     root.mainloop()
 
 
+def demo_overlay(pg, screen, font, keys, power, paused):
+    panel = pg.Surface((screen.get_width(), 48), pg.SRCALPHA)
+    panel.fill((12, 21, 33, 225))
+    for i, key in enumerate("WASD"):
+        active = keys[ord(key.lower())] and not paused
+        x = 12 + i * 36
+        pg.draw.rect(panel, (61, 220, 202) if active else (55, 70, 88),
+                     (x, 8, 31, 32), border_radius=5)
+        glyph = font.render(key, True, (10, 23, 30) if active else "white")
+        panel.blit(glyph, glyph.get_rect(center=(x + 15, 24)))
+    label = "Paused  |  Space to resume" if paused else f"Drive  {power:.0%}   - / +"
+    panel.blit(font.render(label, True, "white"), (166, 16))
+    if screen.get_width() > 800:
+        panel.blit(font.render("1-4 camera     Space pause     Esc exit", True, "white"), (screen.get_width()-335, 16))
+    screen.blit(panel, (0, screen.get_height()-48))
+
+
 def live(args, world, script, limit, flags):
     import pygame as pg
 
     pg.display.init()
     size = (450, 800) if args.size == "shorts" else (1120, 630)
     screen = pg.display.set_mode(size)
+    if args.demo:
+        pg.font.init()
+        font = pg.font.Font(None, 22)
     scene = Scene(world.model, size, world.robot)
     clock = pg.time.Clock()
     view = list(CAMERAS.get(args.camera, CAMERAS["orbit"]))
@@ -215,6 +242,8 @@ def live(args, world, script, limit, flags):
             for event in pg.event.get():
                 if event.type == pg.QUIT:
                     return
+                if args.demo and event.type == pg.WINDOWFOCUSLOST:
+                    paused = True
                 if event.type == pg.KEYDOWN:
                     k = event.key
                     if k == pg.K_ESCAPE:
@@ -258,13 +287,16 @@ def live(args, world, script, limit, flags):
                 f"SteadyBot Studio   |   {status}   {t:.2f} s   |   {control}   |   R record   Space pause   Esc exit"
             )
             if paused:
+                if args.demo:
+                    demo_overlay(pg, screen, font, pg.key.get_pressed(), power, True)
+                    pg.display.flip()
                 continue
             if auto and "camera" in script:
                 view = list(script["camera"](t))
             keys = pg.key.get_pressed()
             if script:
                 cmd = script_vector(script, t)
-            elif pg.mouse.get_pressed()[0]:
+            elif not args.demo and pg.mouse.get_pressed()[0]:
                 x, y = pg.mouse.get_pos()
                 cmd = power * screen_vector(
                     (x - size[0] / 2) / 160, (size[1] / 2 - y) / 160, view[0]
@@ -280,6 +312,8 @@ def live(args, world, script, limit, flags):
                 take.add(state, cmd, view, flags)
             image = scene.frame(state, cmd, view, tick, flags)
             screen.blit(pg.image.fromstring(image.tobytes(), size, "RGB"), (0, 0))
+            if args.demo:
+                demo_overlay(pg, screen, font, keys, power, False)
             pg.display.flip()
             tick += 1
             if state[-1]:
@@ -329,7 +363,7 @@ def main():
     print("Opening", args.checkpoint, flush=True)
     world = World(args.checkpoint, task, args.seed, args.terrain, args.robot)
     try:
-        if script and not world.steer:
+        if (script or args.demo) and not world.steer:
             raise ValueError(
                 "This policy has no travel_direction_xyz. Use manual preview or choose a direction model."
             )
