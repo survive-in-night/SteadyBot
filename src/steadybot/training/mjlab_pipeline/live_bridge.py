@@ -209,6 +209,20 @@ class LiveTrainingBridge:
         mujoco.mj_saveModel(self.env.sim.mj_model, str(self.model_path))
 
     def _write_session(self, status: str, *, fault: str | None = None) -> None:
+        try:
+            self._publish_session(status, fault=fault)
+        except PermissionError as exc:
+            # Windows readers can temporarily block atomic replacement.
+            # Keep the last complete manifest and retry on the next snapshot.
+            if status == "starting":
+                raise
+            if not getattr(self, "_session_blocked", False):
+                print(f"[STEADYBOT LIVE] Cannot publish {status}: {exc}", file=sys.stderr)
+            self._session_blocked = True
+        else:
+            self._session_blocked = False
+
+    def _publish_session(self, status: str, *, fault: str | None = None) -> None:
         program = getattr(self.env.cfg.commands["motion"], "scenario_program", None)
         scenario_names = (
             [item["id"] for item in program["scenarios"]]
