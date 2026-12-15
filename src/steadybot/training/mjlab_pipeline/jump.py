@@ -198,7 +198,9 @@ class Jump:
 
                 self.guide = Guide(self)
                 self.skills = AssistedSkills(cfg["mix"]["percent"])
-                self.counts = zero.new_zeros((2, 11))
+                self.counts = zero.new_zeros(
+                    (2, 15 if self.guide.pose is not None else 11)
+                )
 
     @property
     def level(self):
@@ -630,6 +632,33 @@ class Jump:
             if q is not None:
                 symmetric = torch.exp(-((q[:, 0:2] - q[:, 4:6]) / 0.15).square().sum(1))
                 self.terms["preload"] *= symmetric
+                if g.pose is not None:
+                    pose = g.pose
+                    pose.checks.copy_(
+                        torch.stack(
+                            (
+                                err.abs() <= 0.015,
+                                aligned,
+                                self.speed_avg <= 0.1,
+                                self.yaw_avg.abs() <= 0.25,
+                                both,
+                                settled,
+                                blend >= 1,
+                            ),
+                            1,
+                        )
+                    )
+                    holding = stationary & (z != 0.2)
+                    self.terms["level"] -= 0.35 * holding * (1 - symmetric)
+                    self.terms["effort"] -= (
+                        0.25 * holding * (self.slot_age > dt) * pose.delta
+                    )
+                    self.terms["height"] += (
+                        holding * credit * pose_ok * self.held.clamp_max(1) * 0.5
+                    )
+                    self.terms["reach"] += (
+                        w["reach"] * reached * self.returning * self.crouched / dt
+                    )
                 tuck = torch.exp(-((q[:, 1] + q[:, 5]) * 0.5 + 0.30).square() / 0.04)
                 self.terms["level"] += (
                     flying * clear * upright * tuck * symmetric * (self.flight < 0.4)
@@ -698,6 +727,18 @@ class Jump:
             if self.guide is not None:
                 tests.append(resolved)
                 passed.append(self.guide.lifted)
+                pose = self.guide.pose
+                if pose is not None:
+                    for mask in (~pose.probe, pose.probe):
+                        for kind in (1, 2):
+                            tests.append(
+                                basic
+                                & (self.task == kind)
+                                & (pose.kind == kind)
+                                & mask
+                                & (pose.level == self.skills.pose_levels[kind - 1] - 1)
+                            )
+                            passed.append(held)
             basic = basic | maneuver
             m.tracked.masked_fill_(basic, 0.0)
         self.counts += torch.stack(

@@ -35,7 +35,13 @@ def evaluate(checkpoint, updates=None, assisted=False):
         runner = load_runner_cls(task)(
             wrapper, asdict(agent), log_dir=None, device=env.device
         )
-        runner.load(str(checkpoint), load_cfg={"actor": True}, map_location=env.device)
+        meta = runner.load(
+            str(checkpoint), load_cfg={"actor": True}, map_location=env.device
+        )
+        if env.jump.guide is not None and env.jump.guide.pose is not None:
+            env.jump.skills.pose_levels = meta.get("jump_skills", {}).get(
+                "pose_levels", [1, 1]
+            )
         policy = runner.get_inference_policy(device=env.device)
         # Auto-resets during either trial reuse inference-mode CUDA buffers.
         with torch.inference_mode():
@@ -128,6 +134,9 @@ def evaluate(checkpoint, updates=None, assisted=False):
                 policy.reset(done.bool())
                 alive &= ~done.flatten().bool()
                 returned |= j.held >= 0.999
+            report["x0.0_z0.5"]["return"] = (
+                (returned & alive & held.bool())[48:64].float().mean().item()
+            )
             crouch = slice(32, 48)
             report["x0.0_z0.0"]["return"] = (
                 (returned & alive & held.bool())[crouch].float().mean().item()
@@ -360,6 +369,32 @@ def compare(folder):
                     + " | ".join(f"{v:.1%}" for v in scores)
                     + " |"
                 )
+        lines.extend(
+            [
+                "",
+                "Paired posture trials, 16 starts per command per mode.",
+                "",
+                "| Updates | Assistance | Stand held | Drive m/s | Pose | MAE mm | Held | Returned |",
+                "|---|---|---|---|---|---|---|---|",
+            ]
+        )
+        for f in sorted(
+            folder.glob("assisted_model_*.json"),
+            key=lambda x: int(x.stem.split("_")[-1]),
+        ):
+            for path, mode in (
+                (f, "scheduled"),
+                (folder / f.name.removeprefix("assisted_"), "off"),
+            ):
+                data = json.loads(path.read_text())
+                for key, name in (("x0.0_z0.0", "Crouch"), ("x0.0_z0.5", "Extend")):
+                    pose = data[key]
+                    back = f"{pose['return']:.1%}" if "return" in pose else "n/a"
+                    lines.append(
+                        f"| {f.stem.split('_')[-1]} | {mode} | {data['x0.0_z0.2']['height_held']:.1%} | "
+                        f"{data['x0.5_z0.2']['forward_m_s']:.3f} | {name} | {1000 * pose['height_mae_m']:.1f} | "
+                        f"{pose['height_held']:.1%} | {back} |"
+                    )
     (folder / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

@@ -51,9 +51,32 @@ remain under policy control. PPO keeps the original samples and log probabilitie
 The reference/policy pairs are 100/15, 75/35, 50/60, 25/80 and 0/100 percent.
 Commands are bounded and the pair is fixed for each attempt.
 
+### Stationary posture assistance
+
+With `jump.posture_assist` enabled, stationary crouch (Z below 0.2) and
+extension (0.2 < Z <= 0.5) use the same five pairs as jumps, with separate
+stage counters. The reference follows a smooth 0.6 s height transition.
+Assistance fades to zero when returning to 200 mm. Movement and target
+exercises receive no posture assistance. The phase controller still handles jumps.
+
+Each command locks its stage and has a 10% chance of running without help.
+Viser reports scheduled and solo hold rates separately. A stage advances
+after two consecutive 480-step windows with at least 128 current-stage
+trials each and at least 80% success. The last promotion additionally
+requires at least 16 solo trials per window with 80% success. Two windows
+below 45% restore one stage of help. At stage five all trials are solo.
+Older residual checkpoints retain their jump stage and start both poses at
+stage one when resumed with the new scenario. Use the original scenario
+snapshot to reproduce the previous jump-only behaviour.
+
+The pose reward adds up to 0.5 per second for sustained holds, penalizes
+asymmetric leg angles and abrupt changes in leg commands, and pays an
+extra `jump.weights.reach` once for returning after a successful pose.
+Viser lists failed hold checks including tilt, motion and wheel support.
+
 Episodes last up to 65 simulated seconds. Each robot starts with an exercise.
 Ordinary exercises change at 20, 40 and 60 seconds. Both XY and Z may change.
-A crouch has a 50% chance of being followed by a return to neutral.
+After crouch or extension, half of the next draws explicitly request neutral.
 Target episodes keep their task until success, a fall or timeout.
 Drive directions stay fixed in world coordinates as the robot turns.
 Drive commands turn inward beyond 23 m on the 56 m square floor. The smaller
@@ -118,7 +141,7 @@ turns. Success requires finishing inside the radius and spending at least
 
 A five-second trial tests stand stability,
 drive tracking or one continuous second within 15 mm of the height target.
-A return trial requires both a completed crouch and a successful return.
+A return trial requires both a completed posture and a successful return.
 Standing, crouching and extending require a continuous second at the requested
 height with filtered planar speed at most 0.10 m/s and absolute yaw rate at
 most 0.25 rad/s. A surviving robot can still fail this check.
@@ -158,7 +181,7 @@ so update 100 uses `model_99.pt`. The initial actor is `initial.pt`.
 The regular 25-iteration checkpoint schedule is independent.
 
 See `evaluations/comparison.md` in the run folder. Each of eight commands
-gets 16 fixed starts and five seconds. Crouch trials continue for another
+gets 16 fixed starts and five seconds. Crouch and extension trials continue for another
 2.5 seconds to test returning to neutral. The trainer keeps `best_skills.pt`
 and its score in `best_skills.json`. The score averages stationary holds,
 crouch, extension, return, drive tracking, stable landing, accurate landing

@@ -201,6 +201,8 @@ class Exercises:
             change.zero_()
         # Explicit returns make the crouch -> neutral transition observable.
         returning = (j.task == CROUCH) & (sample[:, 0] < 0.5)
+        if j.cfg.get("posture_assist"):
+            returning |= (j.task == EXTEND) & (sample[:, 0] < 0.5)
         task = torch.where(returning, STAND, task)
         cmd[:, :2].masked_fill_(returning[:, None], 0)
         cmd[:, 2].masked_fill_(returning, 0.2)

@@ -1,4 +1,4 @@
-"""Jump-only assistance. PPO samples and replays the original Gaussian actions."""
+"""Jump and stationary posture assistance. PPO samples and replays the original Gaussian actions."""
 
 import math
 import torch
@@ -38,6 +38,9 @@ class AssistedSkills(MixedSkills):
         super().__init__(weights)
         self.bad = self.release = 0
         self.jump_rates = [-1.0] * 3
+        self.pose_levels = [1, 1]
+        self.pose_streak = [0, 0]
+        self.pose_rates = [-1.0] * 4
 
     def mix(self):
         weights = list(self.weights)
@@ -55,7 +58,34 @@ class AssistedSkills(MixedSkills):
         for key in ("bad", "release", "jump_rates", "extra"):
             setattr(self, key, state[key])
 
+        if not heights_changed:
+            for key in ("pose_levels", "pose_streak", "pose_rates"):
+                if key in state:
+                    setattr(self, key, list(state[key]))
+
+    def observe_poses(self, hits, trials):
+        # Scheduled crouch/extension, then their independent policy-only probes.
+        self.pose_rates = [h / n if n else -1.0 for h, n in zip(hits, trials)]
+        for i, level in enumerate(self.pose_levels):
+            n = trials[i]
+            score = self.pose_rates[i]
+            if level == 5:
+                n += trials[i + 2]
+                score = (hits[i] + hits[i + 2]) / max(1, n)
+            passed = score >= 0.8 and (
+                level < 4 or (trials[i + 2] >= 16 and self.pose_rates[i + 2] >= 0.8)
+            )
+            direction = (int(passed) - int(score < 0.45)) if n >= 128 else 0
+            prev = self.pose_streak[i]
+            streak = prev + direction if prev * direction > 0 else direction
+            if abs(streak) >= 2:
+                self.pose_levels[i] = min(5, max(1, level + direction))
+                streak = 0
+            self.pose_streak[i] = streak
+
     def observe(self, hits, trials):
+        if len(trials) == 15:
+            self.observe_poses(hits[11:], trials[11:])
         for rates, offset in ((self.rates, 0), (self.extra, 7)):
             for i in range(len(rates)):
                 if trials[offset + i]:
@@ -99,6 +129,70 @@ def features(env):
     )
 
 
+class Posture:
+    """Latch the curriculum per command. Normal stance only fades out prior aid."""
+
+    def __init__(self, j):
+        self.kind = torch.zeros_like(j.ticks)
+        self.level = torch.full_like(j.ticks, 4)
+        self.probe = torch.zeros_like(j.age, dtype=torch.bool)
+        self.last_z = torch.full_like(j.age, 0.2)
+        self.slot = torch.full_like(j.ticks, -1)
+        self.previous = j.age.new_zeros((len(j.age), 4))
+        self.delta = torch.zeros_like(j.age)
+        self.initial = j.age.new_zeros((len(j.age), 2))
+        self.blend = self.initial.clone()
+        self.checks = j.age.new_zeros((len(j.age), 7))
+
+    def reset(self, ids):
+        self.kind[ids] = 0
+        self.level[ids] = 4
+        self.probe[ids] = False
+        self.last_z[ids] = 0.2
+        self.slot[ids] = -1
+        self.previous[ids] = 0
+        self.delta[ids] = 0
+        self.initial[ids] = self.blend[ids] = 0
+        self.checks[ids] = 0
+
+    def apply(self, j, g, height, assist, scale):
+        from .jump import targets
+
+        z = j.xyz[:, 2]
+        still = (j.phase == 0) & (j.xyz[:, :2].norm(dim=1) <= 1e-5) & (z <= 0.5)
+        new = (self.slot != j.applied_slot) | (z != self.last_z)
+        self.slot.copy_(j.applied_slot)
+        self.last_z.copy_(z)
+        # The random drive bearing is unused and independent for stationary poses.
+        sample = j.samples[:, :, 2].gather(1, j.applied_slot[:, None]).squeeze(1)
+        start = still & new & (z != 0.2)
+        self.probe.copy_(
+            torch.where(start, (sample < 0.1) & (not j.manual), self.probe)
+        )
+        low, high = j.skills.pose_levels
+        self.level.copy_(
+            torch.where(start, torch.where(z < 0.2, low - 1, high - 1), self.level)
+        )
+        self.kind.copy_(torch.where(start, torch.where(z < 0.2, 1, 2), self.kind))
+        t = ((j.slot_age + 0.02) / 0.6).clamp_max(1)
+        ramp = t.square() * (3 - 2 * t)
+        self.kind.masked_fill_(~still | ((z == 0.2) & (t >= 1)), 0)
+        active = self.kind != 0
+        ref = torch.lerp(j.old_height, targets(z, j.cfg)[0], ramp)
+        # Blend from the actual previous pair even on direct crouch -> extend.
+        # Store policy attenuation so that the all-zero pair means no intervention.
+        self.initial.copy_(torch.where(new[:, None], self.blend, self.initial))
+        a, s = g.table[self.level].unbind(1)
+        end = torch.stack((a, 1 - s), 1) * (z != 0.2)[:, None]
+        self.blend.copy_(torch.lerp(self.initial, end, ramp[:, None]))
+        self.blend.masked_fill_((~active | self.probe | g.off)[:, None], 0)
+        return (
+            torch.where(active, ref, height),
+            torch.where(j.phase > 0, assist, self.blend[:, 0]),
+            torch.where(j.phase > 0, scale, 1 - self.blend[:, 1]),
+        )
+
+
 class Guide:
     def __init__(self, j):
         self.codes = torch.arange(6, device=j.age.device)
@@ -116,8 +210,15 @@ class Guide:
             / 180
         )
         self.slots = self.codes.new_tensor(LEG_SLOTS)
+        self.pose = None
+        if j.cfg.get("posture_assist") and hasattr(j, "slot_age"):
+            self.pose = Posture(j)
+        self.strength = torch.zeros_like(j.age)
 
     def reset(self, ids):
+        self.strength[ids] = 0
+        if self.pose is not None:
+            self.pose.reset(ids)
         self.elapsed[ids] = 0
         self.lifted[ids] = False
         self.level[ids] = 4
@@ -140,6 +241,10 @@ class Guide:
         height = torch.where(p == 3, torch.where(j.vz > 0, 0.17, 0.19), height)
         height = torch.where(p == 4, 0.18, height)
         height = torch.where(p == 5, 0.18 + (neutral - 0.18) * ramp, height)
+        assist, scale = self.table[self.level].unbind(1)
+        if self.pose is not None:
+            height, assist, scale = self.pose.apply(j, self, height, assist, scale)
+        self.strength.copy_(assist if self.pose is not None else assist * (p > 0))
         hip = torch.acos(
             ((height - 0.025) / (2 * j.cfg["link_m"])).clamp(-1, 1)
         ) - math.radians(50)
@@ -149,10 +254,13 @@ class Guide:
         ref = torch.stack((hip, knee, hip, knee), 1)
         self.angles.copy_(ref)
         ref = ref / torch.where(ref < 0, self.bounds[1], self.bounds[0])
-        assist, scale = self.table[self.level].unbind(1)
         legs = action[:, self.slots]
         mixed = (assist[:, None] * ref + scale[:, None] * legs).clamp(-1, 1)
-        legs = torch.where((p > 0)[:, None], mixed, legs)
+        active = (p > 0) | (assist > 0) if self.pose is not None else p > 0
+        legs = torch.where(active[:, None], mixed, legs)
+        if self.pose is not None:
+            self.pose.delta.copy_((legs - self.pose.previous).square().mean(1))
+            self.pose.previous.copy_(legs)
         action[:, self.slots] = legs
         self.command.copy_(legs * torch.where(legs < 0, self.bounds[1], self.bounds[0]))
         return action

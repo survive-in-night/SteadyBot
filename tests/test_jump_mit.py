@@ -692,3 +692,82 @@ def test_residual_observation_resets_only_selected_worlds():
     assert data[:, 6].tolist() == [0, 1]
     assert data[0, 7:9].tolist() == [1, 0]
     assert data[1, 10] > data[1, 11]
+
+
+def test_pose_progress_independent_and_resume():
+    from steadybot.training.mjlab_pipeline.jump_residual import AssistedSkills
+
+    s = AssistedSkills(CFG["mix"]["percent"])
+    old = {k: v for k, v in vars(s).items() if not k.startswith("pose_")}
+    s.restore(old, False)
+    assert s.pose_levels == [1, 1]
+
+    def window(s, solo=0, n=128):
+        s.observe([0] * 11 + [n, 0, solo, 0], [0] * 11 + [n, n, 16, 16])
+
+    window(s)
+    window(s, n=127)
+    window(s)
+    assert s.pose_levels == [1, 1]
+    resumed = AssistedSkills(s.weights)
+    resumed.restore(vars(s), False)
+    for _ in range(7):
+        window(resumed)
+    assert resumed.pose_levels == [4, 1] and resumed.level == 1
+    window(resumed, 16)
+    window(resumed, 16)
+    assert resumed.pose_levels == [5, 1]
+    for _ in range(2):
+        resumed.observe_poses([0, 128, 0, 16], [128, 128, 16, 16])
+    assert resumed.pose_levels == [4, 2]
+
+
+def test_pose_blend_lock_probes_and_return():
+    from steadybot.training.mjlab_pipeline.jump_residual import Guide
+
+    j = NS(
+        cfg=CFG,
+        age=torch.zeros(6),
+        ticks=torch.zeros(6, dtype=torch.long),
+        xyz=torch.tensor(
+            [
+                [0.0, 0.0, 0.0],
+                [0, 0, 0.5],
+                [0, 0, 0.2],
+                [0.4, 0, 0.5],
+                [0, 0, 0],
+                [0, 0, 0.8],
+            ]
+        ),
+        slot_age=torch.full((6,), 0.6),
+        old_height=torch.full((6,), 0.2),
+        phase=torch.zeros(6),
+        vz=torch.zeros(6),
+        manual=False,
+        skills=NS(pose_levels=[1, 2]),
+        applied_slot=torch.zeros(6, dtype=torch.long),
+        samples=torch.full((6, 2, 4), 0.7),
+    )
+    j.samples[4, 0, 2] = 0.04
+    g = Guide(j)
+    sample = torch.full((6, 8), 0.05)
+    result = g.blend(j, sample.clone())
+    assert result[0, 0] > 0 > result[0, 1] and result[1, 0] < 0 < result[1, 1]
+    assert torch.equal(result[2:], sample[2:])
+    assert torch.equal(result[:, [2, 3, 6, 7]], sample[:, [2, 3, 6, 7]])
+    assert g.strength.tolist() == [1, 0.75, 0, 0, 0, 0]
+    j.skills.pose_levels = [5, 5]
+    assert torch.equal(result, g.blend(j, sample.clone()))
+    j.old_height[:2] = torch.tensor([0.151, 0.242])
+    j.xyz[:2, 2] = 0.2
+    j.slot_age.fill_(0.28)
+    g.blend(j, sample.clone())
+    assert g.strength[:2].tolist() == pytest.approx([0.5, 0.375])
+    j.slot_age.fill_(0.6)
+    assert torch.equal(sample, g.blend(j, sample.clone()))
+    j.xyz[:2, 2] = 0.5
+    j.skills.pose_levels = [1, 1]
+    g.off = True
+    assert torch.equal(sample, g.blend(j, sample.clone()))
+    g.reset(torch.tensor([0]))
+    assert g.pose.kind[:2].tolist() == [0, 2]

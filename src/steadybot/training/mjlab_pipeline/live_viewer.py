@@ -845,6 +845,21 @@ class ViserLiveViewer:
                 signals+="<p>Joint ° · reference / requested / actual<br>"+"<br>".join(
                     f"{name} {guide[5+i]:+.1f} / {guide[9+i]:+.1f} / {guide[13+i]:+.1f}"
                     for i,name in enumerate(("L hip","L knee","R hip","R knee")))+"</p>"
+                if "pose_hold" in frame:
+                    stats=frame["pose_stats"]
+                    hold=frame["pose_hold"][selected]
+                    rates=[f"{v:.1%}" if v>=0 else "pending" for v in stats[2:]]
+                    signals+=("<p>Pose · stage · scheduled / solo<br>"
+                              f"Crouch {int(stats[0])}/5 · {rates[0]} / {rates[2]}<br>"
+                              f"Extend {int(stats[1])}/5 · {rates[1]} / {rates[3]}</p>")
+                    if hold[0]:
+                        names=("height","tilt","XY speed","rotation","wheel contact","settling","transition")
+                        blockers=[name for name,ok in zip(names,hold[3:10]) if not ok]
+                        if not blockers and hold[2]<.999:
+                            blockers.append("hold time")
+                        mode="solo probe" if hold[1] else f"stage {int(hold[10])}"
+                        signals+=(f"<p>{mode} · Hold {hold[2]:.2f} / 1 s<br>"
+                                  f"{', '.join(blockers) or 'Held'}</p>")
                 if guide[17]>=0:
                     signals+=f"<p>Lift {guide[17]:.1%} | Stable {guide[18]:.1%} | Accurate {guide[19]:.1%}</p>"
             signals += (f"<p>XYZ ({j[0]:+.2f}, {j[1]:+.2f}, {j[2]:.2f}) | XY {j[3]:.2f}<br>"

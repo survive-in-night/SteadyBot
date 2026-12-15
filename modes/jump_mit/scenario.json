@@ -174,7 +174,8 @@
       ],
       "radius_m": 0.35
     },
-    "residual": true
+    "residual": true,
+    "posture_assist": true
   },
   "collapse_dwell_s": 0.14
 }

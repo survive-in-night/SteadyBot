@@ -449,10 +449,15 @@ class LiveTrainingBridge:
                 q=term._entity.data.joint_pos[:,term._target_ids][:,g.slots]
                 dq=term._entity.data.joint_vel[:,term._target_ids][:,g.slots]
                 fields["jump_guide"]=torch.cat((
-                    g.elapsed[:,None],g.table[g.level,:1]*(jump.phase>0)[:,None],
+                    g.elapsed[:,None],g.strength[:,None],
                     g.reason[:,None],jump.depth[:,None],dq[:,[1,3]].mean(1,keepdim=True),
                     torch.rad2deg(g.angles),torch.rad2deg(g.command),torch.rad2deg(q),
                     jump.xyz.new_tensor(jump.skills.jump_rates).expand(len(q),-1)),1)[ids]
+                if g.pose is not None:
+                    pose=g.pose
+                    fields["pose_stats"]=jump.age.new_tensor([*jump.skills.pose_levels,*jump.skills.pose_rates])
+                    fields["pose_hold"]=torch.cat((pose.kind[:,None],pose.probe[:,None],
+                        jump.held[:,None],pose.checks,pose.level[:,None]+1),1)[ids]
             if jump.mix is not None:
                 m=jump.mix
                 counts=torch.zeros(9,device=ids.device).scatter_add_(0,jump.task,torch.ones_like(jump.age))
