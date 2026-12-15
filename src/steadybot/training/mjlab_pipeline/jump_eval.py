@@ -144,6 +144,8 @@ def evaluate(checkpoint, updates=None):
         env.close()
 
 
+# Resets reuse buffers created by the inference policy and captured CUDA graphs.
+@torch.inference_mode()
 def evaluate_targets(wrapper, policy, env):
     # A separate seed and reset counters keep this set independent of earlier falls.
     j = env.jump
