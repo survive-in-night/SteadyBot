@@ -10,7 +10,7 @@ import torch
 
 
 @torch.no_grad()
-def evaluate(checkpoint, updates=None):
+def evaluate(checkpoint, updates=None, assisted=False):
     import mjlab.tasks  # noqa: F401 - register the task before loading it
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
@@ -37,100 +37,109 @@ def evaluate(checkpoint, updates=None):
         )
         runner.load(str(checkpoint), load_cfg={"actor": True}, map_location=env.device)
         policy = runner.get_inference_policy(device=env.device)
-        obs = wrapper.get_observations()
-        j = env.jump
-        j.manual = True
-        j.xyz.zero_()
-        j.xyz[:, 2] = 0.2
-        report = {}
-        # 16 trials per command. Use identical initial states across checkpoints.
-        cases = [
-            (0.0, 0.2),
-            (0.5, 0.2),
-            (0.0, 0.0),
-            (0.0, 0.5),
-            (0.0, 0.6),
-            (0.0, 0.8),
-            (0.0, 1.0),
-            (0.5, 1.0),
-        ]
-        commands = torch.tensor(
-            [[x, 0.0, z] for x, z in cases], device=env.device
-        ).repeat_interleave(16, 0)
-        alive = torch.ones(128, dtype=torch.bool, device=env.device)
-        peak, wins, time, error, forward, lifts, contacts = torch.zeros(
-            7, 128, device=env.device
-        )
-        stable, held = torch.zeros(2, 128, device=env.device)
-        turn, speed, quiet = torch.zeros(3, 128, device=env.device)
-        height, roll, pitch = torch.zeros(3, 128, device=env.device)
-        for t in range(250):
-            if t == 25:
-                j.slot_age.zero_()
-                j.xyz.copy_(commands)
-            obs["actor"][:, -3:] = j.xyz
-            obs, _, done, _ = wrapper.step(policy(obs))
-            policy.reset(done.bool())
-            alive &= ~done.flatten().bool()
-            peak = torch.maximum(peak, j.peak * alive)
-            stable = torch.maximum(stable, j.landings * alive)
-            held = torch.maximum(held, (j.held >= 0.999).float() * alive)
-            wins = torch.maximum(wins, j.wins * alive)
-            lifts = torch.maximum(lifts, (j.flight > 0).float() * alive)
-            contacts += (j.support.all(1) & alive).float()
-            time += alive.float()
-            if t >= 25:
-                turn += j.yaw_avg.abs() * alive
-                speed += j.xy_speed * alive
-                quiet += j.quiet * alive
-                height += j.actual * alive
-                g = env.scene["robot"].data.projected_gravity_b
-                roll += torch.rad2deg(torch.atan2(g[:, 1], -g[:, 2])).abs() * alive
-                pitch += torch.rad2deg(g[:, 0].clamp(-1, 1).asin()).abs() * alive
-                error += (j.actual - j.height).abs() * alive
-                forward += env.scene["robot"].data.root_link_lin_vel_b[:, 0] * alive
-        for i, (x, z) in enumerate(cases):
-            s = slice(16 * i, 16 * i + 16)
-            steps = (time[s] - 25).clamp_min(0).sum().clamp_min(1)
-            report[f"x{x}_z{z}"] = dict(
-                survival=alive[s].float().mean().item(),
-                standing_s=time[s].mean().item() * env.step_dt,
-                contact_s=contacts[s].mean().item() * env.step_dt,
-                abs_yaw_rad_s=(turn[s].sum() / steps).item(),
-                xy_speed_m_s=(speed[s].sum() / steps).item(),
-                quiet_fraction=(quiet[s].sum() / steps).item(),
-                forward_m_s=(forward[s].sum() / steps).item(),
-                base_height_m=(height[s].sum() / steps).item(),
-                abs_roll_deg=(roll[s].sum() / steps).item(),
-                abs_pitch_deg=(pitch[s].sum() / steps).item(),
-                height_mae_m=(error[s].sum() / steps).item(),
-                takeoff=lifts[s].mean().item(),
-                mean_peak_m=peak[s].mean().item(),
-                height_held=(held[s] * alive[s]).mean().item(),
-                stable_landing=(stable[s] > 0).float().mean().item(),
-                landed=(wins[s] > 0).float().mean().item(),
-                repeated=(wins[s] >= 2).float().mean().item(),
+        # Auto-resets during either trial reuse inference-mode CUDA buffers.
+        with torch.inference_mode():
+            obs = wrapper.get_observations()
+            j = env.jump
+            if j.guide is not None:
+                j.guide.off = not assisted
+            j.manual = True
+            j.xyz.zero_()
+            j.xyz[:, 2] = 0.2
+            report = {}
+            # 16 trials per command. Use identical initial states across checkpoints.
+            cases = [
+                (0.0, 0.2),
+                (0.5, 0.2),
+                (0.0, 0.0),
+                (0.0, 0.5),
+                (0.0, 0.6),
+                (0.0, 0.8),
+                (0.0, 1.0),
+                (0.5, 1.0),
+            ]
+            commands = torch.tensor(
+                [[x, 0.0, z] for x, z in cases], device=env.device
+            ).repeat_interleave(16, 0)
+            alive = torch.ones(128, dtype=torch.bool, device=env.device)
+            peak, wins, time, error, forward, lifts, contacts = torch.zeros(
+                7, 128, device=env.device
             )
-        # Continue the very same crouch starts through the return command.
-        j.old_height.copy_(j.height)
-        j.slot_age.zero_()
-        j.held.zero_()
-        j.xyz.zero_()
-        j.xyz[:, 2] = 0.2
-        returned = torch.zeros_like(alive)
-        for _ in range(125):
-            obs["actor"][:, -3:] = j.xyz
-            obs, _, done, _ = wrapper.step(policy(obs))
-            policy.reset(done.bool())
-            alive &= ~done.flatten().bool()
-            returned |= j.held >= 0.999
-        crouch = slice(32, 48)
-        report["x0.0_z0.0"]["return"] = (
-            (returned & alive & held.bool())[crouch].float().mean().item()
-        )
+            stable, held = torch.zeros(2, 128, device=env.device)
+            turn, speed, quiet = torch.zeros(3, 128, device=env.device)
+            height, roll, pitch = torch.zeros(3, 128, device=env.device)
+            for t in range(250):
+                if t == 25:
+                    j.slot_age.zero_()
+                    j.xyz.copy_(commands)
+                obs["actor"][:, -3:] = j.xyz
+                obs, _, done, _ = wrapper.step(policy(obs))
+                policy.reset(done.bool())
+                alive &= ~done.flatten().bool()
+                peak = torch.maximum(peak, j.peak * alive)
+                stable = torch.maximum(stable, j.landings * alive)
+                held = torch.maximum(held, (j.held >= 0.999).float() * alive)
+                wins = torch.maximum(wins, j.wins * alive)
+                lifts = torch.maximum(lifts, (j.flight > 0).float() * alive)
+                contacts += (j.support.all(1) & alive).float()
+                time += alive.float()
+                if t >= 25:
+                    turn += j.yaw_avg.abs() * alive
+                    speed += j.xy_speed * alive
+                    quiet += j.quiet * alive
+                    height += j.actual * alive
+                    g = env.scene["robot"].data.projected_gravity_b
+                    roll += torch.rad2deg(torch.atan2(g[:, 1], -g[:, 2])).abs() * alive
+                    pitch += torch.rad2deg(g[:, 0].clamp(-1, 1).asin()).abs() * alive
+                    error += (j.actual - j.height).abs() * alive
+                    forward += env.scene["robot"].data.root_link_lin_vel_b[:, 0] * alive
+            for i, (x, z) in enumerate(cases):
+                s = slice(16 * i, 16 * i + 16)
+                steps = (time[s] - 25).clamp_min(0).sum().clamp_min(1)
+                report[f"x{x}_z{z}"] = dict(
+                    survival=alive[s].float().mean().item(),
+                    standing_s=time[s].mean().item() * env.step_dt,
+                    contact_s=contacts[s].mean().item() * env.step_dt,
+                    abs_yaw_rad_s=(turn[s].sum() / steps).item(),
+                    xy_speed_m_s=(speed[s].sum() / steps).item(),
+                    quiet_fraction=(quiet[s].sum() / steps).item(),
+                    forward_m_s=(forward[s].sum() / steps).item(),
+                    base_height_m=(height[s].sum() / steps).item(),
+                    abs_roll_deg=(roll[s].sum() / steps).item(),
+                    abs_pitch_deg=(pitch[s].sum() / steps).item(),
+                    height_mae_m=(error[s].sum() / steps).item(),
+                    takeoff=lifts[s].mean().item(),
+                    mean_peak_m=peak[s].mean().item(),
+                    height_held=(held[s] * alive[s]).mean().item(),
+                    stable_landing=(stable[s] > 0).float().mean().item(),
+                    landed=(wins[s] > 0).float().mean().item(),
+                    repeated=(wins[s] >= 2).float().mean().item(),
+                )
+            # Continue the very same crouch starts through the return command.
+            j.old_height.copy_(j.height)
+            j.slot_age.zero_()
+            j.held.zero_()
+            j.xyz.zero_()
+            j.xyz[:, 2] = 0.2
+            returned = torch.zeros_like(alive)
+            for _ in range(125):
+                obs["actor"][:, -3:] = j.xyz
+                obs, _, done, _ = wrapper.step(policy(obs))
+                policy.reset(done.bool())
+                alive &= ~done.flatten().bool()
+                returned |= j.held >= 0.999
+            crouch = slice(32, 48)
+            report["x0.0_z0.0"]["return"] = (
+                (returned & alive & held.bool())[crouch].float().mean().item()
+            )
         out = checkpoint.parent / "evaluations"
         out.mkdir(exist_ok=True)
         label = checkpoint.stem if updates is None else f"model_{updates}"
+        if assisted:
+            (out / ("assisted_" + label + ".json")).write_text(
+                json.dumps(report, indent=2)
+            )
+            return
         (out / (label + ".json")).write_text(json.dumps(report, indent=2))
         extra = None
         if j.mix is not None:
@@ -138,10 +147,19 @@ def evaluate(checkpoint, updates=None):
             (out / ("tasks_" + label + ".json")).write_text(json.dumps(extra, indent=2))
         if updates is not None:
             save_best(checkpoint, report, updates, extra)
-        compare(out)
+        if j.guide is None:
+            compare(out)
         print(report, "attempts", j.total.tolist(), "vz", j.vz.abs().mean().item())
     finally:
         env.close()
+    if not assisted and j.guide is not None:
+        del runner, wrapper, policy, env, j
+        import gc
+
+        gc.collect()
+        torch.cuda.empty_cache()
+        evaluate(checkpoint, updates, assisted=True)
+        compare(out)
 
 
 # Resets reuse buffers created by the inference policy and captured CUDA graphs.
@@ -313,6 +331,35 @@ def compare(folder):
                 )
                 + " |"
             )
+    if any(folder.glob("assisted_model_*.json")):
+        lines.extend(
+            [
+                "",
+                "Jump trials, 64 starts per mode. Best checkpoint uses autonomous scores only.",
+                "",
+                "| Updates | Assistance | Lift | Stable landing | Accurate |",
+                "|---|---|---|---|---|",
+            ]
+        )
+        for f in sorted(
+            folder.glob("assisted_model_*.json"),
+            key=lambda x: int(x.stem.split("_")[-1]),
+        ):
+            for path, mode in (
+                (f, "scheduled"),
+                (folder / f.name.removeprefix("assisted_"), "off"),
+            ):
+                data = json.loads(path.read_text())
+                jumps = [v for k, v in data.items() if float(k.split("_z")[1]) > 0.5]
+                scores = [
+                    sum(v[key] for v in jumps) / len(jumps)
+                    for key in ("takeoff", "stable_landing", "landed")
+                ]
+                lines.append(
+                    f"| {f.stem.split('_')[-1]} | {mode} | "
+                    + " | ".join(f"{v:.1%}" for v in scores)
+                    + " |"
+                )
     (folder / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

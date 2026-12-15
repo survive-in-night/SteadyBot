@@ -15,6 +15,15 @@ class ExportWeight(torch.autograd.Function):
         return graph.op("DequantizeLinear", packed, scale, zero, axis_i=0)
 
 
+class ExportNorm(nn.LayerNorm):
+    """Keep reduction order from moving activations across INT8 boundaries."""
+    def forward(self, inputs):
+        x = inputs.double()
+        centered = x - x.mean(-1, keepdim=True)
+        normalized = centered / (centered.square().mean(-1, keepdim=True) + self.eps).sqrt()
+        return (normalized * self.weight.double() + self.bias.double()).float()
+
+
 class PolicyLinear(nn.Linear):
     def refresh_int8(self):
         if self.cached_version == self.weight._version:
@@ -34,7 +43,17 @@ class PolicyLinear(nn.Linear):
         weight = self.weight
         rows = inputs.numel() // self.in_features
         if self.quantized:
-            if self.packed is not None:
+            if self.packed is not None and self.precise_export:
+                # Accumulate integer-valued products before applying channel
+                # scales, as in the GPU rollout. Scaling each weight first can
+                # change rounding at the next recurrent quantization boundary.
+                # Explicit Round preserves the integer domain and prevents
+                # ORT from replacing DQ + MatMul with a lossy MatMulNBits.
+                packed = ExportWeight.apply(self.packed, torch.ones_like(self.scale)).round()
+                q = (inputs.float() / self.step).round().clamp(-128, 127)
+                output = F.linear(q, packed).double() * (self.scale * self.step).double()
+                return (output if self.bias is None else output + self.bias.double()).float()
+            elif self.packed is not None:
                 weight = ExportWeight.apply(self.packed, self.scale)
             elif (self.hardware and inputs.is_cuda and not torch.is_grad_enabled()
                   and rows >= 32 and rows % 8 == 0):
@@ -55,8 +74,10 @@ class PolicyLinear(nn.Linear):
         return F.linear(inputs, weight, self.bias)
 
 
-def configure_precision(model, precision="fp32", quantization="none", inference_backend="torch", export=False):
+def configure_precision(model, precision="fp32", quantization="none", inference_backend="torch", export=False, precise_export=False):
     for name, layer in model.named_modules():
+        if export and precise_export and quantization == "int8" and isinstance(layer, nn.LayerNorm):
+            layer.__class__ = ExportNorm
         if not isinstance(layer, nn.Linear):
             continue
         # Preserve parameter identities because PPO already owns the optimizer.
@@ -65,6 +86,7 @@ def configure_precision(model, precision="fp32", quantization="none", inference_
         layer.quantized = quantization == "int8"
         layer.hardware = inference_backend == "int8" and layer.in_features % 16 == 0 and layer.out_features % 16 == 0
         layer.step = (32. if name == "embedding.0" else 6.) / 127
+        layer.precise_export = precise_export
         layer.packed = None
         layer.cached_version = None
         if export and layer.quantized:

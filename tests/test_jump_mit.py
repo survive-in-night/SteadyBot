@@ -92,7 +92,7 @@ def simulation(monkeypatch):
             get_term=lambda _: NS(_delivered_torque=z(1, 8)),
         ),
     )
-    j = jump.Jump(env, CFG)
+    j = jump.Jump(env, {**CFG, "residual": False})
     j.manual = True
     j.xyz[:, 2] = 1.0
     monkeypatch.setattr(
@@ -426,7 +426,7 @@ def test_unloaded_wheels_cannot_earn_stance(simulation):
 def test_mixed_curriculum_preserves_task_floors_and_requires_motion():
     from steadybot.training.mjlab_pipeline.jump_mix import MixedSkills, sample_task
 
-    s = MixedSkills(CFG["mix"]["percent"])
+    s = MixedSkills([15, 15, 15, 15, 5, 0, 10, 15, 10])
     for _ in range(2):
         s.observe([20, 20, 20, 0, 20, 20, 20], [20] * 7)
     assert s.level == 1
@@ -522,3 +522,173 @@ def test_push_velocity_credit_is_bounded_and_requires_liftoff(simulation):
     assert j.terms["takeoff"].item() * 0.02 == pytest.approx(
         partial + CFG["weights"]["launch"]
     )
+
+
+def test_assist_controller_progress_regress_and_save():
+    from steadybot.training.mjlab_pipeline.jump_residual import AssistedSkills
+
+    s = AssistedSkills(CFG["mix"]["percent"])
+    assert s.mix() == [10, 10, 10, 10, 40, 0, 5, 10, 5]
+    hits = [0] * 11
+    hits[10], hits[5] = 96, 77
+    s.observe(hits, [127] * 11)
+    assert s.streak == 0
+    s.observe(hits, [128] * 11)
+    restored = AssistedSkills(s.weights)
+    restored.restore(vars(s), False)
+    for _ in range(7):
+        restored.observe(hits, [128] * 11)
+    assert restored.level == 5
+    for _ in range(5):
+        restored.observe(hits, [128] * 11)
+    assert restored.mix() == [15, 15, 15, 15, 10, 10, 5, 10, 5]
+    for _ in range(2):
+        restored.observe([0] * 11, [128] * 11)
+    assert restored.level == 4 and restored.mix()[4:6] == [30, 10]
+
+
+def test_residual_actions_do_not_change_policy_sample_or_wheels():
+    from steadybot.training.mjlab_pipeline.jump_residual import Guide
+
+    j = NS(
+        age=torch.zeros(4),
+        ticks=torch.zeros(4, dtype=torch.long),
+        xyz=torch.zeros(4, 3),
+        phase=torch.tensor([0.0, 2.0, 2.0, 1.0]),
+        cfg=CFG,
+        level=1,
+        vz=torch.zeros(4),
+    )
+    g = Guide(j)
+    g.begin(j, j.phase > 0)
+    j.level = 5
+    g.begin(j, torch.tensor([False, False, True, False]))
+    sample = torch.full((4, 8), 0.2)
+    result = g.blend(j, sample.clone())
+    assert (sample == 0.2).all()
+    assert torch.equal(result[[0, 2]], sample[[0, 2]])
+    assert torch.equal(result[:, [2, 3, 6, 7]], sample[:, [2, 3, 6, 7]])
+    assert result[1, 0] < 0 and result[1, 1] == 1 and result.abs().max() <= 1
+    assert g.level.tolist() == [0, 0, 4, 0]
+
+
+def test_guided_crouch_timeout_and_recovery(simulation):
+    from steadybot.training.mjlab_pipeline.jump_residual import Guide
+
+    j, robot, tick = simulation
+    j.guide = Guide(j)
+    robot.root_link_pos_w[:, 2] = 0.2
+    tick(47)
+    assert j.phase.item() == 0 and j.guide.reason.item() == 1
+    tick(22)
+    robot.root_link_pos_w[:, 2] = 0.156
+    tick(9)
+    assert j.phase.item() == 2
+    tick(1, 0.02, 0.01)
+    tick(1, 0.05, 0.03)
+    assert j.phase.item() == 3
+    tick(1)
+    assert j.phase.item() == 4
+    tick(1)
+    assert j.phase.item() == 5
+    tick(18)
+    assert j.landings.item() == 0
+    robot.root_link_pos_w[:, 2] = 0.2
+    tick(15)
+    assert j.landings.item() == 1 and j.phase.item() == 0
+
+
+@pytest.mark.parametrize("actor,width", [(True, 53), (False, 95)])
+def test_residual_initial_outputs(actor, width):
+    from steadybot.training.mjlab_pipeline.jump_residual import expand_inputs
+
+    key = "embedding.0.weight" if actor else "mlp.0.weight"
+    state = {key: torch.randn(128, width)}
+    if not actor:
+        for name in ("_mean", "_var", "_std"):
+            state["obs_normalizer." + name] = torch.randn(1, width)
+    obs = torch.randn(32, width)
+    padded = torch.cat((obs[:, :-3], torch.randn(32, 12), obs[:, -3:]), 1)
+    expanded = expand_inputs(state, actor)
+    torch.testing.assert_close(
+        obs @ state[key].T, padded @ expanded[key].T, atol=2e-5, rtol=1e-5
+    )
+    if not actor:
+        assert (expanded["obs_normalizer._std"][:, -15:-3] == 1).all()
+
+
+def test_residual_export_and_layout(tmp_path):
+    import onnx
+    from tensordict import TensorDict
+    from steadybot.domain.motion import DEFAULT_MORPHOLOGY
+    from steadybot.training.mjlab_pipeline.transformer import SpatialPursuitTransformer
+    from steadybot.training.mjlab_pipeline.exporter import export_transformer_checkpoint
+    from steadybot.training.mjlab_pipeline.config_overlay import load_overlay
+    from steadybot.training.mjlab_pipeline.robot import TORQUE_LIMITS_NM
+
+    torch.manual_seed(42)
+    model = SpatialPursuitTransformer(
+        TensorDict({"actor": torch.zeros(1, 65)}, batch_size=[1]),
+        {"actor": ["actor"]},
+        "actor",
+        8,
+        hidden_dims=(128, 128),
+        activation="tanh",
+        distribution_cfg={"class_name": "GaussianDistribution", "init_std": 0.2},
+    )
+    profile = load_overlay(Path("modes/jump_mit/training.json"))["actuator"]["mit_mode"]
+    infos = dict(
+        morphology_hash=DEFAULT_MORPHOLOGY.schema_hash,
+        geometry="center55-140",
+        jump=CFG,
+        mit_mode=profile,
+        actuator_config=dict(torque_limits_nm=TORQUE_LIMITS_NM, dead_zone=0.02),
+    )
+    out = tmp_path / "jump.onnx"
+    report = export_transformer_checkpoint(
+        "Mjlab-FollowPoint-Flat-SteadyBot",
+        tmp_path / "model.pt",
+        out,
+        {"actor_state_dict": model.state_dict(), "infos": infos},
+        1234,
+        "int8",
+    )
+    assert report["input_size"] == 65 and report["jump_assistance"] == 0
+    assert report["observation_terms"][-2:] == (
+        ("jump_phase_state", 12),
+        ("travel_direction_xyz", 3),
+    )
+    assert report["parity_max_abs_error"] < 1e-5
+    graph = onnx.load(out).graph
+    assert any(
+        n.op_type == "Constant"
+        and n.attribute[0].t.data_type == onnx.TensorProto.INT8
+        and len(n.attribute[0].t.dims) == 2
+        for n in graph.node
+    )
+
+
+def test_residual_observation_resets_only_selected_worlds():
+    from steadybot.training.mjlab_pipeline.jump_residual import Guide, features
+
+    j = NS(
+        age=torch.zeros(2),
+        ticks=torch.zeros(2, dtype=torch.long),
+        xyz=torch.zeros(2, 3),
+        phase=torch.tensor([1.0, 5.0]),
+        cfg=CFG,
+        support=torch.tensor([[True, False], [True, True]]),
+        vz=torch.tensor([0.11, -0.08]),
+    )
+    j.guide = Guide(j)
+    j.guide.elapsed.fill_(1.5)
+    j.guide.reset(torch.tensor([0]))
+    q = torch.zeros(2, 8)
+    q[1, 5] = -0.5
+    term = NS(_entity=NS(data=NS(joint_pos=q)), _target_ids=torch.arange(7))
+    data = features(NS(jump=j, action_manager=NS(get_term=lambda _: term)))
+    assert data.shape == (2, 12)
+    assert data[:, :6].argmax(1).tolist() == [1, 5]
+    assert data[:, 6].tolist() == [0, 1]
+    assert data[0, 7:9].tolist() == [1, 0]
+    assert data[1, 10] > data[1, 11]

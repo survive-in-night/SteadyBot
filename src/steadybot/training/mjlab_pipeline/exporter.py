@@ -200,7 +200,10 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         extra_terms.append(("target_features", 6))
         actor_type = PursuitTransformer
     elif "embedding.0.weight" in saved["actor_state_dict"] and saved["actor_state_dict"]["embedding.0.weight"].ndim == 2 and not delta:
-        if saved["actor_state_dict"]["embedding.0.weight"].shape[1] == 53:
+        width = saved["actor_state_dict"]["embedding.0.weight"].shape[1]
+        if width == 65 and saved["infos"].get("jump", {}).get("residual"):
+            extra_terms.append(("jump_phase_state", 12))
+        if width in (53,65):
             base_terms = tuple(term for term in base_terms if term[0] != "command")
         else:
             extra_terms.append(("target_features", 6))
@@ -217,7 +220,8 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         if actor_type is not SpatialPursuitTransformer:
             raise ValueError("INT8 requires a spatial transformer")
         from .precision import configure_precision
-        configure_precision(actor, quantization="int8", export=True)
+        configure_precision(actor, quantization="int8", export=True,
+                            precise_export=bool((saved["infos"].get("jump") or {}).get("residual")))
     graph = (DeltaTorquePolicy(actor) if delta else StatefulTorquePolicy(actor)).eval()
     memory = torch.zeros(2,4,16,16) if delta else torch.zeros(2,16,1,actor.width)
     length = torch.zeros(1, dtype=torch.long)
@@ -228,7 +232,8 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
     if delta:
         inputs, outputs = inputs[:2], outputs[:2]
     torch.onnx.export(graph, (obs, memory) if delta else (obs, memory, length), str(output), input_names=inputs,
-                      output_names=outputs, opset_version=18, dynamo=False)
+                      output_names=outputs, opset_version=18, dynamo=False,
+                      do_constant_folding=not (saved["infos"].get("jump") or {}).get("residual",False))
     session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
     generator = torch.Generator().manual_seed(seed)
     error = 0.0
@@ -257,6 +262,10 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
                     parity_seed=seed, parity_max_abs_error=error)
     _describe_mit(manifest, saved["infos"])
     if saved["infos"].get("jump"):
+        if saved["infos"]["jump"].get("residual"):
+            manifest.update(jump_phase_state=["idle","crouch","thrust","flight","landing","recovery",
+                "phase_seconds_capped_1","left_support","right_support","com_vz_m_s","left_length_m","right_length_m"],
+                jump_assistance=0)
         manifest.update(geometry=saved["infos"]["geometry"], jump=saved["infos"]["jump"],
                         travel_direction_xyz=dict(xy_max_norm=1., z_range=[0.,1.], neutral=.2,
                                                   jump_above=.5, independent_z=True))

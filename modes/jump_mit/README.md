@@ -8,26 +8,48 @@ The original robot remains the default for other checkpoints.
 ## Train
 
 Use an active SteadyBot training environment in PowerShell. Select the
-compatible MIT actor explicitly when transferring from the original robot.
+initial Jump checkpoint explicitly to transfer both networks.
 
 ```powershell
 $env:STEADYBOT_TRANSFORMER_CACHE = 'graph'
 $env:STEADYBOT_PHYSICS_PROFILE = 'optimized'
 $env:STEADYBOT_LIVE_PORT = '8082'
-$source = Get-ChildItem logs/rsl_rl/*mit_chain_reach_point_terrain/*/model_2400.pt |
-  Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (!$source) { throw 'Missing ReachPoint Terrain MIT checkpoint 2400' }
+$source = Get-Item -ErrorAction Stop `
+  logs/rsl_rl/steadybot_follow_point_flat_jump_mit/2026-12-16_00-57-26/initial.pt
 python -m steadybot.entrypoints.train Mjlab-FollowPoint-Flat-SteadyBot `
   --experiment jump_mit --config modes/jump_mit/training.json `
   --scenario-config modes/jump_mit/scenario.json --initialize-actor $source.FullName `
   --num-envs 16384 --max-iterations 1000 --live-fps 15 --live-viewer viser
 ```
 
-The registered task provides the spatial robot and PPO settings. The scenario
-mixes posture, jumps, driving and goal tracking. Use a Jump MIT checkpoint for
-full resume. Legacy transfer preserves the first linear layer output at neutral
-Z by subtracting 0.2 times its Z column from its bias. The actor has no running
-observation normalizer. Its embedding uses LayerNorm.
+For the first run, supply the original 53-input Jump MIT `initial.pt`
+saved before optimization. The path above identifies the local baseline.
+Checkpoints are local artifacts. The migration copies the actor and critic
+and inserts twelve zero-weight columns before XYZ. The critic's new
+normalization entries start with zero mean and unit scale. PPO starts with
+a fresh optimizer. To continue a 65-input run, replace `--initialize-actor`
+with `--resume` and supply the numbered checkpoint, keeping the saved
+scenario. Older runs use their own scenario snapshots.
+
+## Residual control
+
+The 65-input actor and 107-input critic see six phase indicators, elapsed
+phase time capped at one second, two wheel support flags, vertical COM
+velocity in m/s and both hip-to-axle lengths in metres. XYZ remains last.
+Studio and ONNX run autonomously. The ONNX manifest specifies the feature
+order. A deployment controller must supply phase and sensor estimates.
+
+Idle requires stable support. Crouch aims for 151 mm and must reach
+160 mm within 400 ms. Thrust has 550 ms to achieve confirmed liftoff.
+Flight tucks the legs. Landing absorbs the first contact. Recovery needs
+300 ms of stable two-wheel support within 15 mm of neutral height, within
+two seconds of touchdown.
+
+The environment blends the reference with the sampled leg commands after
+the policy output transform and before motor delay. Wheels and hip roll
+remain under policy control. PPO keeps the original samples and log probabilities.
+The reference/policy pairs are 100/15, 75/35, 50/60, 25/80 and 0/100 percent.
+Commands are bounded and the pair is fixed for each attempt.
 
 Episodes last up to 65 simulated seconds. Each robot starts with an exercise.
 Ordinary exercises change at 20, 40 and 60 seconds. Both XY and Z may change.
@@ -62,8 +84,7 @@ These are training targets, not measured capabilities. The controller must
 first establish support. A contact remains valid across solver jitter only
 while the wheel is within 2 mm of the floor. A jump requires both wheels to
 clear that gap for two control ticks and upward motion. The next attempt
-requires 0.3 seconds of stable support. The curriculum progresses from stance
-to height tracking, low jumps, variable heights and jumping in motion.
+requires 0.3 seconds of stable support. The curriculum gradually removes jump assistance.
 Promotion depends on success and may take longer than one experiment.
 
 ## Leg response during a jump
@@ -86,7 +107,7 @@ The initial reset probabilities in `jump.mix.percent` follow this order.
 
 | Stand | Crouch | Extend | Drive | Jump | Moving jump | Brake / turn | ReachPoint | FollowPoint |
 |---|---|---|---|---|---|---|---|---|
-| 15% | 15% | 15% | 15% | 5% | 0% | 10% | 15% | 10% |
+| 10% | 10% | 10% | 10% | 40% | 0% | 5% | 10% | 5% |
 
 Viser shows the current share of worlds, which varies with episode duration.
 Brake and turn commands change every 3–8 seconds. ReachPoint uses a fixed
@@ -116,21 +137,12 @@ from support latched across solver flicker and displays the total step reward. D
 Viser shows the filtered values and the costs per step. On the first resume
 from a checkpoint without these costs the old mastery rates are discarded
 because their definition of standing did not include stillness.
-The controller checks 480-step windows with at least 16 resolved trials per
-required skill. Promotion takes two qualifying windows. Thresholds are 90%
-for standing, 80% each for crouching and extending, 85% for returning,
-60% for landing and then 60% for landing within the requested height tolerance.
-
-Drive tracking must also reach 60% before promotion. The jump share
-increases from 5% to 10%, 15% and 20%. At stage five half of those jumps
-include motion. A sustained decline of over ten percentage points pauses
-promotion and shifts up to ten points between basic exercises. Each retains
-at least 10%. The target task probabilities stay fixed.
-
-Height accuracy combines a 9 mm peak and a wider 30 mm response. Progress
-credit starts after the posture transition. Motion rewards use velocity
-along the command and vector error. Ignoring a command costs points after
-a one-second grace period. Reverse travel incurs an additional cost.
+Two consecutive 480-step windows with at least 128 resolved attempts,
+75% liftoff and 60% stable landings reduce assistance by one stage.
+Two such windows below 35% stable landings restore one stage of help.
+From stage two, ten percentage points of jumps include travel. At zero
+assistance each qualifying window shifts five points from stationary jumps
+to another basic exercise until total jump probability reaches 20%.
 
 Edit `jump.weights` in `scenario.json` to tune rewards. Posture targets ease
 over 0.6 s. The jump sequence replaces passive posture credit with bounded
@@ -154,6 +166,13 @@ and repeated accurate landing. To repeat an evaluation, pass the numbered
 checkpoint to `python -m steadybot.training.mjlab_pipeline.jump_eval`.
 
 A second set of 128 seeded starts tests ReachPoint, FollowPoint, braking
-and turning (32 each). See `evaluations/tasks_model_*.json` and the last
+and turning (32 each). See `evaluations/tasks_model_*.json` and the target
 table of `comparison.md`. These four success rates also contribute to
 the selection of `best_skills.pt`.
+
+
+Each scheduled evaluation repeats the original 128 fixed starts with
+scheduled assistance and with assistance disabled. Compare
+`assisted_model_*.json` with `model_*.json` or read the last table in
+`comparison.md`. Only autonomous trials count toward checkpoint selection.
+The target and maneuver test set runs once since these tasks never use assistance.

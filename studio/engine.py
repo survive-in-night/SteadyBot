@@ -90,6 +90,9 @@ class World:
         runner.load(
             str(checkpoint), load_cfg={"actor": True}, strict=True, map_location=device
         )
+        if self.jump and self.env.jump.guide is not None:
+            # Demo reports the autonomous policy, like the exported graph.
+            self.env.jump.guide.off = True
         self.policy = runner.get_inference_policy(device=device)
         self.obs = self.wrapper.get_observations()
         self.model = self.env.sim.mj_model

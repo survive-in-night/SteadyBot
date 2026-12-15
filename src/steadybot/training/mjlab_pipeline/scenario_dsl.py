@@ -251,7 +251,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         if (document.get("id") != "jump-mit-v1" or not isinstance(j, dict)
                 or type(j.get("z_interval_s",20)) not in (int,float)
                 or not 1 <= j.get("z_interval_s",20) <= 3600
-                or set(j) - {"link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s"} != {"heights_m", "peak_m", "settle_s"}
+                or set(j) - {"link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s", "residual"} != {"heights_m", "peak_m", "settle_s"}
                 or j.get("link_m", .1) not in (.1, .12, .14)
                 or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
                 or any(not isinstance(j[k], list) or len(j[k]) != n
@@ -275,6 +275,9 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         if not isinstance(weights, dict) or set(weights)-WEIGHTS.keys() or any(
                 type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in weights.values()):
             raise ScenarioValidationError("Invalid Jump MIT weights")
+        if "residual" in j and (type(j["residual"]) is not bool or "mix" not in j
+                or j.get("link_m") != .14 or not j.get("push_kd")):
+            raise ScenarioValidationError("Residual Jump requires the 140 mm MIT mixed scenario")
         if "mix" in j:
             mix = j["mix"]
             if not isinstance(mix,dict) or set(mix)!={"percent","radius_m"}:
@@ -282,7 +285,8 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             parts = mix["percent"]
             if (not isinstance(parts,list) or len(parts)!=9 or
                 any(type(v) is not int or v<0 for v in parts) or sum(parts)!=100 or
-                min(parts[:4]+[parts[6]])<10 or sum(parts[:4])<55 or
+                ((parts[4]<30 or min(parts[:4]+parts[6:])<5) if j.get("residual")
+                 else (min(parts[:4]+[parts[6]])<10 or sum(parts[:4])<55)) or
                 type(mix["radius_m"]) not in (float,int) or not 0<mix["radius_m"]<1.5 or
                 not j.get("z_interval_s") or
                 any(weights.get(k,WEIGHTS[k])<=0 for k in ("height_fine_m","height_wide_m"))):

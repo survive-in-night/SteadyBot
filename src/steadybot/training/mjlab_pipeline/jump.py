@@ -110,6 +110,10 @@ def configure(cfg, agent):
     )
     for group in cfg.observations.values():
         group.terms["encoder_forward_speed"].params["forward_sign"] = 1.0
+        if params.get("residual"):
+            from .jump_residual import features
+
+            group.terms["jump_phase_state"] = ObservationTermCfg(func=features)
         group.terms["travel_direction_xyz"] = ObservationTermCfg(func=command)
     cfg.rewards = {
         k: RewardTermCfg(func=reward, weight=1.0, params={"key": k})
@@ -181,6 +185,7 @@ class Jump:
         ]
         self.support = torch.zeros_like(self.xyz[:, :2], dtype=torch.bool)
         self.total = zero.new_zeros(3)
+        self.guide = None
         self.mix = None
         if "mix" in cfg:
             from .jump_mix import MixedSkills, Exercises
@@ -188,6 +193,12 @@ class Jump:
             self.skills = MixedSkills(cfg["mix"]["percent"])
             self.mix = Exercises(self)
             self.counts = zero.new_zeros((2, 10))
+            if cfg.get("residual"):
+                from .jump_residual import Guide, AssistedSkills
+
+                self.guide = Guide(self)
+                self.skills = AssistedSkills(cfg["mix"]["percent"])
+                self.counts = zero.new_zeros((2, 11))
 
     @property
     def level(self):
@@ -214,6 +225,8 @@ class Jump:
         return task, torch.stack((angle.cos() * speed, angle.sin() * speed, z), 1)
 
     def reset(self, env, ids, orientations=None):
+        if self.guide is not None:
+            self.guide.reset(ids)
         self.episodes += len(ids)
         self.ticks[ids] = self.applied_slot[ids] = 0
         if self.interval:
@@ -387,12 +400,30 @@ class Jump:
             "rise",
         ):
             getattr(self, key).masked_fill_(begin, 0.0)
-        self.deadline = torch.where(begin, self.age + 0.24, self.deadline)
+        g = self.guide
+        old_phase = self.phase
+        if g is not None:
+            g.begin(self, begin)
+        self.deadline = torch.where(
+            begin, self.age + (0.4 if g is not None else 0.24), self.deadline
+        )
         self.phase = torch.where(begin, 1.0, self.phase)
         self.phase = torch.where(~want & (self.phase <= 2), 0.0, self.phase)
-        self.phase = torch.where(
-            (self.phase == 1) & (self.age >= self.deadline), 2.0, self.phase
-        )
+        crouch = self.phase == 1
+        if g is not None:
+            ready = (
+                crouch
+                & both
+                & upright
+                & (self.actual <= 0.160)
+                & (g.elapsed >= 0.14)
+                & ~begin
+            )
+            shallow = crouch & ~ready & (self.age >= self.deadline - 1e-5)
+            self.deadline = torch.where(ready, self.age, self.deadline)
+        else:
+            ready = crouch & (self.age >= self.deadline)
+        self.phase = torch.where(ready, 2.0, self.phase)
         preload = self.phase == 1
         push = self.phase == 2
         # Credit only improvements over the best depth/velocity of this attempt.
@@ -436,11 +467,32 @@ class Jump:
         self.impact = torch.where(flying & clear, (-self.vz).clamp_min(0), self.impact)
         self.phase = torch.where(touch, 4.0, self.phase)
         self.timeout = torch.where(touch, self.age + 2.0, self.timeout)
+        if g is not None:
+            g.lifted |= launch
+            miss |= shallow | (push & ~launch & (self.age >= self.deadline + 0.55))
+            recovering = (self.phase == 4) & both & ~touch
+            self.phase = torch.where(recovering, 5.0, self.phase)
+            self.stable = torch.where(
+                (self.phase == 5) & ((self.actual - normal).abs() > 0.015),
+                0.0,
+                self.stable,
+            )
         self.stable = torch.where(touch | launch | miss, 0.0, self.stable)
-        landed = (self.phase == 4) & settled & ~touch & ~fall
-        miss |= (self.phase == 4) & ~landed & (self.age >= self.timeout)
+        # Check the updated timer including the current height and touchdown.
+        restored = self.stable >= self.cfg["settle_s"] - 1e-5
+        landed = (self.phase == (5 if g is not None else 4)) & restored & ~touch & ~fall
+        late = (self.phase >= 4) & ~landed & (self.age >= self.timeout)
+        miss |= late
+        if g is not None:
+            g.reason.masked_fill_(miss, 2)
+            g.reason.masked_fill_(shallow, 1)
+            g.reason.masked_fill_(late, 3)
+            g.reason.masked_fill_(skipped, 4)
+            g.reason.masked_fill_(fall, 5)
         self.stable.masked_fill_(miss, 0.0)
         self.phase = torch.where(landed | miss, 0.0, self.phase)
+        if g is not None:
+            g.elapsed = torch.where(self.phase == old_phase, g.elapsed + dt, 0.0)
         tolerance = 0.015 + 0.25 * self.goal
         good = landed & want & ((self.peak - self.goal).abs() <= tolerance)
         self.attempts += begin.float()
@@ -566,9 +618,37 @@ class Jump:
                 velocity,
                 blend,
             )
+        if g is not None:
+            # Progress is paid once per attempt. Flight credit is bounded by
+            # time and withheld until both wheels have cleared the floor.
+            joints = env.action_manager.get_term("torque")
+            q = (
+                joints._entity.data.joint_pos[:, joints._target_ids]
+                if hasattr(joints, "_target_ids")
+                else None
+            )
+            if q is not None:
+                symmetric = torch.exp(-((q[:, 0:2] - q[:, 4:6]) / 0.15).square().sum(1))
+                self.terms["preload"] *= symmetric
+                tuck = torch.exp(-((q[:, 1] + q[:, 5]) * 0.5 + 0.30).square() / 0.04)
+                self.terms["level"] += (
+                    flying * clear * upright * tuck * symmetric * (self.flight < 0.4)
+                )
+            self.terms["landing"] -= (
+                touch
+                * (
+                    self.impact.square().clamp_max(4)
+                    + (gravity[:, 1].abs() + gravity[:, 0].abs())
+                )
+                * 0.25
+                / dt
+            )
+            self.terms["takeoff"] -= skipped * w["miss"] / dt
         for key in self.keys[:-1]:
             self.terms[key] = self.terms[key].masked_fill(fall, 0.0)
         resolved = want & (landed | miss | skipped | fall)
+        if g is not None:
+            resolved |= landed | miss | (fall & (old_phase > 0))
         self.total += torch.stack((good.sum(), resolved.sum(), fall.sum()))
         if not self.manual:
             self.record(fall, resolved, landed, good, tracking, settled)
@@ -615,14 +695,24 @@ class Jump:
                 )
             )
             passed.extend((m.segment_hit, m.passed, m.passed))
+            if self.guide is not None:
+                tests.append(resolved)
+                passed.append(self.guide.lifted)
             basic = basic | maneuver
             m.tracked.masked_fill_(basic, 0.0)
         self.counts += torch.stack(
             (
-                torch.stack([t & ok & ~fall for t, ok in zip(tests, passed)]),
+                torch.stack(
+                    [
+                        t & ok if i == 10 else t & ok & ~fall
+                        for i, (t, ok) in enumerate(zip(tests, passed))
+                    ]
+                ),
                 torch.stack(tests),
             )
         ).sum(2)
+        if self.guide is not None:
+            self.guide.lifted.masked_fill_(resolved, False)
         self.trial_age.masked_fill_(basic, 0.0)
         self.trial_hit.masked_fill_(basic, 0.0)
         self.held.masked_fill_(basic, 0.0)

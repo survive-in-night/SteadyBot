@@ -835,7 +835,18 @@ class ViserLiveViewer:
                         f"Actual yaw {rate:+.2f} rad/s | <strong>{status}</strong></p>")
         if "jump_data" in frame:
             j = frame["jump_data"][selected]
-            phase = ("Posture","Preload","Push","Flight","Landing")[int(j[6])]
+            phase = ("Idle","Crouch","Thrust","Flight","Landing","Recovery")[int(j[6])]
+            if "jump_guide" in frame:
+                guide=frame["jump_guide"][selected]
+                reason=("none","shallow crouch","no lift","recovery timeout","no support","fall")[int(guide[2])]
+                signals += (f"<p>Phase time {guide[0]:.2f} s | Assist {guide[1]:.0%}<br>"
+                            f"Depth {guide[3]:.0%} | Knee speed {guide[4]:+.2f} rad/s<br>"
+                            f"Last failure: {reason}</p>")
+                signals+="<p>Joint ° · reference / requested / actual<br>"+"<br>".join(
+                    f"{name} {guide[5+i]:+.1f} / {guide[9+i]:+.1f} / {guide[13+i]:+.1f}"
+                    for i,name in enumerate(("L hip","L knee","R hip","R knee")))+"</p>"
+                if guide[17]>=0:
+                    signals+=f"<p>Lift {guide[17]:.1%} | Stable {guide[18]:.1%} | Accurate {guide[19]:.1%}</p>"
             signals += (f"<p>XYZ ({j[0]:+.2f}, {j[1]:+.2f}, {j[2]:.2f}) | XY {j[3]:.2f}<br>"
                         f"{phase} | Base {j[4]:.3f} / {j[5]:.3f} m<br>"
                         f"Vz {j[7]:+.2f} m/s | Flight {j[8]:.2f} s<br>"

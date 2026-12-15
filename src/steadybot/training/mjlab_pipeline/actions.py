@@ -162,6 +162,9 @@ class SteadyBotTorqueAction(ActionTerm):
         action = torch.sign(action) * torch.clamp(
             (magnitude - self.dead_zone) / (1.0 - self.dead_zone), min=0.0
         )
+        jump = getattr(self._env, "jump", None)
+        if jump is not None and getattr(jump, "guide", None) is not None:
+            action = jump.guide.blend(jump, action)
         self._raw_actions.copy_(action)
         if self.cfg.push_kd is not None:
             # One independent phase per world. Restore nominal damping as soon

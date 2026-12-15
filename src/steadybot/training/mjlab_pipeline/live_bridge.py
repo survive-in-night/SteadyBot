@@ -443,6 +443,16 @@ class LiveTrainingBridge:
                 jump.posture_credit, jump.tilt_cosine, *jump.support.unbind(1),
                 self.env.reward_manager._step_reward.sum(1)*self.env.step_dt,
             ),1)[ids]
+            if jump.guide is not None:
+                g=jump.guide
+                term=self.env.action_manager.get_term("torque")
+                q=term._entity.data.joint_pos[:,term._target_ids][:,g.slots]
+                dq=term._entity.data.joint_vel[:,term._target_ids][:,g.slots]
+                fields["jump_guide"]=torch.cat((
+                    g.elapsed[:,None],g.table[g.level,:1]*(jump.phase>0)[:,None],
+                    g.reason[:,None],jump.depth[:,None],dq[:,[1,3]].mean(1,keepdim=True),
+                    torch.rad2deg(g.angles),torch.rad2deg(g.command),torch.rad2deg(q),
+                    jump.xyz.new_tensor(jump.skills.jump_rates).expand(len(q),-1)),1)[ids]
             if jump.mix is not None:
                 m=jump.mix
                 counts=torch.zeros(9,device=ids.device).scatter_add_(0,jump.task,torch.ones_like(jump.age))

@@ -133,6 +133,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 if jump.mix is not None:
                     from .jump_skills import EXTRA
                     result.update({f"skill_{k}":v for k,v in zip(EXTRA,jump.skills.extra) if v>=0})
+                if jump.guide is not None:
+                    result.update({f"jump_{k}":v for k,v in zip(("lift","stable","accurate"),jump.skills.jump_rates) if v>=0})
                 result["jump_stage"] = jump.level
                 result["jump_success"] = (jump.total[0]/jump.total[1].clamp_min(1)).item()
             if stages is not None and stages.adaptive_reach:
@@ -347,11 +349,22 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if self.jump:
             if not transfer and meta.get("geometry") != self.jump_geometry:
                 raise ValueError("Jump checkpoint has different hip mounts or leg length")
+            terms=list(self._steadybot_training_env.cfg.observations["actor"].terms)
+            migrate=(self.jump.get("residual") and meta.get("jump_initial")
+                     and not meta["jump"].get("residual") and load_cfg=={"actor":True})
+            if migrate:
+                terms.remove("jump_phase_state")
             if (not self.mit_mode or meta.get("mit_mode") != self.mit_mode
                     or meta.get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash
-                    or meta.get("actor_observation_terms") != list(self._steadybot_training_env.cfg.observations["actor"].terms)):
+                    or meta.get("actor_observation_terms") != terms):
                 raise ValueError("Incompatible Jump MIT actuator, joint or observation layout")
             jump = self._steadybot_training_env.unwrapped.jump
+            if migrate:
+                from .jump_residual import expand_inputs
+                self.alg.actor.load_state_dict(expand_inputs(saved["actor_state_dict"],True))
+                self.alg.critic.load_state_dict(expand_inputs(saved["critic_state_dict"],False))
+                print("[Residual] Expanded actor and critic from Jump initial.pt; fresh optimizer",flush=True)
+                return meta
             jump.level = meta.get("jump_level", 1)
             # Survival-only scores cannot seed the stationary-hold thresholds.
             if load_cfg is None and "jump_skills" in meta and "spin" in meta["jump"].get("weights", {}):
