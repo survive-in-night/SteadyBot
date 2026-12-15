@@ -15,8 +15,8 @@
             -0.05
           ],
           "size": [
-            80,
-            80,
+            28,
+            28,
             0.05
           ],
           "friction": [
@@ -112,7 +112,26 @@
       0.01,
       0.1
     ],
-    "settle_s": 0.3
+    "settle_s": 0.3,
+    "weights": {
+      "height": 3,
+      "level": 1.5,
+      "support": 0.5,
+      "travel": 1,
+      "reach": 0.5,
+      "wobble": 1,
+      "preload": 0.5,
+      "push": 0.75,
+      "launch": 1.5,
+      "apex": 2,
+      "soft": 1.5,
+      "landing": 3,
+      "miss": 1,
+      "idle": 1.5,
+      "spin": 1.5,
+      "drift": 1.0,
+      "fall": 8
+    }
   },
   "collapse_dwell_s": 0.14
 }

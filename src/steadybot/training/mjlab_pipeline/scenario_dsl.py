@@ -251,13 +251,18 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         if (document.get("id") != "jump-mit-v1" or not isinstance(j, dict)
                 or type(j.get("z_interval_s",20)) not in (int,float)
                 or not 1 <= j.get("z_interval_s",20) <= 3600
-                or set(j) - {"link_m", "z_interval_s"} != {"heights_m", "peak_m", "settle_s"}
+                or set(j) - {"link_m", "z_interval_s", "weights"} != {"heights_m", "peak_m", "settle_s"}
                 or j.get("link_m", .1) not in (.1, .12, .14)
                 or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
                 or any(not isinstance(j[k], list) or len(j[k]) != n
                        or not all(type(v) in (float, int) and 0 < v <= .25 for v in j[k])
                        or sorted(set(j[k])) != j[k] for k, n in (("heights_m",3),("peak_m",2)))):
             raise ScenarioValidationError("Invalid Jump MIT parameters")
+        from .jump_skills import WEIGHTS
+        weights = j.get("weights", {})
+        if not isinstance(weights, dict) or set(weights)-WEIGHTS.keys() or any(
+                type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in weights.values()):
+            raise ScenarioValidationError("Invalid Jump MIT weights")
     if "terrain_seed" in document:
         moving = ("stationary_target" not in document and document.get("id") == "follow-point-v1"
                   and {"pursuit_recovery", "group_weights"} <= document.keys())

@@ -3,9 +3,25 @@
 import math
 
 import torch
+from .jump_skills import Skills, WEIGHTS
 from .world_rng import uniform_batch
 
-TERMS = ("height", "takeoff", "apex", "landing", "level", "travel", "effort", "failure")
+TERMS = (
+    "height",
+    "support",
+    "reach",
+    "wobble",
+    "preload",
+    "takeoff",
+    "apex",
+    "landing",
+    "level",
+    "travel",
+    "effort",
+    "spin",
+    "drift",
+    "failure",
+)
 
 
 def stance_angles(link_m, height):
@@ -78,6 +94,20 @@ def configure(cfg, agent):
     }
 
 
+def motion_cost(command, yaw_avg, speed_avg):
+    # The rolling base must turn to align with a nonzero world-space XY target.
+    # Allow yaw only in the useful direction and reduce the allowance near alignment.
+    moving = command[:, :2].norm(dim=1) > 1e-5
+    bearing = torch.atan2(command[:, 1], command[:, 0])
+    turning = moving & (yaw_avg * bearing > 0)
+    allowance = torch.where(turning, (2 * bearing.abs()).clamp_max(1.3), 0.0)
+    # Keep a learning signal even for the 3-4 rad/s spins of early policies.
+    excess = (yaw_avg.abs() - allowance - 0.15).clamp_min(0)
+    spin = excess / (excess + 0.55)
+    drift = ((speed_avg - 0.05) / 0.55).clamp(0, 1) * ~moving
+    return spin, drift
+
+
 def targets(z, cfg):
     low, normal, high = cfg["heights_m"]
     lo, hi = cfg["peak_m"]
@@ -92,12 +122,13 @@ def targets(z, cfg):
 class Jump:
     def __init__(self, env, cfg):
         self.cfg = cfg
-        self.level = 1
+        self.skills = Skills()
+        self.w = WEIGHTS | cfg.get("weights", {})
         self.step = 0
         self.xyz = torch.zeros((env.num_envs, 3), device=env.device)
         zero = self.xyz[:, 0]
         self.terms = {key: torch.zeros_like(zero) for key in TERMS}
-        self.buffers = "age phase stable flight peak start prev vz deadline air attempts wins impact".split()
+        self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
         for key in self.buffers:
             setattr(self, key, torch.zeros_like(zero))
         self.success = zero.bool()
@@ -107,8 +138,12 @@ class Jump:
         self.applied_slot = self.ticks.clone()
         if self.interval and hasattr(env, "max_episode_length"):
             slots = env.max_episode_length // self.interval + 1
-            self.samples = zero.new_zeros((env.num_envs, slots, 2))
-        self.counts = zero.new_zeros(3)
+            self.samples = zero.new_zeros((env.num_envs, slots, 4))
+        self.counts = zero.new_zeros((2, 7))
+        self.task = self.ticks.clone()
+        self.dashboard = zero.new_zeros(13)
+        self.dashboard[0] = 1
+        self.dashboard[1:8] = -1
         self.episodes = zero.new_zeros(())
         self.base = env.sim.mj_model.body("robot/base").id
         self.manual = False
@@ -118,6 +153,30 @@ class Jump:
         ]
         self.support = torch.zeros_like(self.xyz[:, :2], dtype=torch.bool)
         self.total = zero.new_zeros(3)
+
+    @property
+    def level(self):
+        return self.skills.level
+
+    @level.setter
+    def level(self, value):
+        self.skills.level = value
+
+    def draw(self, sample):
+        u, value, angle, speed = sample.unbind(1)
+        task = torch.zeros_like(u, dtype=torch.long)
+        threshold = 0
+        for weight in self.skills.mix()[:-1]:
+            threshold += weight
+            task += (u >= threshold / 100).long()
+        z = torch.where(task == 1, 0.19 * value, 0.2)
+        z = torch.where(task == 2, 0.21 + 0.29 * value, z)
+        z = torch.where(
+            task >= 4, 0.51 + (0.14 if self.level == 3 else 0.49) * value, z
+        )
+        speed = (0.1 + 0.55 * speed) * ((task == 3) | (task == 5))
+        angle = angle * math.tau
+        return task, torch.stack((angle.cos() * speed, angle.sin() * speed, z), 1)
 
     def reset(self, env, ids):
         self.episodes += len(ids)
@@ -138,57 +197,49 @@ class Jump:
         self.support[ids] = False
         self.success[ids] = False
 
-        def draw(i):
-            return uniform_batch(
-                env, ids, env.steadybot_episode_counters[ids], 8100 + i, 0.0, 1.0
+        self.old_height[ids] = self.cfg["heights_m"][1]
+        sample = (
+            self.samples[ids, 0]
+            if self.interval
+            else uniform_batch(
+                env, ids, env.steadybot_episode_counters[ids], 8100, 0.0, 1.0, (4,)
             )
-
-        u = draw(0)
-        z = torch.full_like(u, 0.2)
-        if self.level >= 2:
-            z = torch.where(u < 0.35, 0.5 * draw(1), z)
-        if self.level >= 3:
-            z = torch.where(
-                u > 0.55, 0.51 + (0.14 if self.level == 3 else 0.49) * draw(2), z
-            )
-        angle = draw(3) * 6.283185
-        speed = (
-            draw(4)
-            * 0.65
-            * ((u >= 0.35) & (u < 0.47) | ((z > 0.5) & (self.level == 5)))
         )
-        self.commanded[ids] = torch.stack(
-            (angle.cos() * speed, angle.sin() * speed, z), 1
-        )
-        self.xyz[ids] = self.xyz.new_tensor([0.0, 0.0, 0.2])
+        self.task[ids], self.commanded[ids] = self.draw(sample)
+        self.xyz[ids] = self.commanded[ids]
 
     def refresh_z(self):
         slot = (self.ticks // self.interval).clamp_max(self.samples.size(1) - 1)
-        u, value = (
-            self.samples.gather(1, slot[:, None, None].expand(-1, 1, 2))
-            .squeeze(1)
-            .unbind(1)
-        )
-        z = torch.where(u < 0.35, 0.5 * value, 0.2)
-        if self.level >= 3:
-            can_jump = (self.commanded[:, :2].abs().sum(1) == 0) | (self.level == 5)
-            z = torch.where(
-                (u > 0.55) & can_jump,
-                0.51 + (0.14 if self.level == 3 else 0.49) * value,
-                z,
-            )
-        # Avoid two successive neutral holds. Complete an active jump before
-        # switching its target, including the stable landing interval.
+        sample = self.samples.gather(1, slot[:, None, None].expand(-1, 1, 4)).squeeze(1)
+        # Condition the next task on the existing XY assignment. Avoid consecutive
+        # neutral holds while keeping the stationary proportions in expectation.
+        stand, crouch, extend, drive, jump, moving = self.skills.mix()
+        u, v = sample[:, :2].unbind(1)
+        stationary = stand + crouch + extend + jump
         previous = self.commanded[:, 2]
-        z = torch.where(
-            (previous - z).abs() < 0.001,
-            torch.where(previous < 0.25, 0.3 + 0.2 * value, 0.2 * value),
-            z,
+        neutral = torch.where(
+            previous == 0.2, 0.0, min(1.0, stand / max(1, stationary - stand))
         )
-        due = slot > self.applied_slot
-        change = due & (self.phase == 0)
-        self.commanded[:, 2] = torch.where(change, z, previous)
+        pick = (u - neutral) / (1 - neutral).clamp_min(1e-6) * (stationary - stand)
+        task = torch.where(pick < crouch, 1, 2)
+        task = torch.where(pick >= crouch + extend, 4, task)
+        task = torch.where((u < neutral) | (self.level == 1), 0, task)
+        drive_task = torch.where(u < moving / max(1, drive + moving), 5, 3)
+        task = torch.where(self.commanded[:, :2].abs().sum(1) > 0, drive_task, task)
+        z = torch.where(task == 1, 0.19 * v, 0.2)
+        z = torch.where(task == 2, 0.21 + 0.29 * v, z)
+        z = torch.where(task == 3, 0.17 + 0.06 * v, z)
+        z = torch.where(task >= 4, 0.51 + (0.14 if self.level == 3 else 0.49) * v, z)
+        command = torch.cat((self.commanded[:, :2], z[:, None]), 1)
+        change = (slot > self.applied_slot) & (self.phase == 0)
+        # When a crouch is followed by a stand, score the transition separately.
+        returning = (self.task == 1) & (task == 0)
+        self.crouched = torch.where(change, self.reached, self.crouched)
+        self.returning = torch.where(change, returning.float(), self.returning)
+        self.task = torch.where(change, task, self.task)
+        self.commanded = torch.where(change[:, None], command, self.commanded)
         self.applied_slot = torch.where(change, slot, self.applied_slot)
+        return change
 
     def update(self, env):
         from .scenario_runtime import contact_count
@@ -196,21 +247,57 @@ class Jump:
         d = env.scene["robot"].data
         dt = env.step_dt
         self.age += dt
+        normal = self.cfg["heights_m"][1]
         if not self.manual:
             self.ticks += 1
-            if self.interval and self.level >= 2:
-                self.refresh_z()
-            self.xyz = torch.where((self.age > 0.5)[:, None], self.commanded, self.xyz)
+            if self.interval:
+                previous = self.commanded[:, 2].clone()
+                changed = self.refresh_z()
+                prior = targets(previous, self.cfg)[0]
+                self.old_height = torch.where(
+                    changed, torch.where(previous > 0.5, normal, prior), self.old_height
+                )
+                for key in (
+                    "slot_age",
+                    "held",
+                    "trial_age",
+                    "reached",
+                    "trial_hit",
+                    "waiting",
+                ):
+                    getattr(self, key).masked_fill_(changed, 0.0)
+            self.xyz.copy_(self.commanded)
+            # Turn the drive command inward near the boundary of the 28 m half-floor.
+            x, y = (d.root_link_pos_w[:, :2] - env.scene.env_origins[:, :2]).unbind(1)
+            c, s = d.heading_w.cos(), d.heading_w.sin()
+            # Keep the sampled bearing fixed in the world. A body-fixed lateral
+            # target would rotate along with the robot and never become aligned.
+            self.yaw0 = torch.where(self.ticks == 1, d.heading_w, self.yaw0)
+            angle = self.yaw0 - d.heading_w
+            ux, uy = self.commanded[:, :2].unbind(1)
+            self.xyz[:, 0] = ux * angle.cos() - uy * angle.sin()
+            self.xyz[:, 1] = uy * angle.cos() + ux * angle.sin()
+            radius = (x.square() + y.square()).sqrt()
+            scale = -self.xyz[:, :2].norm(dim=1) / radius.clamp_min(1.0)
+            inward = torch.stack((x * c + y * s, y * c - x * s), 1) * scale[:, None]
+            self.xyz[:, :2] = torch.where(
+                (radius > 23)[:, None], inward, self.xyz[:, :2]
+            )
+        self.slot_age += dt
+        self.trial_age += dt
         z = self.xyz[:, 2]
-        self.height, self.goal = targets(z, self.cfg)
+        want = z > 0.5
+        target, self.goal = targets(z, self.cfg)
+        blend = (self.slot_age / 0.6).clamp_max(1)
+        self.height = torch.lerp(
+            self.old_height, target, blend.square() * (3 - 2 * blend)
+        )
         self.actual = d.root_link_pos_w[:, 2] - env.scene.env_origins[:, 2]
         com = env.sim.data.subtree_com[:, self.base, 2].clone()
         self.vz = torch.where(self.age > dt, (com - self.prev) / dt, 0.0)
         self.prev.copy_(com)
         self.left = contact_count(env, ("left_wheel_geom",), ("floor",)) > 0
         self.right = contact_count(env, ("right_wheel_geom",), ("floor",)) > 0
-        # Solver contacts flicker on the 2 ms substeps. Keep an established
-        # support until the actual cylinder clears the flat floor by 2 mm.
         sim = env.sim.data
         axis = (
             sim.geom_xmat[:, self.wheels].reshape(-1, 2, 9)[:, :, 8].abs().clamp_max(1)
@@ -221,6 +308,7 @@ class Jump:
             - 0.018 * axis
         )
         gap = bottom - env.scene.env_origins[:, 2:3]
+        # Latch physical contact across solver flicker, never across a clear gap.
         self.support = torch.stack((self.left, self.right), 1) | (
             self.support & (gap <= 0.002)
         )
@@ -232,96 +320,203 @@ class Jump:
         still = both & upright & (self.vz.abs() < 0.18)
         self.stable = torch.where(still, self.stable + dt, 0.0)
         settled = self.stable >= self.cfg["settle_s"] - 1e-5
-        # 0 posture, 1 preload, 2 push, 3 airborne, 4 absorb and rearm.
-        want = z > 0.5
-        begin = want & settled & (self.phase == 0) & (self.age > 0.5)
+        # Phase 0: wait for support. Score skipped commands as failed trials too.
+        wait = want & (self.phase == 0)
+        begin = wait & settled & (self.age > 0.5)
+        self.waiting = torch.where(wait & ~begin, self.waiting + dt, 0.0)
+        skipped = self.waiting >= 2.0 - 1e-5
+        idle = wait & (self.slot_age > 0.5) & ~begin
+        self.waiting.masked_fill_(skipped, 0.0)
         self.start = torch.where(begin, com, self.start)
-        self.impact = torch.where(begin, 0.0, self.impact)
-        self.peak = torch.where(begin, 0.0, self.peak)
-        self.flight = torch.where(begin, 0.0, self.flight)
+        for key in (
+            "impact",
+            "peak",
+            "flight",
+            "depth",
+            "push_best",
+            "air",
+            "launch_v",
+            "rise",
+        ):
+            getattr(self, key).masked_fill_(begin, 0.0)
         self.deadline = torch.where(begin, self.age + 0.24, self.deadline)
         self.phase = torch.where(begin, 1.0, self.phase)
         self.phase = torch.where(~want & (self.phase <= 2), 0.0, self.phase)
         self.phase = torch.where(
             (self.phase == 1) & (self.age >= self.deadline), 2.0, self.phase
         )
+        preload = self.phase == 1
         push = self.phase == 2
+        # Credit only improvements over the best depth/velocity of this attempt.
+        low = self.cfg["heights_m"][0]
+        depth = ((normal - self.actual) / (normal - low)).clamp(0, 1)
+        prepare = (depth - self.depth).clamp_min(0) * preload * both * upright
+        self.depth += prepare
+        thrust = (self.vz.clamp(0, 1.0) - self.push_best).clamp_min(0) * push * upright
+        # A failed attempt cannot turn repeated bobbing into net credit.
+        # Reserve the final half of thrust credit for actual liftoff.
+        self.push_best += thrust
         self.air = torch.where(clear & (push | (self.phase == 3)), self.air + dt, 0.0)
-        launch = push & (self.air >= 0.039) & (self.vz > 0.04) & upright
+        self.launch_v = torch.where(
+            clear & push, torch.maximum(self.launch_v, self.vz), 0.0
+        )
+        self.rise = torch.where(
+            clear & push, torch.maximum(self.rise, com - self.start), 0.0
+        )
+        launch = (
+            push
+            & (self.air >= 0.039)
+            & (self.launch_v > 0.04)
+            & (self.rise > 0.006)
+            & upright
+        )
         miss = push & ~launch & (self.age > self.deadline + 0.55)
         self.phase = torch.where(launch, 3.0, self.phase)
         flying = self.phase == 3
+        self.peak = torch.where(launch, self.rise, self.peak)
         self.peak = torch.where(
             flying, torch.maximum(self.peak, com - self.start), self.peak
         )
-        self.flight = torch.where(flying, self.flight + dt, self.flight)
+        self.flight = torch.where(flying & clear, self.air, self.flight)
         touch = flying & (self.left | self.right)
         self.impact = torch.where(flying & clear, (-self.vz).clamp_min(0), self.impact)
         self.phase = torch.where(touch, 4.0, self.phase)
+        self.timeout = torch.where(touch, self.age + 2.0, self.timeout)
         self.stable = torch.where(touch | launch | miss, 0.0, self.stable)
-        landed = (self.phase == 4) & settled & ~touch
+        landed = (self.phase == 4) & settled & ~touch & ~fall
+        miss |= (self.phase == 4) & ~landed & (self.age >= self.timeout)
+        self.stable.masked_fill_(miss, 0.0)
         self.phase = torch.where(landed | miss, 0.0, self.phase)
-        good = (
-            landed
-            & want
-            & ((self.peak - self.goal).abs() < 0.015 + 0.25 * self.goal)
-            & (self.peak > 0.006)
-        )
+        tolerance = 0.015 + 0.25 * self.goal
+        good = landed & want & ((self.peak - self.goal).abs() <= tolerance)
         self.attempts += begin.float()
         self.wins += good.float()
-        self.height = torch.where(
-            self.phase == 1, self.cfg["heights_m"][0], self.height
-        )
-        self.height = torch.where(
-            (self.phase == 4) | (want & (self.phase == 0)),
-            self.cfg["heights_m"][1],
-            self.height,
-        )
+        self.landings += landed.float()
+        self.height = torch.where(preload, low, self.height)
+        self.height = torch.where(want & ~preload & ~push, normal, self.height)
         err = self.actual - self.height
         yaw = d.heading_w
         vx, vy = d.root_link_lin_vel_w[:, :2].unbind(1)
         dx = vx * yaw.cos() + vy * yaw.sin() - self.xyz[:, 0]
         dy = vy * yaw.cos() - vx * yaw.sin() - self.xyz[:, 1]
         tracking = dx.square() + dy.square()
+        self.yaw_rate = d.root_link_ang_vel_w[:, 2]
+        self.xy_speed = torch.sqrt(vx.square() + vy.square())
+        # Smooth signed yaw and speed over 0.2 s to tolerate balancing corrections.
+        alpha = 1 - math.exp(-dt / 0.2)
+        self.yaw_avg.lerp_(self.yaw_rate, alpha)
+        self.speed_avg.lerp_(self.xy_speed, alpha)
+        spin, drift = motion_cost(self.xyz, self.yaw_avg, self.speed_avg)
+        self.quiet = (self.yaw_avg.abs() <= 0.25) & (self.speed_avg <= 0.10)
+        pose_ok = (
+            (self.quiet | (self.xyz[:, :2].norm(dim=1) > 0))
+            & settled
+            & (err.abs() <= 0.015)
+            & (blend >= 1)
+            & ~want
+        )
+        self.held = torch.where(pose_ok, self.held + dt, 0.0)
+        reached = (self.held >= 1.0 - 1e-5) & (self.reached == 0)
+        self.reached += reached.float()
+        self.trial_hit.masked_fill_(self.held >= 1.0 - 1e-5, 1.0)
         self.success = torch.where(
-            want, good, settled & (err.abs() < 0.015) & (tracking < 0.06)
+            want, good if self.level >= 4 else landed, pose_ok & (tracking < 0.06)
         )
         self.fall = fall
         action = env.action_manager.action
         torque = env.action_manager.get_term("torque")._delivered_torque
+        w = self.w
+        posture = ~want & (self.phase == 0)
+        # Withhold passive credit for circling or driving through a stop command.
+        credit = (1 - spin) * (1 - drift) * posture
+        tilt = 6 * gravity[:, 1].square() + 2 * gravity[:, 0].square()
+        wobble = (self.vz.abs() / 0.3).square().clamp_max(1)
+        # Reward manager integrates rates once. Event bonuses are divided by dt.
         self.terms = dict(
-            height=2.0 * torch.exp(-(err / 0.022).square()) * ~flying,
-            takeoff=push * 2.0 * self.vz.clamp(0, 1.5)
-            + (launch.float() * 0.25 - miss.float() * 0.3) / dt,
-            apex=touch.float()
-            * torch.exp(-((self.peak - self.goal) / 0.03).square())
+            height=w["height"] * torch.exp(-(err / 0.022).square()) * credit * both,
+            support=w["support"] * both * credit,
+            reach=w["reach"]
+            * reached
+            * ((target - self.old_height).abs() > 0.001)
             / dt,
-            landing=landed.float()
-            * (0.5 + good.float())
-            / (dt * (1 + self.impact.square())),
-            level=1.0 - 6 * gravity[:, 1].square() - 2 * gravity[:, 0].square(),
-            travel=torch.exp(-tracking / 0.16),
+            wobble=-w["wobble"] * wobble * posture * (blend >= 1),
+            preload=w["preload"] * prepare / dt,
+            takeoff=(
+                w["push"] * 0.5 * (thrust + self.push_best * launch)
+                + w["launch"] * launch
+                - w["miss"] * miss
+            )
+            / dt
+            - w["idle"] * idle,
+            apex=w["apex"]
+            * (0.2 if self.level < 4 else 1.0)
+            * landed
+            * torch.exp(-((self.peak - self.goal) / tolerance).square())
+            / dt,
+            landing=landed
+            * (w["landing"] + w["soft"] / (1 + self.impact.square()))
+            / dt,
+            level=w["level"] * credit - tilt,
+            travel=w["travel"]
+            * torch.exp(
+                -tracking / torch.where(self.xyz[:, :2].norm(dim=1) > 0, 0.16, 0.01)
+            )
+            * credit
+            - tracking.clamp_max(1) * want * (self.xyz[:, :2].norm(dim=1) > 0),
             effort=-0.01 * torque.square().mean(1)
             - 0.04 * (action - env.action_manager.prev_action).square().mean(1),
-            failure=-fall.float() * 5 / dt,
+            spin=-w["spin"] * spin * ~flying,
+            drift=-w["drift"] * drift * posture,
+            failure=-fall.float() * w["fall"] / dt,
         )
-        for k in TERMS[:-1]:
-            self.terms[k] = self.terms[k].masked_fill(fall, 0.0)
-        events = torch.stack((good.sum(), begin.sum(), fall.sum()))
-        self.counts += events
-        self.total += events
-        self.step += 1
-        if not self.manual and self.step % 480 == 0 and self.level < 5:
-            relevant = (~want) & (self.age > 0.5)
-            if self.level == 2:
-                relevant &= z != 0.2
-            score = (self.success & relevant).float().sum() / relevant.sum().clamp_min(
-                1
-            )
-            if self.level >= 3:
-                score = self.counts[0] / self.counts[1].clamp_min(1)
-            if score.item() > {1: 0.35, 2: 0.20, 3: 0.12, 4: 0.12}[self.level]:
-                self.level += 1
-            self.counts.zero_()
-
+        for key in TERMS[:-1]:
+            self.terms[key] = self.terms[key].masked_fill(fall, 0.0)
+        resolved = want & (landed | miss | skipped | fall)
+        self.total += torch.stack((good.sum(), resolved.sum(), fall.sum()))
+        if not self.manual:
+            self.record(fall, resolved, landed, good, tracking, settled)
         return fall
+
+    def record(self, fall, resolved, landed, good, tracking, settled):
+        # Fixed-duration trials also count early falls; never sample only survivors.
+        basic = (self.task < 4) & ((self.trial_age >= 5.0 - 1e-4) | fall)
+        returning = self.returning.bool()
+        tests = [
+            basic & (self.task == 0) & ~returning,
+            basic & (self.task == 1),
+            basic & (self.task == 2),
+            basic & (self.task == 3),
+            basic & returning,
+            resolved,
+            resolved,
+        ]
+        held = self.trial_hit.bool()
+        passed = [
+            held,
+            held,
+            held,
+            settled & (tracking < 0.06) & (self.yaw_avg.abs() <= 0.25),
+            held & self.crouched.bool(),
+            landed,
+            good,
+        ]
+        self.counts += torch.stack(
+            (
+                torch.stack([t & ok & ~fall for t, ok in zip(tests, passed)]),
+                torch.stack(tests),
+            )
+        ).sum(2)
+        self.trial_age.masked_fill_(basic, 0.0)
+        self.trial_hit.masked_fill_(basic, 0.0)
+        self.held.masked_fill_(basic, 0.0)
+        self.returning.masked_fill_(basic, 0.0)
+        self.step += 1
+        if self.step % 480 == 0:
+            hits, trials = self.counts.tolist()
+            self.skills.observe(hits, trials)
+            self.dashboard.copy_(
+                self.xyz.new_tensor(
+                    [self.level, *self.skills.rates, *self.skills.boost]
+                )
+            )
+            self.counts.zero_()

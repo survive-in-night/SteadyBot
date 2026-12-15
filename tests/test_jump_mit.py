@@ -61,12 +61,14 @@ def test_mounts_and_pose_clearance(length):
         assert d.body("left_wheel").xpos[2] == pytest.approx(0.075, abs=1e-5)
 
 
-def test_repeat_after_stable_landing(monkeypatch):
+@pytest.fixture
+def simulation(monkeypatch):
     z = torch.zeros
     robot = NS(
         root_link_pos_w=torch.tensor([[0.0, 0.0, 0.15356]]),
         heading_w=z(1),
         root_link_lin_vel_w=z(1, 3),
+        root_link_ang_vel_w=z(1, 3),
         projected_gravity_b=torch.tensor([[0.0, 0.0, -1.0]]),
     )
     sim = NS(geom_xpos=z(1, 2, 3), geom_xmat=z(1, 2, 9), subtree_com=z(1, 1, 3))
@@ -102,21 +104,36 @@ def test_repeat_after_stable_landing(monkeypatch):
         for _ in range(n):
             j.update(env)
 
+    return j, robot, tick
+
+
+def test_repeat_after_stable_landing(simulation):
+    j, robot, tick = simulation
     tick(40)
     assert j.phase.item() == 2 and j.wins.item() == 0
     tick(1, 0.02, 0.01)
     tick(1, 0.05, 0.03)
+    assert j.terms["takeoff"].item() * 0.02 >= 1.5
+    assert j.terms["height"].item() == 0
     tick(1, 0.1, 0.07)
     tick(1, 0.03, 0.01)
     tick(1)
+    assert j.terms["apex"].item() == 0
     tick(14)
     assert j.wins.item() == 0 and j.attempts.item() == 1
     tick(1)
     assert j.wins.item() == 1
+    assert j.terms["landing"].item() * 0.02 >= 3
+    assert j.terms["apex"].item() * 0.02 == pytest.approx(0.4)
     tick(1)
+    assert j.terms["landing"].item() == 0
     assert j.attempts.item() == 2
     tick(50, 0.04)
     assert j.wins.item() == 1
+    assert j.landings.item() == 1
+    robot.projected_gravity_b[:, 2] = 0
+    tick(1)
+    assert sum(j.terms.values()).item() * 0.02 == pytest.approx(-8)
 
 
 def test_z_changes_on_episode_clock_without_changing_xy():
@@ -156,3 +173,155 @@ def test_z_changes_on_episode_clock_without_changing_xy():
         torch.testing.assert_close(j.commanded[:, :2], original[:, :2])
     j.reset(env, ids[:1])
     assert j.ticks[0] == 0 and j.applied_slot[0] == 0 and j.applied_slot[1] == 3
+
+
+def test_stage_mix_and_recovery():
+    from steadybot.training.mjlab_pipeline.jump_skills import Skills, MIX
+
+    skills = Skills()
+    for stage, mix in enumerate(MIX, 1):
+        assert skills.level == stage and skills.mix() == list(mix)
+        for _ in range(2):
+            skills.observe([100] * 7, [100] * 7)
+    for _ in range(2):
+        skills.observe([100, 75, 100, 100, 100, 100, 100], [100] * 7)
+    assert skills.mix() == [20, 25, 10, 10, 15, 20]
+    for _ in range(5):
+        skills.observe([100] * 7, [100] * 7)
+    assert skills.mix() == list(MIX[-1])
+
+
+def test_stage_requires_return_then_landing_then_accuracy():
+    from steadybot.training.mjlab_pipeline.jump_skills import Skills
+
+    skills = Skills()
+    skills.level = 2
+    for _ in range(3):
+        skills.observe([95, 85, 85, 80, 0, 0, 0], [100] * 7)
+    assert skills.level == 2
+    for _ in range(4):
+        skills.observe([95, 85, 85, 80, 90, 65, 0], [100] * 7)
+    assert skills.level == 4
+    for _ in range(3):
+        skills.observe([95, 85, 85, 80, 90, 65, 55], [100] * 7)
+    assert skills.level == 4
+
+
+def test_draws_follow_mix_and_use_independent_z():
+    from steadybot.training.mjlab_pipeline.jump_skills import MIX, Skills
+
+    j = object.__new__(jump.Jump)
+    j.skills = Skills()
+    samples = torch.full((100, 4), 0.5)
+    samples[:, 0] = (torch.arange(100) + 0.5) / 100
+    for level, weights in enumerate(MIX, 1):
+        j.level = level
+        task, xyz = j.draw(samples)
+        assert torch.bincount(task, minlength=6).tolist() == list(weights)
+        assert ((xyz[:, 2] > 0.5) == (task >= 4)).all()
+        assert ((xyz[:, :2].norm(dim=1) > 0) == ((task == 3) | (task == 5))).all()
+
+
+def test_ignored_jump_and_missed_attempt_cannot_farm_stance(simulation):
+    j, robot, tick = simulation
+    robot.root_link_pos_w[:, 2] = 0.215
+    tick(30, gap=0.01)
+    assert j.attempts.item() == 0
+    assert sum(j.terms.values()).item() == pytest.approx(-1.5)
+    tick(70, gap=0.01)
+    assert j.total[1].item() == 1
+    total = 0.0
+    for _ in range(60):
+        tick(1)
+        total += sum(j.terms.values()).item() * 0.02
+    assert j.attempts.item() == 1 and j.landings.item() == 0
+    assert total <= -1
+
+
+def test_crouch_has_smooth_reference_and_single_bonus(simulation):
+    j, robot, tick = simulation
+    j.xyz.zero_()
+    j.old_height.fill_(0.215)
+    tick(15)
+    assert j.height.item() == pytest.approx(0.183)
+    assert j.terms["wobble"].item() == 0
+    robot.root_link_pos_w[:, 2] = 0.151
+    credit = 0.0
+    for _ in range(120):
+        tick(1)
+        credit += j.terms["reach"].item() * 0.02
+    assert j.height.item() == pytest.approx(0.151)
+    assert j.terms["height"].item() == pytest.approx(3.0)
+    assert credit == pytest.approx(0.5)
+
+
+def test_landing_timeout_allows_retry_without_apex_credit(simulation):
+    j, robot, tick = simulation
+    tick(40)
+    tick(1, 0.02, 0.01)
+    tick(1, 0.05, 0.03)
+    tick(1)
+    assert j.phase.item() == 4
+    robot.projected_gravity_b[:, 2] = -0.9
+    tick(103)
+    assert j.phase.item() == 0
+    assert j.total.tolist() == [0.0, 1.0, 0.0]
+    assert j.landings.item() == 0
+
+
+def test_best_skills_preserves_better_checkpoint(tmp_path):
+    from steadybot.training.mjlab_pipeline.jump_eval import save_best
+
+    f = tmp_path / "initial.pt"
+    f.write_bytes(b"first")
+    report = {
+        f"x{x}_z{z}": dict(
+            survival=1.0,
+            height_held=1.0,
+            forward_m_s=0.5,
+            stable_landing=0.0,
+            landed=0.0,
+            repeated=0.0,
+        )
+        for x, z in [(0.0, 0.2), (0.0, 0.0), (0.0, 0.5), (0.5, 0.2), (0.0, 1.0)]
+    }
+    report["x0.0_z0.0"]["return"] = 1.0
+    save_best(f, report, 0)
+    report["x0.0_z0.0"]["height_held"] = 0.0
+    f.write_bytes(b"second")
+    save_best(f, report, 100)
+    assert (tmp_path / "best_skills.pt").read_bytes() == b"first"
+
+
+def test_rotating_in_place_does_not_count_as_standing(simulation):
+    j, robot, tick = simulation
+    j.xyz[:, 2] = 0.2
+    robot.root_link_pos_w[:, 2] = 0.215
+    robot.root_link_ang_vel_w[:, 2] = 3.74
+    tick(100)
+    assert not j.quiet.item() and not j.reached.item()
+    assert sum(j.terms.values()).item() < 0
+    robot.root_link_ang_vel_w[:, 2] = 0
+    tick(120)
+    assert j.quiet.item() and j.reached.item()
+    assert sum(j.terms.values()).item() > 5
+
+
+def test_turn_allowance_is_directional_and_spin_cost_does_not_plateau():
+    commands = torch.tensor([[0.0, 0.5, 0.2]] * 2 + [[0.0, 0.0, 0.2]] * 3)
+    spin, drift = jump.motion_cost(
+        commands, torch.tensor([1.0, -1.0, 0.1, 3.0, 4.0]), torch.full((5,), 0.3)
+    )
+    assert spin[0] == spin[2] == 0 and 0 < spin[1] < spin[3] < spin[4]
+    assert drift[0] == 0 and drift[2] > 0
+
+
+def test_world_direction_is_aligned_after_quarter_turn(simulation):
+    j, robot, tick = simulation
+    j.manual = False
+    j.interval = 0
+    j.commanded[0] = torch.tensor([0.0, 0.5, 0.2])
+    tick(1)
+    robot.heading_w.fill_(np.pi / 2)
+    tick(1)
+    torch.testing.assert_close(j.xyz[0], torch.tensor([0.5, 0.0, 0.2]))

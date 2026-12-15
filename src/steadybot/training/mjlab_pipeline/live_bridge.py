@@ -434,6 +434,11 @@ class LiveTrainingBridge:
                 *(jump.terms[k]*self.env.step_dt for k in ("takeoff","apex","landing")),
                 (stats[0]/stats[1].clamp_min(1)).expand_as(jump.age),
                 (stats[2]/jump.episodes.clamp_min(1)).expand_as(jump.age),
+                jump.task, jump.returning, jump.impact,
+                jump.terms["preload"]*self.env.step_dt,
+                *(v.expand_as(jump.age) for v in jump.dashboard.unbind()),
+                jump.yaw_avg, jump.speed_avg, jump.terms["spin"]*self.env.step_dt,
+                jump.terms["drift"]*self.env.step_dt, jump.quiet,
             ),1)[ids]
         if hasattr(self.env, "pursuit"):
             path = self.env.pursuit

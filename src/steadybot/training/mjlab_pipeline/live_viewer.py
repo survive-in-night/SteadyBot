@@ -832,6 +832,21 @@ class ViserLiveViewer:
                         f"Contact L {int(j[11])} R {int(j[12])}<br>"
                         f"Takeoff {j[13]:+.3f} | Apex {j[14]:+.3f} | Landing {j[15]:+.3f}<br>"
                         f"Successful jumps {j[16]:.1%} | Falls {j[17]:.1%}</p>")
+            if len(j) >= 35:
+                from .jump_skills import SKILLS
+                task = ("Stand","Crouch","Extend","Drive","Jump","Moving jump")[int(j[18])]
+                if j[19]:
+                    task = "Return from crouch"
+                rates = " | ".join(f"{key} {v:.0%}" for key,v in zip(SKILLS,j[23:30]) if v>=0)
+                recovery = ", ".join(f"{key} +{v:.0f} pp" for key,v in zip(SKILLS,j[30:35]) if v>0)
+                signals += (f"<p><b>Stage {int(j[22])}/5 | {task}</b><br>"
+                            f"Height error {(j[4]-j[5])*1000:+.1f} mm | Impact {j[20]:.2f} m/s<br>"
+                            f"Preload {j[21]:+.3f}<br>{rates or 'Measuring skills...'}<br>"
+                            f"Recovery: {recovery or 'none'}</p>")
+            if len(j) >= 40:
+                status = "Moving command" if j[3] > 1e-5 else ("Still" if j[39] else "Not still")
+                signals += (f"<p><b>{status}</b> | XY speed {j[36]:.3f} m/s | Yaw {j[35]:+.2f} rad/s<br>"
+                            f"Spin/step {j[37]:+.4f} | Drift/step {j[38]:+.4f}</p>")
         if "body_roll_deg" in frame:
             signals += (f"<p>Body roll {frame['body_roll_deg'][selected]:+.1f}° | "
                         f"Pitch {frame['body_pitch_deg'][selected]:+.1f}°<br>"

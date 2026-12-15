@@ -128,6 +128,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
             if self.jump:
                 jump = self._steadybot_training_env.unwrapped.jump
+                from .jump_skills import SKILLS
+                result.update({f"skill_{k}":v for k,v in zip(SKILLS,jump.skills.rates) if v>=0})
                 result["jump_stage"] = jump.level
                 result["jump_success"] = (jump.total[0]/jump.total[1].clamp_min(1)).item()
             if stages is not None and stages.adaptive_reach:
@@ -138,6 +140,17 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             return result
 
         self.alg.update = update_with_metrics
+        if self.jump:
+            jump_log = self.logger.log
+
+            def log_jump(*args, **kwargs):
+                value = jump_log(*args, **kwargs)
+                it = self.current_learning_iteration
+                if self.logger.log_dir and it+1 in (100,250,500):
+                    self.log_checkpoint_for_comparison(it)
+                return value
+
+            self.logger.log = log_jump
         if self.live_bridge is not None:
             original_log = self.logger.log
 
@@ -153,7 +166,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 assert self.live_bridge is not None
                 self.live_bridge.update_training(iteration, "rollout", fps)
                 value = original_log(*args, **log_kwargs)
-                if not self.terrain and (iteration + 1) % 500 == 0 and self.logger.log_dir:
+                if not self.terrain and not self.jump and (iteration + 1) % 500 == 0 and self.logger.log_dir:
                     self.log_checkpoint_for_comparison(iteration)
                 return value
 
@@ -191,6 +204,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             program = self._steadybot_training_env.unwrapped.cfg.commands["motion"].scenario_program
             course = program and any(s["success"]["operator"] == "course_complete" for s in program["scenarios"])
             self._final_iteration = self.current_learning_iteration + num_learning_iterations - 1
+            if self.jump and self.current_learning_iteration == 0 and self.logger.log_dir and (Path(self.logger.log_dir)/"provenance.json").is_file():
+                self.save(str(Path(self.logger.log_dir) / "initial.pt"))
             super().learn(num_learning_iterations, init_at_random_ep_len and not course)
         except BaseException as exc:
             if self.live_bridge is not None:
@@ -216,7 +231,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if stages.adaptive_reach:
                 checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, list(map(int, stages.mastery_window)))
         if self.jump:
-            checkpoint_infos.update(jump=self.jump, geometry=self.jump_geometry, jump_level=self._steadybot_training_env.unwrapped.jump.level)
+            checkpoint_infos.update(jump=self.jump, jump_initial=Path(path).name == "initial.pt", geometry=self.jump_geometry, jump_level=self._steadybot_training_env.unwrapped.jump.level,
+                                    jump_skills=vars(self._steadybot_training_env.unwrapped.jump.skills))
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
             "mit_mode": self.mit_mode,
@@ -244,24 +260,26 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         shutil.copyfile(checkpoint, temporary)
         os.replace(temporary, latest)
         iteration = self.current_learning_iteration
-        if (self.jump and iteration in (0,100,250,499,getattr(self, "_final_iteration", -1))
+        # rsl_rl numbers updates from zero. Evaluate actual update counts.
+        updates = 0 if checkpoint.name == "initial.pt" else iteration + 1
+        if (self.jump and (updates in (0,100,250,500) or iteration == getattr(self, "_final_iteration", -1))
                 and (checkpoint.parent/"provenance.json").is_file()
-                and getattr(self,"_jump_eval",None) != iteration):
-            self._jump_eval = iteration
+                and getattr(self,"_jump_eval",None) != updates):
+            self._jump_eval = updates
             output = checkpoint.parent/"evaluations"
             output.mkdir(exist_ok=True)
             clean = {k:v for k,v in os.environ.items() if not k.startswith("STEADYBOT_LIVE")
                      and k != "STEADYBOT_INITIALIZE_ACTOR"}
             if self.live_bridge:
                 self.live_bridge.set_evaluating(True)
-            with (output/f"{iteration}.log").open("w") as stream:
+            with (output/f"{updates}.log").open("w") as stream:
                 result = subprocess.run(
-                    [sys.executable,"-m","steadybot.training.mjlab_pipeline.jump_eval",str(checkpoint)],
+                    [sys.executable,"-m","steadybot.training.mjlab_pipeline.jump_eval",str(checkpoint),str(updates)],
                     env=clean,stdout=stream,stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             if self.live_bridge:
                 self.live_bridge.set_evaluating(False)
-            print(f"[Jump evaluation] iteration={iteration} exit={result.returncode}",flush=True)
+            print(f"[Jump evaluation] updates={updates} exit={result.returncode}",flush=True)
         if self.terrain:
             if ((checkpoint.parent / "provenance.json").is_file()
                     and (iteration % 250 == 0 or iteration == 4999)
@@ -332,6 +350,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 raise ValueError("Incompatible Jump MIT actuator, joint or observation layout")
             jump = self._steadybot_training_env.unwrapped.jump
             jump.level = meta.get("jump_level", 1)
+            # Survival-only scores cannot seed the stationary-hold thresholds.
+            if load_cfg is None and "jump_skills" in meta and "spin" in meta["jump"].get("weights", {}):
+                vars(jump.skills).update(meta["jump_skills"])
         if load_cfg is not None:
             del saved
         if load_cfg is None:
@@ -362,7 +383,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 layer.bias.sub_(.2 * layer.weight[:, -1])
         if load_cfg is not None:
             return infos
-        if self.terrain or self.jump:
+        if self.terrain or (self.jump and not meta.get("jump_initial")):
             # The saved iteration already includes its optimizer update.
             self.current_learning_iteration += 1
         if self.terrain:

@@ -29,8 +29,12 @@ full resume. Legacy transfer preserves the first linear layer output at neutral
 Z by subtracting 0.2 times its Z column from its bias. The actor has no running
 observation normalizer. Its embedding uses LayerNorm.
 
-Episodes last up to 65 simulated seconds. Starting at stage 2, each robot
-draws a new Z at 20, 40 and 60 seconds without changing XY. An active jump
+Episodes last up to 65 simulated seconds. Each robot starts with an exercise.
+Stationary robots start at neutral in stage 1. Starting at stage 2, each
+robot draws a new Z at 20, 40 and 60 seconds without changing the assigned XY.
+Drive directions stay fixed in world coordinates as the robot turns.
+Drive commands turn inward beyond 23 m on the 56 m square floor. The smaller
+floor restored reliable wheel support in the 128-start contact test. An active jump
 finishes before the next target takes effect. Manual and evaluation commands
 stay under user or evaluator control. PPO uses a fixed learning rate of 2.5e-6.
 
@@ -61,10 +65,57 @@ requires 0.3 seconds of stable support. The curriculum progresses from stance
 to height tracking, low jumps, variable heights and jumping in motion.
 Promotion depends on success and may take longer than one experiment.
 
+## Skill retention
+
+| Stage | Stand | Crouch | Extend | Drive | Jump | Moving jump |
+|---|---:|---:|---:|---:|---:|---:|
+| Balance | 80% | 0% | 0% | 20% | 0% | 0% |
+| Height | 30% | 30% | 20% | 20% | 0% | 0% |
+| Takeoff | 25% | 20% | 15% | 10% | 30% | 0% |
+| Accuracy | 20% | 15% | 10% | 10% | 45% | 0% |
+| Combined | 20% | 15% | 10% | 10% | 25% | 20% |
+
+These are reset probabilities. A five-second trial tests stand stability,
+drive tracking or one continuous second within 15 mm of the height target.
+A return trial requires both a completed crouch and a successful return.
+Standing, crouching and extending require a continuous second at the requested
+height with filtered planar speed at most 0.10 m/s and absolute yaw rate at
+most 0.25 rad/s. A surviving robot can still fail this check.
+
+The 0.2 s filters allow small balancing corrections. With zero XY the spin
+cost starts above 0.15 rad/s and drift above 0.05 m/s. During travel, turning
+toward the requested bearing gets up to 1.3 rad/s additional allowance.
+Both costs reduce posture credit. The explicit spin penalty pauses in flight.
+Viser shows the filtered values and the costs per step. On the first resume
+from a checkpoint without these costs the old mastery rates are discarded
+because their definition of standing did not include stillness.
+The controller checks 480-step windows with at least 16 resolved trials per
+required skill. Promotion takes two qualifying windows. Thresholds are 90%
+for standing, 80% each for crouching and extending, 85% for returning,
+60% for landing and then 60% for landing within the requested height tolerance.
+
+A decline exceeding ten percentage points in two measured windows pauses
+promotion. Where jump exercises are available, the affected skill gains up
+to ten percentage points at their expense. Jumps retain at least 10% overall.
+Recovery releases two points per recovered window.
+
+Edit `jump.weights` in `scenario.json` to tune rewards. Posture targets ease
+over 0.6 s. The jump sequence replaces passive posture credit with bounded
+preload and thrust progress, confirmed liftoff and a stable landing.
+The height bonus pays only after landing and starts at 20% strength.
+Missed attempts and ignored commands count against the landing rate.
+
 ## Evaluation
 
-The trainer runs 128 seeded first episodes at updates 0, 100, 250, 499 and the final update when reached.
-See `evaluations/comparison.md` in the run folder. Each command gets 16 starts
-and a five-second horizon. The initial evaluation follows the first PPO update.
-To repeat an evaluation, pass the numbered checkpoint to
-`python -m steadybot.training.mjlab_pipeline.jump_eval`.
+The trainer evaluates the initial actor before optimization and after 100,
+250, 500 and 1000 updates. Checkpoints use zero-based iteration numbers,
+so update 100 uses `model_99.pt`. The initial actor is `initial.pt`.
+The regular 25-iteration checkpoint schedule is independent.
+
+See `evaluations/comparison.md` in the run folder. Each of eight commands
+gets 16 fixed starts and five seconds. Crouch trials continue for another
+2.5 seconds to test returning to neutral. The trainer keeps `best_skills.pt`
+and its score in `best_skills.json`. The score averages stationary holds,
+crouch, extension, return, drive tracking, stable landing, accurate landing
+and repeated accurate landing. To repeat an evaluation, pass the numbered
+checkpoint to `python -m steadybot.training.mjlab_pipeline.jump_eval`.

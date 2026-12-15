@@ -3,12 +3,14 @@
 import json
 from pathlib import Path
 import sys
+import shutil
+import os
 
 import torch
 
 
 @torch.no_grad()
-def evaluate(checkpoint):
+def evaluate(checkpoint, updates=None):
     import mjlab.tasks  # noqa: F401 - register the task before loading it
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
@@ -38,6 +40,8 @@ def evaluate(checkpoint):
         obs = wrapper.get_observations()
         j = env.jump
         j.manual = True
+        j.xyz.zero_()
+        j.xyz[:, 2] = 0.2
         report = {}
         # 16 trials per command. Use identical initial states across checkpoints.
         cases = [
@@ -57,19 +61,27 @@ def evaluate(checkpoint):
         peak, wins, time, error, forward, lifts, contacts = torch.zeros(
             7, 128, device=env.device
         )
+        stable, held = torch.zeros(2, 128, device=env.device)
+        turn, speed, quiet = torch.zeros(3, 128, device=env.device)
         for t in range(250):
-            if t >= 25:
+            if t == 25:
+                j.slot_age.zero_()
                 j.xyz.copy_(commands)
             obs["actor"][:, -3:] = j.xyz
             obs, _, done, _ = wrapper.step(policy(obs))
             policy.reset(done.bool())
             alive &= ~done.flatten().bool()
             peak = torch.maximum(peak, j.peak * alive)
+            stable = torch.maximum(stable, j.landings * alive)
+            held = torch.maximum(held, (j.held >= 0.999).float() * alive)
             wins = torch.maximum(wins, j.wins * alive)
             lifts = torch.maximum(lifts, (j.flight > 0).float() * alive)
             contacts += (j.support.all(1) & alive).float()
             time += alive.float()
             if t >= 25:
+                turn += j.yaw_avg.abs() * alive
+                speed += j.xy_speed * alive
+                quiet += j.quiet * alive
                 error += (j.actual - j.height).abs() * alive
                 forward += env.scene["robot"].data.root_link_lin_vel_b[:, 0] * alive
         for i, (x, z) in enumerate(cases):
@@ -79,20 +91,74 @@ def evaluate(checkpoint):
                 survival=alive[s].float().mean().item(),
                 standing_s=time[s].mean().item() * env.step_dt,
                 contact_s=contacts[s].mean().item() * env.step_dt,
+                abs_yaw_rad_s=(turn[s].sum() / steps).item(),
+                xy_speed_m_s=(speed[s].sum() / steps).item(),
+                quiet_fraction=(quiet[s].sum() / steps).item(),
                 forward_m_s=(forward[s].sum() / steps).item(),
                 height_mae_m=(error[s].sum() / steps).item(),
                 takeoff=lifts[s].mean().item(),
                 mean_peak_m=peak[s].mean().item(),
+                height_held=(held[s] * alive[s]).mean().item(),
+                stable_landing=(stable[s] > 0).float().mean().item(),
                 landed=(wins[s] > 0).float().mean().item(),
                 repeated=(wins[s] >= 2).float().mean().item(),
             )
+        # Continue the very same crouch starts through the return command.
+        j.old_height.copy_(j.height)
+        j.slot_age.zero_()
+        j.held.zero_()
+        j.xyz.zero_()
+        j.xyz[:, 2] = 0.2
+        returned = torch.zeros_like(alive)
+        for _ in range(125):
+            obs["actor"][:, -3:] = j.xyz
+            obs, _, done, _ = wrapper.step(policy(obs))
+            policy.reset(done.bool())
+            alive &= ~done.flatten().bool()
+            returned |= j.held >= 0.999
+        crouch = slice(32, 48)
+        report["x0.0_z0.0"]["return"] = (
+            (returned & alive & held.bool())[crouch].float().mean().item()
+        )
         out = checkpoint.parent / "evaluations"
         out.mkdir(exist_ok=True)
-        (out / (checkpoint.stem + ".json")).write_text(json.dumps(report, indent=2))
+        label = checkpoint.stem if updates is None else f"model_{updates}"
+        (out / (label + ".json")).write_text(json.dumps(report, indent=2))
+        if updates is not None:
+            save_best(checkpoint, report, updates)
         compare(out)
         print(report, "attempts", j.total.tolist(), "vz", j.vz.abs().mean().item())
     finally:
         env.close()
+
+
+def save_best(checkpoint, report, updates):
+    # Equal weight per skill, no reward-scale dependency or survivor-only MAE.
+    jumps = [v for k, v in report.items() if float(k.split("_z")[1]) > 0.5]
+    drive = report["x0.5_z0.2"]
+    scores = [
+        report["x0.0_z0.2"]["height_held"],
+        report["x0.0_z0.0"]["height_held"],
+        report["x0.0_z0.5"]["height_held"],
+        report["x0.0_z0.0"]["return"],
+        drive["survival"] * max(0.0, 1 - abs(drive["forward_m_s"] - 0.5) / 0.5),
+    ]
+    scores.extend(
+        sum(j[k] for j in jumps) / len(jumps)
+        for k in ("stable_landing", "landed", "repeated")
+    )
+    score = sum(scores) / len(scores)
+    record = checkpoint.parent / "best_skills.json"
+    if record.exists() and json.loads(record.read_text())["score"] >= score:
+        return
+    temp = checkpoint.parent / ".best_skills.tmp"
+    shutil.copyfile(checkpoint, temp)
+    os.replace(temp, checkpoint.parent / "best_skills.pt")
+    record.write_text(
+        json.dumps(
+            dict(score=score, updates=updates, checkpoint=checkpoint.name), indent=2
+        )
+    )
 
 
 def compare(folder):
@@ -106,7 +172,9 @@ def compare(folder):
         "| Update | Stand survival | Drive m/s | Crouch MAE cm | Extend MAE cm | Peaks cm at Z=.6 / .8 / 1 | Strictly increasing | Landed | Repeated | Moving landed |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for it in sorted(int(f.stem.split("_")[-1]) for f in folder.glob("model_[0-9]*.json")):
+    for it in sorted(
+        int(f.stem.split("_")[-1]) for f in folder.glob("model_[0-9]*.json")
+    ):
         path = folder / f"model_{it}.json"
         if not path.exists():
             continue
@@ -122,8 +190,31 @@ def compare(folder):
             f"{100 * data['x0.0_z0.0']['height_mae_m']:.2f} | {100 * data['x0.0_z0.5']['height_mae_m']:.2f} | "
             f"{peaks} | {increasing} | {landed:.1%} | {repeated:.1%} | {data['x0.5_z1.0']['landed']:.1%} |"
         )
+    lines.extend(
+        [
+            "",
+            "| Updates | Crouch held | Extend held | Return from crouch | Stable landing | Stand speed m/s | Abs yaw rad/s | Still time |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+    )
+    for f in sorted(
+        folder.glob("model_[0-9]*.json"), key=lambda x: int(x.stem.split("_")[-1])
+    ):
+        data = json.loads(f.read_text())
+        low = data["x0.0_z0.0"]
+        stand = data["x0.0_z0.2"]
+        if "return" in low:
+            stable = (
+                sum(data[f"x0.0_z{z}"]["stable_landing"] for z in (0.6, 0.8, 1.0)) / 3
+            )
+            lines.append(
+                f"| {f.stem.split('_')[-1]} | {low['height_held']:.1%} | {data['x0.0_z0.5']['height_held']:.1%} | {low['return']:.1%} | {stable:.1%} |"
+                f" {stand.get('xy_speed_m_s', float('nan')):.3f} | {stand.get('abs_yaw_rad_s', float('nan')):.3f} | {stand.get('quiet_fraction', float('nan')):.1%} |"
+            )
     (folder / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
-    evaluate(Path(sys.argv[1]).resolve())
+    evaluate(
+        Path(sys.argv[1]).resolve(), int(sys.argv[2]) if len(sys.argv) > 2 else None
+    )
