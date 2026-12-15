@@ -343,7 +343,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 "inner_radius_m", "max_penalty_refund"}
         burst_keys = {"burst_ramp_s", "burst_min_m_s", "burst_max_m_s", "burst_hold_s"}
         if ("pursuit_limits" not in document or not isinstance(settings, dict)
-                or set(settings) - {"speed_scale"} not in (keys, keys | burst_keys)
+                or set(settings) - {"speed_scale", "early_burst_bonus_m_s"} not in (keys, keys | burst_keys)
                 or not all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in settings.values())
                 or settings["max_penalty_refund"] >= 1
                 or settings["inner_radius_m"] >= document["pursuit_limits"]["fade_end_m"]):

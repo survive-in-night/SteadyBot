@@ -470,12 +470,22 @@ def test_moving_terrain_speed_and_xyz():
                           steadybot_episode_counters=ids * 0, episode_length_buf=ids * 0)
     recovery = doc["pursuit_recovery"]
     paths = []
-    for settings in (dict(recovery, speed_scale=1.), recovery):
+    for settings in (dict(recovery, speed_scale=1., early_burst_bonus_m_s=0.), recovery):
         path = Pursuit(env, doc["pursuit_limits"], settings, doc["target_spawn_radius_m"])
         path.stages = PursuitStages(env, doc["group_weights"], vary_early_routes=True)
         path.reset(env, ids, torch.zeros(n, 3), torch.tensor([[1., 0., 0., 0.]]).repeat(n, 1))
         paths.append(path)
-    torch.testing.assert_close(paths[1].maneuvers[:, 3:5], paths[0].maneuvers[:, 3:5] * 1.2)
+    from steadybot.training.mjlab_pipeline.follow_point import maneuver_route
+    expected = paths[0].maneuvers[:, 3:5] * 1.6
+    early = path.stages.stage <= 2
+    expected[:, 1] += early * .2
+    torch.testing.assert_close(path.maneuvers[:, 3:5], expected)
+    def speed(t):
+        return maneuver_route(torch.full((n,), t), path.maneuvers, recovery["burst_ramp_s"])[1].norm(dim=1)
+    torch.testing.assert_close(speed(6.2), expected[:, 1])
+    acceleration = (speed(6.2) - speed(6.0)) / .2
+    assert early.any() and acceleration[early].min() >= .999
+    assert acceleration[early].max() > 1.7
     env.pursuit = path
     path.error = torch.stack((torch.linspace(0, 5, n), torch.zeros(n)), 1)
     path.distance = path.error.norm(dim=1)

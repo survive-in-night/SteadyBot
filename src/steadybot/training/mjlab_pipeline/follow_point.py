@@ -233,6 +233,10 @@ class Pursuit:
         # Stage assignment can replace both cruise and burst speeds.
         if self.recovery and not self.stationary and "speed_scale" in self.recovery:
             self.maneuvers[ids, 3:5] *= self.recovery["speed_scale"]
+        # Apply the bonus in physical units after curriculum and speed scaling.
+        if (self.recovery and not self.stationary and hasattr(self, "stages")
+                and "early_burst_bonus_m_s" in self.recovery):
+            self.maneuvers[ids, 4] += (self.stages.stage[ids] <= 2) * self.recovery["early_burst_bonus_m_s"]
         self.target[ids] = self.origin[ids]
         self.time_close[ids] = 0
         self.lost_steps[ids] = 0
