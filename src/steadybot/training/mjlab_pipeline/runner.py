@@ -51,6 +51,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             configure_precision(self.alg.critic, precision=self.compute.get("precision", "fp32"))
             print("Policy compute", self.compute)
         self.jump = (program or {}).get("jump")
+        link_mm = round(1000 * (self.jump or {}).get("link_m", .1))
+        self.jump_geometry = "center55" if link_mm == 100 else f"center55-{link_mm}"
         self.alg.staged_pursuit = bool(self.jump) or bool((program or {}).get("group_weights"))
         # Within a rollout this actor starts each new episode with zero valid
         # context. Only the initial context of each world is needed for replay.
@@ -213,7 +215,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if stages.adaptive_reach:
                 checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, list(map(int, stages.mastery_window)))
         if self.jump:
-            checkpoint_infos.update(jump=self.jump, geometry="center55", jump_level=self._steadybot_training_env.unwrapped.jump.level)
+            checkpoint_infos.update(jump=self.jump, geometry=self.jump_geometry, jump_level=self._steadybot_training_env.unwrapped.jump.level)
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
             "mit_mode": self.mit_mode,
@@ -321,8 +323,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if bool(self.jump) != bool(meta.get("jump")) and not transfer:
             raise ValueError("Jump geometry requires an explicit actor-only transfer")
         if self.jump:
-            if not transfer and meta.get("geometry") != "center55":
-                raise ValueError("Jump checkpoint requires centered hip mounts")
+            if not transfer and meta.get("geometry") != self.jump_geometry:
+                raise ValueError("Jump checkpoint has different hip mounts or leg length")
             if (not self.mit_mode or meta.get("mit_mode") != self.mit_mode
                     or meta.get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash
                     or meta.get("actor_observation_terms") != list(self._steadybot_training_env.cfg.observations["actor"].terms)):

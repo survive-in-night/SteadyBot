@@ -1,8 +1,8 @@
 # Jump MIT
 
 Jump uses the existing spatial actor, a flat floor and a separate geometry
-version called `center55`. The two hip carriers move from −5 mm to +50 mm in
-the base frame. The nominal base origin is 153.56 mm above the floor.
+version called `center55-140` with 140 mm thighs and shins. The two hip carriers move from −5 mm to +50 mm in
+the base frame. The nominal base origin is 215 mm above the floor.
 The original robot remains the default for other checkpoints.
 
 ## Train
@@ -14,9 +14,9 @@ compatible MIT actor explicitly when transferring from the original robot.
 $env:STEADYBOT_TRANSFORMER_CACHE = 'graph'
 $env:STEADYBOT_PHYSICS_PROFILE = 'optimized'
 $env:STEADYBOT_LIVE_PORT = '8082'
-$source = Get-ChildItem logs/rsl_rl/*mit_chain_follow_point_terrain/*/model_950.pt |
+$source = Get-ChildItem logs/rsl_rl/*mit_chain_reach_point_terrain/*/model_2400.pt |
   Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (!$source) { throw 'Missing FollowPoint MIT checkpoint 950' }
+if (!$source) { throw 'Missing ReachPoint Terrain MIT checkpoint 2400' }
 python -m steadybot.entrypoints.train Mjlab-FollowPoint-Flat-SteadyBot `
   --experiment jump_mit --config modes/jump_mit/training.json `
   --scenario-config modes/jump_mit/scenario.json --initialize-actor $source.FullName `
@@ -43,9 +43,9 @@ to request repeated jumps. Returning the command to neutral cancels preparation.
 
 | Z | Command |
 |---|---|
-| 0 | Crouch to 115 mm base height |
-| 0.2 | Neutral stance at 153.56 mm |
-| 0.5 | Extend to 180 mm |
+| 0 | Crouch to 151 mm base height |
+| 0.2 | Neutral stance at 215 mm |
+| 0.5 | Extend to 242 mm |
 | Above 0.5 through 1 | Target a 10–100 mm rise of the centre of mass |
 
 These are training targets, not measured capabilities. The controller must

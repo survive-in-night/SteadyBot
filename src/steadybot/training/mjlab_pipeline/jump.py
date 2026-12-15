@@ -1,18 +1,35 @@
 """Independent planar and vertical commands for the centre-mounted MIT robot."""
 
+import math
+
 import torch
 from .world_rng import uniform_batch
 
 TERMS = ("height", "takeoff", "apex", "landing", "level", "travel", "effort", "failure")
 
 
-def centered_spec():
+def stance_angles(link_m, height):
+    # Equal links, wheel radius 75 mm and hip 50 mm above the base origin.
+    hip = math.acos((height - 0.025) / (2 * link_m)) - math.radians(50)
+    return hip, -2 * hip
+
+
+def centered_spec(link_m=0.1):
     from .robot import get_steadybot_spec
 
     spec = get_steadybot_spec()
     for side in ("left", "right"):
         spec.body(side + "_hip_roll_carrier").pos[2] = 0.05
-    spec.body("base").pos[2] = 0.15356
+        if link_m != 0.1:
+            for part in ("upper", "lower"):
+                body = spec.body(f"{side}_{part}_leg")
+                body.ipos[2] = -link_m / 2
+                # Fixed mass, lengthwise stretch: only transverse moments change.
+                body.inertia[:2] += body.mass * (link_m**2 - 0.1**2) / 12
+                spec.geom(f"{side}_{part}_link_geom").fromto[5] = -link_m
+            spec.body(side + "_lower_leg").pos[2] = -link_m
+            spec.body(side + "_wheel").pos[2] = -link_m
+    spec.body("base").pos[2] = {0.1: 0.15356, 0.12: 0.17927, 0.14: 0.215}[link_m]
     return spec
 
 
@@ -39,8 +56,16 @@ def configure(cfg, agent):
     if not cfg.actions["torque"].mit_mode:
         raise ValueError("Jump requires MIT actuators")
     robot = cfg.scene.entities["robot"]
-    robot.spec_fn = centered_spec
-    robot.init_state.pos = (0.0, 0.0, 0.15356)
+    from functools import partial
+
+    params = cfg.commands["motion"].scenario_program["jump"]
+    robot.spec_fn = partial(centered_spec, params.get("link_m", 0.1))
+    robot.init_state.pos = (0.0, 0.0, params["heights_m"][1])
+    if params.get("link_m") == 0.14:
+        hip, knee = stance_angles(0.14, params["heights_m"][1])
+        for side in ("left", "right"):
+            robot.init_state.joint_pos[side + "_hip_joint"] = hip
+            robot.init_state.joint_pos[side + "_knee_joint"] = knee
     cfg.terminations["collapse"].params["threshold_m"] = 0.025
     agent.actor.class_name = (
         "steadybot.training.mjlab_pipeline.transformer:SpatialPursuitTransformer"

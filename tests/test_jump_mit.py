@@ -25,21 +25,34 @@ def test_independent_commands():
     assert a.tolist() == pytest.approx([0.0, 0.0, 0.0, 0.055, 0.1])
 
 
-def test_mounts_and_pose_clearance():
+@pytest.mark.parametrize("length", [0.1, 0.12, CFG["link_m"]])
+def test_mounts_and_pose_clearance(length):
     old = get_steadybot_spec().compile()
-    m = jump.centered_spec().compile()
+    m = jump.centered_spec(length).compile()
     np.testing.assert_allclose(m.body_mass, old.body_mass)
     np.testing.assert_allclose(m.jnt_range, old.jnt_range)
     d = mj.MjData(m)
     for side in ["left", "right"]:
         name = side + "_hip_roll_carrier"
         np.testing.assert_allclose(m.body(name).pos - old.body(name).pos, [0, 0, 0.055])
-    for h in np.linspace(0.115, 0.18, 21):
+        for body in ("lower_leg", "wheel"):
+            assert m.body(side + "_" + body).pos[2] == pytest.approx(-length)
+        for part in ("upper", "lower"):
+            assert m.geom(side + "_" + part + "_link_geom").size[1] == pytest.approx(
+                length / 2
+            )
+    lo, neutral, hi = {
+        0.1: (0.115, 0.15356, 0.18),
+        0.12: (0.133, 0.17927, 0.211),
+        0.14: CFG["heights_m"],
+    }[length]
+    assert m.body("base").pos[2] == pytest.approx(neutral)
+    for h in [neutral, *np.linspace(lo, hi, 21)]:
         # Symmetric stance keeps the axles vertically under the pivots.
-        hip = np.arccos((h - 0.025) / 0.2) - np.deg2rad(50)
+        hip, knee = jump.stance_angles(length, h)
         d.qpos[2] = h
         for side in ["left", "right"]:
-            for name, q in [("hip", hip), ("knee", -2 * hip)]:
+            for name, q in [("hip", hip), ("knee", knee)]:
                 joint = side + "_" + name + "_joint"
                 assert m.joint(joint).range[0] <= q <= m.joint(joint).range[1]
                 d.joint(joint).qpos[0] = q

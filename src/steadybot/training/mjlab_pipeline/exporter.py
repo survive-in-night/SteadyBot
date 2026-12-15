@@ -257,7 +257,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
                     parity_seed=seed, parity_max_abs_error=error)
     _describe_mit(manifest, saved["infos"])
     if saved["infos"].get("jump"):
-        manifest.update(geometry="center55", jump=saved["infos"]["jump"],
+        manifest.update(geometry=saved["infos"]["geometry"], jump=saved["infos"]["jump"],
                         travel_direction_xyz=dict(xy_max_norm=1., z_range=[0.,1.], neutral=.2,
                                                   jump_above=.5, independent_z=True))
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))

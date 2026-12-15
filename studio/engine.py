@@ -94,6 +94,14 @@ class World:
         self.obs = self.wrapper.get_observations()
         self.model = self.env.sim.mj_model
         self.robot = profile.resolve(self.model)
+        if self.jump and profile.doc.get("geometry", "mjcf") != "mjcf":
+            import numpy as np
+            scale = program.document["jump"].get("link_m", .1) / .1
+            for name, mesh in self.robot.meshes.items():
+                if name.endswith(("_upper_leg", "_lower_leg")) and scale != 1:
+                    mesh[:, 2] *= scale
+                    mesh[:, 5] /= scale
+                    mesh[:, 3:6] /= np.maximum(np.linalg.norm(mesh[:, 3:6], axis=1, keepdims=True), 1e-8)
         self.dt = float(self.env.step_dt)
         self.torch = torch
 
