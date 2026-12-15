@@ -384,3 +384,37 @@ def test_new_height_resets_posture_history_only():
     assert restored.level == 3 and restored.streak == 0
     restored.restore(vars(previous), False)
     assert vars(restored) == vars(previous)
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_lean_cannot_earn_stance_or_hold_bonus(simulation, axis):
+    j, robot, tick = simulation
+    robot.root_link_pos_w[:, 2] = 0.2057
+    j.xyz[:, 2] = 0.2
+    j.old_height.fill_(0.151)
+    for angle in (0, 2, 4, 5, 5.24, -5.24, 10):
+        rad = np.deg2rad(angle)
+        robot.projected_gravity_b[:, axis] = float(np.sin(rad))
+        robot.projected_gravity_b[:, 2] = -float(np.cos(rad))
+        tick(1)
+        if abs(angle) <= 2:
+            assert j.posture_credit.item() == pytest.approx(1)
+        elif abs(angle) < 5:
+            assert 0 < j.posture_credit.item() < 0.5
+        else:
+            assert j.posture_credit.item() == 0
+            assert sum(j.terms.values()).item() < 0
+    tick(100)
+    assert not j.reached.item() and not j.success.item()
+    j.xyz[:, 0] = 0.4
+    tick(1)
+    assert j.posture_credit.item() == 1
+
+
+def test_unloaded_wheels_cannot_earn_stance(simulation):
+    j, robot, tick = simulation
+    robot.root_link_pos_w[:, 2] = 0.2
+    j.xyz[:, 2] = 0.2
+    tick(100, gap=0.01)
+    assert j.posture_credit.item() == 0
+    assert sum(j.terms.values()).item() <= 0

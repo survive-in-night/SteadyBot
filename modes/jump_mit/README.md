@@ -87,7 +87,12 @@ cost starts above 0.15 rad/s and drift above 0.05 m/s. During travel, turning
 toward the requested bearing gets up to 1.3 rad/s additional allowance.
 At zero XY and Z up to 0.5, the stand weights in `scenario.json` set spin
 and drift costs to 3 each, roll to 15 and pitch to 12. Remaining posture
-credit is cubed. Drive and jump requests retain their original weights. The explicit spin penalty pauses in flight.
+credit is cubed. For stationary poses, `jump.stand_tilt_deg` gives the full
+and zero credit angles (2 and 5 degrees). Between them a smooth curve in
+the cosine of total tilt reduces every passive bonus. A hold needs at least
+half of the tilt credit and support on both wheels. Tilt penalties remain
+active even when posture credit reaches zero. Viser distinguishes raw contact
+from support latched across solver flicker and displays the total step reward. Drive and jump requests retain their original weights. The explicit spin penalty pauses in flight.
 Viser shows the filtered values and the costs per step. On the first resume
 from a checkpoint without these costs the old mastery rates are discarded
 because their definition of standing did not include stillness.

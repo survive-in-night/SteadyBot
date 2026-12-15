@@ -127,6 +127,10 @@ class Jump:
     def __init__(self, env, cfg):
         self.cfg = cfg
         self.skills = Skills()
+        # Older saved scenarios have no tilt gate. Compare cosines on the GPU.
+        self.tilt_cos = tuple(
+            math.cos(math.radians(v)) for v in cfg.get("stand_tilt_deg", ())
+        )
         self.w = WEIGHTS | cfg.get("weights", {})
         self.step = 0
         self.xyz = torch.zeros((env.num_envs, 3), device=env.device)
@@ -412,8 +416,17 @@ class Jump:
         self.speed_avg.lerp_(self.xy_speed, alpha)
         spin, drift = motion_cost(self.xyz, self.yaw_avg, self.speed_avg)
         self.quiet = (self.yaw_avg.abs() <= 0.25) & (self.speed_avg <= 0.10)
+        posture = ~want & (self.phase == 0)
+        stationary = posture & (self.xyz[:, :2].norm(dim=1) <= 1e-5)
+        self.tilt_cosine = -gravity[:, 2]
+        aligned = torch.ones_like(stationary)
+        if self.tilt_cos:
+            full, cutoff = self.tilt_cos
+            # A large lean must not earn the one-off height bonus or mastery.
+            aligned = ~stationary | (self.tilt_cosine >= (full + cutoff) / 2)
         pose_ok = (
-            (self.quiet | (self.xyz[:, :2].norm(dim=1) > 0))
+            aligned
+            & (self.quiet | (self.xyz[:, :2].norm(dim=1) > 0))
             & settled
             & (err.abs() <= 0.015)
             & (blend >= 1)
@@ -430,12 +443,15 @@ class Jump:
         action = env.action_manager.action
         torque = env.action_manager.get_term("torque")._delivered_torque
         w = self.w
-        posture = ~want & (self.phase == 0)
         # Withhold passive credit for circling or driving through a stop command.
         credit = (1 - spin) * (1 - drift) * posture
-        # Select by command, never by actual speed. Driving away cannot disable the cost.
-        stationary = posture & (self.xyz[:, :2].norm(dim=1) <= 1e-5)
         credit = torch.where(stationary, credit.pow(w["stand_credit_power"]), credit)
+        if self.tilt_cos:
+            t = ((self.tilt_cosine - cutoff) / (full - cutoff)).clamp(0, 1)
+            # Gate all passive positives together, keeping the tilt costs intact.
+            credit = torch.where(
+                stationary, credit * both * t.square() * (3 - 2 * t), credit
+            )
         self.posture_credit = credit.masked_fill(fall, 0.0)
         self.roll_cost = (
             torch.where(stationary, w["stand_roll"], 6.0) * gravity[:, 1].square()

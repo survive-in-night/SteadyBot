@@ -850,6 +850,10 @@ class ViserLiveViewer:
             if len(j) >= 43:
                 signals += (f"<p>Roll/step {j[40]:+.5f} | Pitch/step {j[41]:+.5f}<br>"
                             f"Posture credit {j[42]:.1%}</p>")
+            if len(j) >= 47:
+                tilt_deg = np.degrees(np.arccos(np.clip(j[43], -1, 1)))
+                signals += (f"<p>Tilt {tilt_deg:.2f} deg | Support L {int(j[44])} R {int(j[45])}<br>"
+                            f"<b>Step reward {j[46]:+.5f}</b></p>")
         if "body_roll_deg" in frame:
             signals += (f"<p>Body roll {frame['body_roll_deg'][selected]:+.1f}° | "
                         f"Pitch {frame['body_pitch_deg'][selected]:+.1f}°<br>"
