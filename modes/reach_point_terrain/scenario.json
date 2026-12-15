@@ -12,7 +12,7 @@
     "level_bonus": 0.08,
     "first_entry_bonus": 0.4,
     "zone_exit_penalty": 0.4,
-    "stall_penalty_per_s": 0.4,
+    "stall_penalty_per_s": 0.8,
     "direction_exponent": 0.5,
     "fresh_approach_multiplier": 2.0,
     "zone_reward_per_s": 0.03

@@ -384,8 +384,8 @@ def test_terrain_stall_window_and_corrections():
         if i < 25:
             assert not stage.stall_cost.any()
         if i == 49:
-            assert stage.stall_cost[2].item() == pytest.approx(.2)
-    assert stage.stall_cost[2] >= .4
+            assert stage.stall_cost[2].item() == pytest.approx(.4)
+    assert stage.stall_cost[2] >= .8
     assert sum(stage.groups.values())[2] <= -.04999
     assert not stage.stall_cost[[0, 5, 6]].any()
     data.heading_w[1] -= .02
@@ -482,3 +482,27 @@ def test_moving_terrain_speed_and_xyz():
     xyz = travel_direction_xyz(env, doc["full_speed_distance_m"])
     torch.testing.assert_close(xyz[:, 0], (path.distance / 2.5).clamp_max(1).sqrt())
     assert xyz.shape == (n, 3) and (xyz.norm(dim=1) <= 1).all()
+
+
+def test_stall_outside_braking_band_with_persistent_correction():
+    settings = load_scenario_program(Path("modes/reach_point_terrain/scenario.json")).document
+    z, env, data, radius, path = _tracking_sample(settings)
+    stage = PursuitStages(env, settings["group_weights"], adaptive_reach="return_v4")
+    radius.fill_(.99)
+    radius[2] = 8.
+    radius[3] = .35
+    for i in range(150):
+        radius[4] = 5. - .002 * i
+        path.error[:, 0] = radius
+        stage.update(env, path, z + 4)
+        # Exercise the correction allowance independently of simulated yaw.
+        if i == 99:
+            assert stage.stall_cost[0] >= .8
+    assert stage.stall_cost[2] >= .8
+    assert not stage.stall_cost[[3, 4]].any()
+    for i in range(125):
+        stage.groups = {"pursuit": z.clone()}
+        stage._apply_stall_cost(radius, radius > .35, radius > .35, .02, .8)
+        if i == 74:
+            assert not stage.stall_cost.any()
+    assert stage.stall_cost[0] >= .8

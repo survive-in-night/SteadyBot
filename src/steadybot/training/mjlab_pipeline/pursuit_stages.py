@@ -106,13 +106,14 @@ class PursuitStages:
                 self.previous_motion = torch.zeros_like(self.previous_angle)
 
     def _apply_stall_cost(self, distance, active, correcting, dt, rate):
-        # A full window in the approach band is required. This also invalidates
+        # A full window outside the goal is required. This also invalidates
         # stale ring entries on partial resets without clearing the entire ring.
         if not hasattr(self, "stall_steps"):
             self.distance_ring = distance.new_zeros((max(1, round(.5 / dt)), len(distance)))
             self.ring_index = 0
             self.near_steps = torch.zeros_like(self.stage)
             self.stall_steps = torch.zeros_like(self.stage)
+            self.correction_steps = torch.zeros_like(self.stage)
         slot = self.distance_ring[self.ring_index]
         self.near_steps = torch.where(active, self.near_steps + 1, 0)
         ready = self.near_steps > len(self.distance_ring)
@@ -120,8 +121,10 @@ class PursuitStages:
         slot.copy_(distance)
         self.ring_index = (self.ring_index + 1) % len(self.distance_ring)
         stalled = ready & (self.progress_window < .01 - 1e-6)
-        # Pause during useful corrections so a single steering twitch cannot
-        # buy another grace period. Clear on progress, entry or leaving the band.
+        # Allow 1.5 s of steering/braking per uninterrupted lack of progress.
+        # Alternating steering and coasting must not replenish the allowance.
+        self.correction_steps = torch.where(stalled, self.correction_steps + correcting.long(), 0)
+        correcting = correcting & (self.correction_steps <= round(1.5 / dt))
         self.stall_steps = torch.where(stalled, self.stall_steps + (~correcting).long(), 0)
         ramp = (self.stall_steps * dt).clamp(max=1.)
         total = sum(self.groups.values())
@@ -145,7 +148,7 @@ class PursuitStages:
         self.good[ids] = self.samples[ids] = 0
         self.was_inside[ids] = False
         if hasattr(self, "stall_steps"):
-            self.stall_steps[ids] = self.near_steps[ids] = 0
+            self.correction_steps[ids] = self.stall_steps[ids] = self.near_steps[ids] = 0
             self.previous_planar_speed[ids] = 0
             self.stall_cost[ids] = self.progress_window[ids] = 0
         self.previous_angle[ids] = 0
@@ -411,7 +414,7 @@ class PursuitStages:
                         credit *= 1 + (stationary["fresh_approach_multiplier"] - 1) * (gain > 0)
                     self.groups["pursuit"] += (~inside & ~path.fallen) * proximity * slow * steady * facing * credit * scale
                 if "stall_penalty_per_s" in stationary:
-                    active = ~inside & ~path.fallen & (radius <= brake_radius)
+                    active = ~inside & ~path.fallen
                     if not hasattr(self, "previous_planar_speed"):
                         self.previous_planar_speed = torch.zeros_like(planar_speed)
                     slowing = ((self.previous_planar_speed > stationary["max_speed_m_s"])
