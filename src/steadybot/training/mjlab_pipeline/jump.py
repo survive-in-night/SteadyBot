@@ -67,6 +67,14 @@ def reward(env, key):
     return env.jump.terms[key]
 
 
+def reward_keys(params):
+    return (
+        (*TERMS[:-1], "height_error", "height_progress", "target", "failure")
+        if "mix" in params
+        else TERMS
+    )
+
+
 def configure(cfg, agent):
     from mjlab.managers.observation_manager import ObservationTermCfg
     from mjlab.managers.reward_manager import RewardTermCfg
@@ -94,7 +102,8 @@ def configure(cfg, agent):
         group.terms["encoder_forward_speed"].params["forward_sign"] = 1.0
         group.terms["travel_direction_xyz"] = ObservationTermCfg(func=command)
     cfg.rewards = {
-        k: RewardTermCfg(func=reward, weight=1.0, params={"key": k}) for k in TERMS
+        k: RewardTermCfg(func=reward, weight=1.0, params={"key": k})
+        for k in reward_keys(params)
     }
 
 
@@ -135,7 +144,8 @@ class Jump:
         self.step = 0
         self.xyz = torch.zeros((env.num_envs, 3), device=env.device)
         zero = self.xyz[:, 0]
-        self.terms = {key: torch.zeros_like(zero) for key in TERMS}
+        self.keys = reward_keys(cfg)
+        self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
         for key in self.buffers:
             setattr(self, key, torch.zeros_like(zero))
@@ -161,6 +171,13 @@ class Jump:
         ]
         self.support = torch.zeros_like(self.xyz[:, :2], dtype=torch.bool)
         self.total = zero.new_zeros(3)
+        self.mix = None
+        if "mix" in cfg:
+            from .jump_mix import MixedSkills, Exercises
+
+            self.skills = MixedSkills(cfg["mix"]["percent"])
+            self.mix = Exercises(self)
+            self.counts = zero.new_zeros((2, 10))
 
     @property
     def level(self):
@@ -186,7 +203,7 @@ class Jump:
         angle = angle * math.tau
         return task, torch.stack((angle.cos() * speed, angle.sin() * speed, z), 1)
 
-    def reset(self, env, ids):
+    def reset(self, env, ids, orientations=None):
         self.episodes += len(ids)
         self.ticks[ids] = self.applied_slot[ids] = 0
         if self.interval:
@@ -213,12 +230,22 @@ class Jump:
                 env, ids, env.steadybot_episode_counters[ids], 8100, 0.0, 1.0, (4,)
             )
         )
-        self.task[ids], self.commanded[ids] = self.draw(sample)
+        if self.mix is not None and not self.manual:
+            from .jump_mix import sample_task
+
+            self.task[ids], self.commanded[ids] = sample_task(
+                sample, self.skills.mix(), self.level
+            )
+            self.mix.reset(self, env, ids, orientations)
+        else:
+            self.task[ids], self.commanded[ids] = self.draw(sample)
         self.xyz[ids] = self.commanded[ids]
 
     def refresh_z(self):
         slot = (self.ticks // self.interval).clamp_max(self.samples.size(1) - 1)
         sample = self.samples.gather(1, slot[:, None, None].expand(-1, 1, 4)).squeeze(1)
+        if self.mix is not None:
+            return self.mix.schedule(self, slot, sample)
         # Condition the next task on the existing XY assignment. Avoid consecutive
         # neutral holds while keeping the stationary proportions in expectation.
         stand, crouch, extend, drive, jump, moving = self.skills.mix()
@@ -258,6 +285,7 @@ class Jump:
         normal = self.cfg["heights_m"][1]
         if not self.manual:
             self.ticks += 1
+            changed = self.ticks == 1
             if self.interval:
                 previous = self.commanded[:, 2].clone()
                 changed = self.refresh_z()
@@ -280,7 +308,7 @@ class Jump:
             c, s = d.heading_w.cos(), d.heading_w.sin()
             # Keep the sampled bearing fixed in the world. A body-fixed lateral
             # target would rotate along with the robot and never become aligned.
-            self.yaw0 = torch.where(self.ticks == 1, d.heading_w, self.yaw0)
+            self.yaw0 = torch.where((self.ticks == 1) | changed, d.heading_w, self.yaw0)
             angle = self.yaw0 - d.heading_w
             ux, uy = self.commanded[:, :2].unbind(1)
             self.xyz[:, 0] = ux * angle.cos() - uy * angle.sin()
@@ -291,6 +319,8 @@ class Jump:
             self.xyz[:, :2] = torch.where(
                 (radius > 23)[:, None], inward, self.xyz[:, :2]
             )
+            if self.mix is not None:
+                self.mix.commands(self, env, d, changed)
         self.slot_age += dt
         self.trial_age += dt
         z = self.xyz[:, 2]
@@ -432,6 +462,9 @@ class Jump:
             & (blend >= 1)
             & ~want
         )
+        if self.mix is not None:
+            tolerance = (0.2 * self.xyz[:, :2].norm(dim=1)).clamp_min(0.1)
+            pose_ok &= stationary | (tracking <= tolerance.square())
         self.held = torch.where(pose_ok, self.held + dt, 0.0)
         reached = (self.held >= 1.0 - 1e-5) & (self.reached == 0)
         self.reached += reached.float()
@@ -502,12 +535,29 @@ class Jump:
             * posture,
             failure=-fall.float() * w["fall"] / dt,
         )
-        for key in TERMS[:-1]:
+        if self.mix is not None:
+            velocity = torch.stack((dx, dy), 1) + self.xyz[:, :2]
+            self.mix.reward(
+                self,
+                env,
+                err,
+                credit,
+                both,
+                posture,
+                stationary,
+                fall,
+                settled,
+                velocity,
+                blend,
+            )
+        for key in self.keys[:-1]:
             self.terms[key] = self.terms[key].masked_fill(fall, 0.0)
         resolved = want & (landed | miss | skipped | fall)
         self.total += torch.stack((good.sum(), resolved.sum(), fall.sum()))
         if not self.manual:
             self.record(fall, resolved, landed, good, tracking, settled)
+            if self.mix is not None:
+                return fall | self.mix.finished
         return fall
 
     def record(self, fall, resolved, landed, good, tracking, settled):
@@ -533,6 +583,24 @@ class Jump:
             landed,
             good,
         ]
+        if self.mix is not None:
+            from .jump_mix import MANEUVER, REACH, FOLLOW
+
+            m = self.mix
+            passed[3] = m.tracked.bool()
+            maneuver = (self.task == MANEUVER) & (
+                (self.trial_age >= 5.0 - 1e-4) | fall | m.switched
+            )
+            tests.extend(
+                (
+                    maneuver,
+                    m.finished & (self.task == REACH),
+                    m.finished & (self.task == FOLLOW),
+                )
+            )
+            passed.extend((m.segment_hit, m.passed, m.passed))
+            basic = basic | maneuver
+            m.tracked.masked_fill_(basic, 0.0)
         self.counts += torch.stack(
             (
                 torch.stack([t & ok & ~fall for t, ok in zip(tests, passed)]),

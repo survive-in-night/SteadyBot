@@ -130,6 +130,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 jump = self._steadybot_training_env.unwrapped.jump
                 from .jump_skills import SKILLS
                 result.update({f"skill_{k}":v for k,v in zip(SKILLS,jump.skills.rates) if v>=0})
+                if jump.mix is not None:
+                    from .jump_skills import EXTRA
+                    result.update({f"skill_{k}":v for k,v in zip(EXTRA,jump.skills.extra) if v>=0})
                 result["jump_stage"] = jump.level
                 result["jump_success"] = (jump.total[0]/jump.total[1].clamp_min(1)).item()
             if stages is not None and stages.adaptive_reach:

@@ -1,5 +1,18 @@
 """Jump MIT curriculum. Rates count resolved trials, including falls and skipped jumps."""
 
+TASKS = (
+    "Stand",
+    "Crouch",
+    "Extend",
+    "Drive",
+    "Jump",
+    "Moving jump",
+    "Brake / turn",
+    "ReachPoint",
+    "FollowPoint",
+)
+EXTRA = ("maneuver", "reach", "follow")
+
 SKILLS = ("stand", "crouch", "extend", "drive", "return", "landing", "accuracy")
 THRESHOLDS = (0.90, 0.80, 0.80, 0.0, 0.85, 0.60, 0.60)
 # Stand, crouch, extend, drive, stationary and moving jumps.
@@ -101,3 +114,24 @@ WEIGHTS = {
     "spin": 1.5,
     "drift": 1.0,
 }
+
+WEIGHTS.update(
+    {
+        "height_fine_m": 0.009,
+        "height_wide_m": 0.03,
+        "height_progress": 4.0,
+        "height_error": 1.0,
+        "drive_height": 1.0,
+        "drive_balance": 1.0,
+        "speed_match": 2.5,
+        "direction": 1.5,
+        "ignore": 2.0,
+        "reverse": 2.0,
+        "entry": 0.4,
+        "exit": 0.4,
+        "approach": 1.0,
+        "zone": 0.03,
+        "stall": 0.8,
+        "follow_near": 1.0,
+    }
+)

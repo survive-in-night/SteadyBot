@@ -105,7 +105,7 @@
     "link_m": 0.14,
     "heights_m": [
       0.151,
-      0.200,
+      0.2,
       0.242
     ],
     "peak_m": [
@@ -113,7 +113,10 @@
       0.1
     ],
     "settle_s": 0.3,
-    "stand_tilt_deg": [2.0, 5.0],
+    "stand_tilt_deg": [
+      2.0,
+      5.0
+    ],
     "weights": {
       "height": 3,
       "level": 1.5,
@@ -136,7 +139,37 @@
       "stand_credit_power": 3.0,
       "spin": 1.5,
       "drift": 1.0,
-      "fall": 8
+      "fall": 8,
+      "height_fine_m": 0.009,
+      "height_wide_m": 0.03,
+      "height_progress": 4.0,
+      "height_error": 1.0,
+      "drive_height": 1.0,
+      "drive_balance": 1.0,
+      "speed_match": 2.5,
+      "direction": 1.5,
+      "ignore": 2.0,
+      "reverse": 2.0,
+      "entry": 0.4,
+      "exit": 0.4,
+      "approach": 1.0,
+      "zone": 0.03,
+      "stall": 0.8,
+      "follow_near": 1.0
+    },
+    "mix": {
+      "percent": [
+        15,
+        15,
+        15,
+        15,
+        5,
+        0,
+        10,
+        15,
+        10
+      ],
+      "radius_m": 0.35
     }
   },
   "collapse_dwell_s": 0.14

@@ -132,15 +132,60 @@ def evaluate(checkpoint, updates=None):
         out.mkdir(exist_ok=True)
         label = checkpoint.stem if updates is None else f"model_{updates}"
         (out / (label + ".json")).write_text(json.dumps(report, indent=2))
+        extra = None
+        if j.mix is not None:
+            extra = evaluate_targets(wrapper, policy, env)
+            (out / ("tasks_" + label + ".json")).write_text(json.dumps(extra, indent=2))
         if updates is not None:
-            save_best(checkpoint, report, updates)
+            save_best(checkpoint, report, updates, extra)
         compare(out)
         print(report, "attempts", j.total.tolist(), "vz", j.vz.abs().mean().item())
     finally:
         env.close()
 
 
-def save_best(checkpoint, report, updates):
+def evaluate_targets(wrapper, policy, env):
+    # A separate seed and reset counters keep this set independent of earlier falls.
+    j = env.jump
+    j.manual = False
+    m = j.mix
+    m.forced = True
+    wrapper.seed(743)
+    env.steadybot_episode_counters.zero_()
+    obs, _ = wrapper.reset()
+    alive = torch.ones(128, dtype=torch.bool, device=env.device)
+    policy.reset(alive.clone())
+    wins = torch.zeros_like(alive)
+    close = torch.zeros(128, device=env.device)
+    steps = torch.zeros_like(close)
+    for t in range(round(45 / env.step_dt) + 2):
+        obs, _, done, _ = wrapper.step(policy(obs))
+        ended = done.flatten().bool()
+        policy.reset(ended)
+        wins |= alive & m.last_success
+        alive &= ~ended
+        close += alive * (m.distance <= m.cfg["radius_m"])
+        steps += alive.float()
+        if 4 <= t * env.step_dt < 8:
+            wins[64:96] |= alive[64:96] & (j.held[64:96] >= 0.999)
+            wins[96:] |= alive[96:] & (m.speed_hold[96:] >= 0.999)
+        if t * env.step_dt >= 8:
+            alive[64:] = False
+        if t % 100 == 0 and not alive.any().item():
+            break
+    result = dict(
+        zip(
+            ("reach", "follow", "brake", "turn"),
+            wins.view(4, 32).float().mean(1).tolist(),
+        )
+    )
+    result["follow_close_fraction"] = (
+        (close[32:64] / steps[32:64].clamp_min(1)).mean().item()
+    )
+    return result
+
+
+def save_best(checkpoint, report, updates, extra=None):
     # Equal weight per skill, no reward-scale dependency or survivor-only MAE.
     jumps = [v for k, v in report.items() if float(k.split("_z")[1]) > 0.5]
     drive = report["x0.5_z0.2"]
@@ -155,6 +200,8 @@ def save_best(checkpoint, report, updates):
         sum(j[k] for j in jumps) / len(jumps)
         for k in ("stable_landing", "landed", "repeated")
     )
+    if extra:
+        scores.extend(extra[k] for k in ("reach", "follow", "brake", "turn"))
     score = sum(scores) / len(scores)
     record = checkpoint.parent / "best_skills.json"
     if record.exists() and json.loads(record.read_text())["score"] >= score:
@@ -234,6 +281,35 @@ def compare(folder):
             lines.append(
                 f"| {f.stem.split('_')[-1]} | {1000 * stand['base_height_m']:.1f} | {1000 * stand['height_mae_m']:.1f} | "
                 f"{stand['abs_roll_deg']:.2f} | {stand['abs_pitch_deg']:.2f} | {stand['height_held']:.1%} |"
+            )
+    tasks = sorted(
+        folder.glob("tasks_model_*.json"), key=lambda x: int(x.stem.split("_")[-1])
+    )
+    if tasks:
+        lines.extend(
+            [
+                "",
+                "Additional 128 starts, 32 per exercise.",
+                "",
+                "| Updates | Reach | Follow | Brake | Turn | Follow near |",
+                "|---|---|---|---|---|---|",
+            ]
+        )
+        for f in tasks:
+            a = json.loads(f.read_text())
+            lines.append(
+                f"| {f.stem.split('_')[-1]} | "
+                + " | ".join(
+                    f"{a[k]:.1%}"
+                    for k in (
+                        "reach",
+                        "follow",
+                        "brake",
+                        "turn",
+                        "follow_close_fraction",
+                    )
+                )
+                + " |"
             )
     (folder / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 

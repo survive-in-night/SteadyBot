@@ -420,6 +420,7 @@ class ViserLiveViewer:
                     dimensions=(1.0, 1.0, 1.0), visible=False,
                 ))
             self.boxes.append(row)
+        self.goal_lines = {}
         self.trail_key = None
         self.trails = [deque(maxlen=32), deque(maxlen=32)]
         self.objective_columns = objective_columns(session, reader.session_path)
@@ -573,21 +574,31 @@ class ViserLiveViewer:
             def surface(xy):
                 return self.land.height(xy - offsets[local,:2]) + offsets[local,2] if self.land else np.zeros(xy.shape[:-1])
             label = self.labels[slot]
+            goal_active = "goal_active" not in frame or bool(frame["goal_active"][local])
+            if not goal_active:
+                self.goals[slot].visible=False
+                if local==selected:
+                    for handle in self.goal_lines.values():
+                        handle.visible=False
+                    self.trail_key=None
             label.visible = self.show_labels.value
             if label.visible:
                 label.position = body_xpos[local, self.base_id] + np.array([0., 0., .65])
                 sid = scenario_ids[local]
                 scenario = scenario_names[sid] if 0 <= sid < len(scenario_names) else ""
+                if "exercise_data" in frame:
+                    from .jump_skills import TASKS
+                    scenario = TASKS[int(frame["jump_data"][local,18])]
                 label.text = (f"env {int(frame['env_ids'][local])} · {scenario}\n"
                               f"episode {int(frame['episode'][local])} · score {frame['episode_reward'][local]:.1f}")
                 if overview and "goal_phase" in frame:
                     phase = ("start","straight","turn","stop","burst")[int(frame["goal_phase"][local])]
                     label.text = f"env {int(frame['env_ids'][local])} · {phase}"
-                if "goal_error" in frame:
+                if "goal_error" in frame and goal_active:
                     label.text += f" · target {frame['goal_error'][local]:.2f} m"
                 if "leg_roll_deg" in frame and not overview:
                     label.text += f" · hip roll {frame['leg_roll_deg'][local]:+.1f}°"
-            if self.goals and "goal_xy" in frame:
+            if self.goals and "goal_xy" in frame and goal_active:
                 marker = self.goals[slot]
                 marker.visible = True
                 xy = frame["goal_xy"][local] - origins[local,:2] + offsets[local,:2]
@@ -604,7 +615,7 @@ class ViserLiveViewer:
                         line = np.linspace(start_xy, xy, 128 if self.land else 2)
                         ruler = np.column_stack((line, surface(line) + .012))
                         segments = np.concatenate((np.stack((ring[:-1], ring[1:]), axis=1), np.stack((ruler[:-1], ruler[1:]), axis=1)))
-                        self.server.scene.add_line_segments("/studio/goal_range", points=segments.astype(np.float32),
+                        self.goal_lines["range"] = self.server.scene.add_line_segments("/studio/goal_range", points=segments.astype(np.float32),
                                                             colors=(255, 170, 72), line_width=2)
                     key = (int(frame["env_ids"][local]), int(frame["episode"][local]), overview, tuple(offsets[local]))
                     if key != self.trail_key:
@@ -617,7 +628,7 @@ class ViserLiveViewer:
                         if not trail or np.linalg.norm(pos - trail[-1]) > .015:
                             trail.append(pos)
                         points = np.asarray(list(trail) if len(trail) > 1 else [pos,pos], dtype=np.float32)
-                        self.server.scene.add_line_segments("/studio/trail/"+name,
+                        self.goal_lines[name] = self.server.scene.add_line_segments("/studio/trail/"+name,
                             points=np.stack((points[:-1],points[1:]), axis=1), colors=color, line_width=2)
             if not exact and "geom_world_mat" not in frame:
                 continue
@@ -794,7 +805,7 @@ class ViserLiveViewer:
                         f"Episode reward {selected_reward:+.3f} | "
                         f"Hold {frame['hold_seconds'][selected]:.2f} / {frame['hold_required'][selected]:.2f} s</p>")
             signals += _hold_status(frame, selected)
-        if "goal_error" in frame and "hold_speed" not in frame:
+        if "goal_error" in frame and "hold_speed" not in frame and ("goal_active" not in frame or frame["goal_active"][selected]):
             signals += f"<p>Target distance: {frame['goal_error'][selected]:.2f} m</p>"
         if "training_stage" in frame:
             origin = (frame["wheel_xy"][selected] if "wheel_xy" in frame
@@ -834,7 +845,8 @@ class ViserLiveViewer:
                         f"Successful jumps {j[16]:.1%} | Falls {j[17]:.1%}</p>")
             if len(j) >= 35:
                 from .jump_skills import SKILLS
-                task = ("Stand","Crouch","Extend","Drive","Jump","Moving jump")[int(j[18])]
+                from .jump_skills import TASKS
+                task = TASKS[int(j[18])]
                 if j[19]:
                     task = "Return from crouch"
                 rates = " | ".join(f"{key} {v:.0%}" for key,v in zip(SKILLS,j[23:30]) if v>=0)
@@ -854,6 +866,16 @@ class ViserLiveViewer:
                 tilt_deg = np.degrees(np.arccos(np.clip(j[43], -1, 1)))
                 signals += (f"<p>Tilt {tilt_deg:.2f} deg | Support L {int(j[44])} R {int(j[45])}<br>"
                             f"<b>Step reward {j[46]:+.5f}</b></p>")
+            if "exercise_data" in frame:
+                from .jump_skills import TASKS, EXTRA
+                left,cmd,speed,angle,match,hold,target_speed=frame["exercise_data"][selected]
+                signals += (f"<p>Remaining {left:.1f} s | XY {speed:.2f} / {cmd:.2f} m/s<br>"
+                            f"Bearing {angle:+.1f} deg | Match {match:.0%}</p>")
+                if frame["goal_active"][selected]:
+                    signals+=f"<p>Target speed {target_speed:.2f} m/s | Hold {hold:.2f} s</p>"
+                signals+="<p>Worlds: "+" / ".join(f"{k} {v:.1%}" for k,v in zip(TASKS,frame["exercise_mix"]))+"</p>"
+                signals+="<p>Success: "+" / ".join(f"{k} {v:.1%}" for k,v in zip(EXTRA,frame["exercise_rates"]) if v>=0)+"</p>"
+                signals+="<p>Step: "+" / ".join(f"{k} {v:+.4f}" for k,v in zip(session["reward_terms"],frame["exercise_rewards"][selected]) if abs(v)>1e-6)+"</p>"
         if "body_roll_deg" in frame:
             signals += (f"<p>Body roll {frame['body_roll_deg'][selected]:+.1f}° | "
                         f"Pitch {frame['body_pitch_deg'][selected]:+.1f}°<br>"

@@ -1,0 +1,368 @@
+"""Mixed Jump MIT exercises. All worlds use the same actor observation layout."""
+
+import math
+import torch
+
+from .follow_point import maneuver_route
+from .jump_skills import Skills
+from .world_rng import uniform_batch
+
+STAND, CROUCH, EXTEND, DRIVE, JUMP, MOVING, MANEUVER, REACH, FOLLOW = range(9)
+
+
+class MixedSkills(Skills):
+    def __init__(self, weights):
+        super().__init__()
+        self.weights = weights
+        self.extra = [-1.0] * 3
+
+    def mix(self):
+        weights = list(self.weights)
+        # 5, 10, 15, 20 percent jumps, including moving jumps at the last stage.
+        for _ in range(5 * min(self.level - 1, 3)):
+            donor = max(range(4), key=weights.__getitem__)
+            weights[donor] -= 1
+            weights[JUMP] += 1
+        if self.level == 5:
+            weights[JUMP] -= 10
+            weights[MOVING] += 10
+        budget = 10
+        for i in sorted(range(5), key=lambda k: self.rates[k] - self.best[k]):
+            receiver = STAND if i == 4 else i
+            remaining = self.boost[i]
+            for donor in sorted(range(4), key=lambda k: -self.rates[k]):
+                if donor == receiver or self.rates[donor] <= self.rates[i]:
+                    continue
+                amount = min(budget, remaining, weights[donor] - 10)
+                weights[donor] -= amount
+                weights[receiver] += amount
+                budget -= amount
+                remaining -= amount
+                if not remaining or not budget:
+                    break
+        return weights
+
+    def observe(self, hits, trials):
+        # Sparse episode completions do not have to coincide with landing windows.
+        for i, n in enumerate(trials[7:]):
+            if n:
+                self.extra[i] = hits[7 + i] / n
+        old = self.level
+        super().observe(hits[:7], trials[:7])
+        if self.rates[3] < 0.60 or trials[3] < 16:
+            self.level = old
+            self.streak = 0
+
+
+def sample_task(sample, weights, level, ordinary=False):
+    u, v, a, s = sample.unbind(1)
+    # Target episodes keep their task until termination. Only resample ordinary slots.
+    choices = weights[:REACH] if ordinary else weights
+    task = torch.zeros_like(u, dtype=torch.long)
+    total = sum(choices)
+    edge = 0
+    for weight in choices[:-1]:
+        edge += weight
+        task += (u >= edge / total).long()
+    value = ((v - 1 / 3) * 1.5).clamp(0, 1)
+    z = torch.where(task == CROUCH, 0.19 * value, 0.2)
+    z = torch.where(task == EXTEND, 0.5 - 0.29 * value, z)
+    z = torch.where((task == DRIVE) & (v < 0.35), 0.10 + v, z)
+    z = torch.where(
+        (task == JUMP) | (task == MOVING), 0.51 + (0.14 if level <= 3 else 0.49) * v, z
+    )
+    speed = (0.1 + 0.55 * s) * ((task == DRIVE) | (task == MANEUVER) | (task == MOVING))
+    return task, torch.stack(
+        (speed * (math.tau * a).cos(), speed * (math.tau * a).sin(), z), 1
+    )
+
+
+def height_score(error, w):
+    return 0.6 * torch.exp(-(error / w["height_fine_m"]).square()) + 0.4 / (
+        1 + (error / w["height_wide_m"]).square()
+    )
+
+
+def travel_score(cmd, velocity, age, w):
+    speed = cmd.norm(dim=1)
+    unit = cmd / speed[:, None].clamp_min(1e-6)
+    along = (unit * velocity).sum(1)
+    ratio = along / speed.clamp_min(0.1)
+    tolerance = (0.2 * speed).clamp_min(0.1)
+    error = (velocity - cmd).norm(dim=1)
+    # Broad shoulder still distinguishes partial progress from standing still.
+    match = 1 / (1 + (error / tolerance).square())
+    useful = ratio.clamp(0, 1)
+    direction = (along / velocity.norm(dim=1).clamp_min(0.05)).clamp(0, 1) * useful
+    ignore = (1 - useful) * ((age - 1.0) / 0.5).clamp(0, 1)
+    reward = w["speed_match"] * match * useful + w["direction"] * direction
+    cost = w["ignore"] * ignore + w["reverse"] * (-ratio).clamp(0, 1)
+    return reward, cost, useful * match, error <= tolerance
+
+
+class Exercises:
+    def __init__(self, j):
+        zero = torch.zeros_like(j.age)
+        self.cfg = j.cfg["mix"]
+        self.route = zero.new_zeros((len(zero), 9))
+        self.offset = j.xyz[:, :2].clone()
+        self.target = self.offset.clone()
+        self.xy = self.offset.clone()
+        self.period = zero.clone()
+        self.last_segment = j.ticks.clone()
+        self.buffers = "distance best hold near speed_hold tracked last_error next_change match heading_error last_along inside entered stopped route_phase".split()
+        for key in self.buffers:
+            setattr(self, key, zero.clone())
+        self.forced = False
+        self.last_success = zero.bool()
+        self.finished = zero.bool()
+        self.passed = zero.bool()
+        self.segment_hit = zero.bool()
+        self.switched = zero.bool()
+        self.goal_task = zero.bool()
+        self.brake = zero.bool()
+        self.previous_brake = zero.bool()
+        self.goal_velocity = self.offset.clone()
+
+    def reset(self, j, env, ids, orientations=None):
+        r = uniform_batch(
+            env, ids, env.steadybot_episode_counters[ids], 8621, 0.0, 1.0, (12,)
+        )
+        for key in self.buffers:
+            getattr(self, key)[ids] = 0
+        if self.forced:
+            typ = ids // 32
+            j.task[ids] = torch.where(typ < 2, typ + REACH, MANEUVER)
+            j.commanded[ids, 0] = torch.where(typ >= 2, 0.5, 0.0)
+            j.commanded[ids, 1] = 0.0
+            j.commanded[ids, 2] = 0.2
+        self.last_segment[ids] = 0
+        self.period[ids] = 3 + 5 * r[:, 0]
+        self.finished[ids] = self.passed[ids] = self.brake[ids] = self.previous_brake[
+            ids
+        ] = False
+        is_reach = j.task[ids] == REACH
+        radius = torch.where(is_reach, 1.5 + 13.5 * r[:, 1], 0.2 + 0.4 * r[:, 1])
+        theta = r[:, 2] * math.tau
+        self.offset[ids] = radius[:, None] * torch.stack((theta.cos(), theta.sin()), 1)
+        # Same burst profile as Terrain FollowPoint. The two legs plus burst
+        # and initial offset have a conservative path length under 24 m.
+        self.route[ids] = torch.stack(
+            (
+                10 + 4 * r[:, 3],
+                10 + 4 * r[:, 4],
+                3 + 3 * r[:, 5],
+                0.4 + 0.32 * r[:, 6],
+                1.6 + 0.32 * r[:, 7],
+                0.8 + 0 * r[:, 7],
+                math.tau * r[:, 8],
+                torch.where(r[:, 9] < 0.5, -1.0, 1.0)
+                * (60 + 50 * r[:, 10])
+                * math.pi
+                / 180,
+                1.5 + r[:, 11],
+            ),
+            1,
+        )
+        self.distance[ids] = self.best[ids] = radius
+        self.goal_task[ids] = j.task[ids] >= REACH
+        # The first observation must already point at the target.
+        if hasattr(env, "scene"):
+            self.xy[ids] = env.scene.env_origins[ids, :2]
+            self.target[ids] = self.xy[ids] + self.offset[ids]
+            if orientations is None:
+                yaw = env.scene["robot"].data.heading_w[ids]
+            else:
+                w, x, y, z = orientations.unbind(1)
+                yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+            command = self.target_command(self.offset[ids], radius, yaw, is_reach)
+            j.commanded[ids, :2] = torch.where(
+                self.goal_task[ids, None], command, j.commanded[ids, :2]
+            )
+
+    def target_command(self, error, distance, yaw, reach):
+        x, y = error.unbind(1)
+        c, s = yaw.cos(), yaw.sin()
+        direction = torch.stack((x * c + y * s, y * c - x * s), 1)
+        radius = self.cfg["radius_m"]
+        length = (
+            torch.where(reach, (distance - radius) / (2.5 - radius), distance / 2.5)
+            .clamp(0, 1)
+            .sqrt()
+        )
+        return (
+            direction * (length.clamp_max(0.999999) / distance.clamp_min(1e-6))[:, None]
+        )
+
+    def schedule(self, j, slot, sample):
+        task, cmd = sample_task(sample, j.skills.mix(), j.level, True)
+        change = (slot > j.applied_slot) & (j.phase == 0) & (j.task < REACH)
+        if self.forced:
+            change.zero_()
+        # Explicit returns make the crouch -> neutral transition observable.
+        returning = (j.task == CROUCH) & (sample[:, 0] < 0.5)
+        task = torch.where(returning, STAND, task)
+        cmd[:, :2].masked_fill_(returning[:, None], 0)
+        cmd[:, 2].masked_fill_(returning, 0.2)
+        j.crouched = torch.where(change, j.reached, j.crouched)
+        j.returning = torch.where(change, returning.float(), j.returning)
+        j.task = torch.where(change, task, j.task)
+        j.commanded = torch.where(change[:, None], cmd, j.commanded)
+        j.applied_slot = torch.where(change, slot, j.applied_slot)
+        self.last_segment.masked_fill_(change, 0)
+        return change
+
+    def commands(self, j, env, d, changed):
+        segment = (j.slot_age / self.period.clamp_min(3)).long()
+        if self.forced:
+            segment = torch.where(
+                j.slot_age >= 3,
+                torch.where(
+                    torch.arange(len(segment), device=segment.device) < 96, 1, 2
+                ),
+                0,
+            )
+        maneuver = j.task == MANEUVER
+        self.switched = maneuver & (segment != self.last_segment)
+        self.last_segment = segment
+        self.brake = maneuver & (segment % 3 == 1)
+        turn = maneuver & (segment % 3 == 2)
+        x, y = j.xyz[:, :2].clone().unbind(1)
+        j.xyz[:, 0] = torch.where(turn, -y, x)
+        j.xyz[:, 1] = torch.where(turn, x, y)
+        j.xyz[:, :2].masked_fill_(self.brake[:, None], 0.0)
+        # Keep the reference frame fixed through a turn.
+        self.segment_hit = torch.where(
+            self.previous_brake, j.held >= 1.0 - 1e-5, self.tracked.bool()
+        )
+        j.held.masked_fill_(self.switched, 0)
+        j.trial_hit.masked_fill_(self.switched, 0)
+        self.previous_brake = self.brake.clone()
+        self.speed_hold.masked_fill_(changed | self.switched, 0.0)
+        self.tracked.masked_fill_(changed | self.switched, 0.0)
+        self.last_along = torch.where(
+            changed | self.switched, 0.0, self.last_along + env.step_dt
+        )
+        self.goal_task = j.task >= REACH
+        reach = j.task == REACH
+        follow = j.task == FOLLOW
+        delta, velocity, self.route_phase = maneuver_route(j.age, self.route, 0.2)
+        self.goal_velocity = velocity * follow[:, None]
+        self.target = (
+            env.scene.env_origins[:, :2] + self.offset + delta * follow[:, None]
+        )
+        self.xy = env.sim.data.geom_xpos[:, j.wheels, :2].mean(1)
+        error = self.target - self.xy
+        self.distance = error.norm(dim=1)
+        command = self.target_command(error, self.distance, d.heading_w, reach)
+        j.xyz[:, :2] = torch.where(self.goal_task[:, None], command, j.xyz[:, :2])
+        remaining = (j.interval - (j.ticks % j.interval)) * env.step_dt
+        self.next_change = torch.where(
+            maneuver,
+            torch.minimum(
+                remaining, self.period - j.slot_age % self.period.clamp_min(3)
+            ),
+            remaining,
+        )
+        self.end = torch.where(reach, 45.0, self.route[:, :3].sum(1) + 8)
+        self.next_change = torch.where(
+            self.goal_task, (self.end - j.age).clamp_min(0), self.next_change
+        )
+
+    def targets(self, j, dt, fall, settled, along):
+        reach = j.task == REACH
+        follow = j.task == FOLLOW
+        inside = self.distance <= self.cfg["radius_m"]
+        entry = inside & ~self.entered.bool()
+        exit_zone = ~inside & self.inside.bool()
+        self.entered = torch.maximum(self.entered, inside.float())
+        self.inside = inside.float()
+        self.hold = torch.where(inside & j.quiet & settled & ~fall, self.hold + dt, 0.0)
+        self.near += inside.float() * dt
+        progress = (self.best - self.distance).clamp(0, dt * 1.5)
+        self.best = torch.minimum(self.best, self.distance)
+        self.stopped = torch.where((along < 0.05) & ~inside, self.stopped + dt, 0.0)
+        w = j.w
+        reach_reward = (
+            w["entry"] * entry - w["exit"] * exit_zone + w["approach"] * progress
+        ) / dt
+        reach_reward += w["zone"] * inside - w["stall"] * (self.stopped > 1)
+        follow_reward = w["follow_near"] * torch.exp(
+            -(self.distance / 0.5).square()
+        ) + w["approach"] * along.clamp(-1, 1) * (~inside)
+        self.finished = self.goal_task & (
+            fall | (j.age >= self.end) | (reach & (self.hold >= 2 - 1e-5))
+        )
+        self.passed = ~fall & (
+            (reach & (self.hold >= 2 - 1e-5))
+            | (follow & inside & (self.near >= 0.7 * j.age))
+        )
+        self.last_success = self.finished & self.passed
+        return torch.where(reach, reach_reward, follow_reward * follow).masked_fill(
+            fall, 0.0
+        )
+
+    def reward(
+        self,
+        j,
+        env,
+        err,
+        credit,
+        both,
+        posture,
+        stationary,
+        fall,
+        settled,
+        velocity,
+        blend,
+    ):
+        dt = env.step_dt
+        w = j.w
+        cmd = j.xyz[:, :2]
+        speed = cmd.norm(dim=1)
+        moving = posture & ~stationary
+        self.heading_error = torch.rad2deg(torch.atan2(cmd[:, 1], cmd[:, 0]))
+        reward, cost, quality, accurate = travel_score(
+            cmd, velocity, self.last_along, w
+        )
+        self.speed_hold = torch.where(
+            accurate & moving & settled, self.speed_hold + dt, 0.0
+        )
+        self.tracked.masked_fill_(self.speed_hold >= 1 - 1e-5, 1.0)
+        h = height_score(err, w)
+        self.match = torch.where(moving, quality, h)
+        # A change in the reference must not generate a progress impulse.
+        valid = (blend >= 1) & (j.slot_age >= 0.6 + dt) & stationary
+        improvement = (self.last_error - err.abs()) * valid
+        self.last_error = err.abs()
+        # Total positive budget before events is six points per second.
+        standing = credit * stationary * h
+        drive = credit * moving
+        j.terms["height"] = (
+            w["height"] * standing * both
+            + w["drive_height"] * h * quality * drive * both
+        )
+        j.terms["level"] = (
+            w["level"] * standing
+            + w["drive_balance"] * drive * quality
+            - j.roll_cost
+            - j.pitch_cost
+        )
+        j.terms["support"] = w["support"] * standing * both
+        j.terms["travel"] = (
+            w["travel"] * standing * torch.exp(-velocity.square().sum(1) / 0.01)
+            + drive * reward
+            - cost * moving
+        )
+        j.terms["travel"] -= (
+            (velocity - cmd).square().sum(1).clamp_max(1) * (~posture) * (speed > 0)
+        )
+        j.terms["height_error"] = -w["height_error"] * (1 - h) * stationary
+        j.terms["height_progress"] = w["height_progress"] * improvement / dt
+        if not j.manual:
+            along = (velocity * cmd).sum(1) / speed.clamp_min(1e-6)
+            j.terms["target"] = self.targets(j, dt, fall, settled, along)
+            j.success = torch.where(self.goal_task, self.passed, j.success)
+            env.steadybot_course_complete.copy_(self.passed & self.finished)
+        else:
+            j.terms["target"] = torch.zeros_like(err)

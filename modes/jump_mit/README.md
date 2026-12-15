@@ -24,14 +24,15 @@ python -m steadybot.entrypoints.train Mjlab-FollowPoint-Flat-SteadyBot `
 ```
 
 The registered task provides the spatial robot and PPO settings. The scenario
-replaces pursuit with posture and jump commands. Use a Jump MIT checkpoint for
+mixes posture, jumps, driving and goal tracking. Use a Jump MIT checkpoint for
 full resume. Legacy transfer preserves the first linear layer output at neutral
 Z by subtracting 0.2 times its Z column from its bias. The actor has no running
 observation normalizer. Its embedding uses LayerNorm.
 
 Episodes last up to 65 simulated seconds. Each robot starts with an exercise.
-Stationary robots start at neutral in stage 1. Starting at stage 2, each
-robot draws a new Z at 20, 40 and 60 seconds without changing the assigned XY.
+Ordinary exercises change at 20, 40 and 60 seconds. Both XY and Z may change.
+A crouch has a 50% chance of being followed by a return to neutral.
+Target episodes keep their task until success, a fall or timeout.
 Drive directions stay fixed in world coordinates as the robot turns.
 Drive commands turn inward beyond 23 m on the 56 m square floor. The smaller
 floor restored reliable wheel support in the 128-start contact test. An active jump
@@ -67,15 +68,20 @@ Promotion depends on success and may take longer than one experiment.
 
 ## Skill retention
 
-| Stage | Stand | Crouch | Extend | Drive | Jump | Moving jump |
-|---|---:|---:|---:|---:|---:|---:|
-| Balance | 80% | 0% | 0% | 20% | 0% | 0% |
-| Height | 30% | 30% | 20% | 20% | 0% | 0% |
-| Takeoff | 25% | 20% | 15% | 10% | 30% | 0% |
-| Accuracy | 20% | 15% | 10% | 10% | 45% | 0% |
-| Combined | 20% | 15% | 10% | 10% | 25% | 20% |
+The initial reset probabilities in `jump.mix.percent` follow this order.
 
-These are reset probabilities. A five-second trial tests stand stability,
+| Stand | Crouch | Extend | Drive | Jump | Moving jump | Brake / turn | ReachPoint | FollowPoint |
+|---|---|---|---|---|---|---|---|---|
+| 15% | 15% | 15% | 15% | 5% | 0% | 10% | 15% | 10% |
+
+Viser shows the current share of worlds, which varies with episode duration.
+Brake and turn commands change every 3–8 seconds. ReachPoint uses a fixed
+target 1.5–15 m away and allows 45 s to hold within 0.35 m for 2 s at low
+speed and yaw rate. FollowPoint mixes straight travel, bursts, stops and
+turns. Success requires finishing inside the radius and spending at least
+70% of the episode there. Both use local XY and neutral Z on the flat floor.
+
+A five-second trial tests stand stability,
 drive tracking or one continuous second within 15 mm of the height target.
 A return trial requires both a completed crouch and a successful return.
 Standing, crouching and extending require a continuous second at the requested
@@ -92,7 +98,7 @@ and zero credit angles (2 and 5 degrees). Between them a smooth curve in
 the cosine of total tilt reduces every passive bonus. A hold needs at least
 half of the tilt credit and support on both wheels. Tilt penalties remain
 active even when posture credit reaches zero. Viser distinguishes raw contact
-from support latched across solver flicker and displays the total step reward. Drive and jump requests retain their original weights. The explicit spin penalty pauses in flight.
+from support latched across solver flicker and displays the total step reward. Driving requires progress along the command to earn balance credit. The explicit spin penalty pauses in flight.
 Viser shows the filtered values and the costs per step. On the first resume
 from a checkpoint without these costs the old mastery rates are discarded
 because their definition of standing did not include stillness.
@@ -101,10 +107,16 @@ required skill. Promotion takes two qualifying windows. Thresholds are 90%
 for standing, 80% each for crouching and extending, 85% for returning,
 60% for landing and then 60% for landing within the requested height tolerance.
 
-A decline exceeding ten percentage points in two measured windows pauses
-promotion. Where jump exercises are available, the affected skill gains up
-to ten percentage points at their expense. Jumps retain at least 10% overall.
-Recovery releases two points per recovered window.
+Drive tracking must also reach 60% before promotion. The jump share
+increases from 5% to 10%, 15% and 20%. At stage five half of those jumps
+include motion. A sustained decline of over ten percentage points pauses
+promotion and shifts up to ten points between basic exercises. Each retains
+at least 10%. The target task probabilities stay fixed.
+
+Height accuracy combines a 9 mm peak and a wider 30 mm response. Progress
+credit starts after the posture transition. Motion rewards use velocity
+along the command and vector error. Ignoring a command costs points after
+a one-second grace period. Reverse travel incurs an additional cost.
 
 Edit `jump.weights` in `scenario.json` to tune rewards. Posture targets ease
 over 0.6 s. The jump sequence replaces passive posture credit with bounded
@@ -126,3 +138,8 @@ and its score in `best_skills.json`. The score averages stationary holds,
 crouch, extension, return, drive tracking, stable landing, accurate landing
 and repeated accurate landing. To repeat an evaluation, pass the numbered
 checkpoint to `python -m steadybot.training.mjlab_pipeline.jump_eval`.
+
+A second set of 128 seeded starts tests ReachPoint, FollowPoint, braking
+and turning (32 each). See `evaluations/tasks_model_*.json` and the last
+table of `comparison.md`. These four success rates also contribute to
+the selection of `best_skills.pt`.

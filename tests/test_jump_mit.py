@@ -151,7 +151,7 @@ def test_z_changes_on_episode_clock_without_changing_xy():
         steadybot_episode_counters=torch.zeros(128, dtype=torch.long),
     )
     ids = torch.arange(128)
-    j = jump.Jump(env, CFG)
+    j = jump.Jump(env, {k: v for k, v in CFG.items() if k != "mix"})
     j.level = 3
     j.reset(env, ids)
     assert j.interval == 1000
@@ -322,6 +322,9 @@ def test_turn_allowance_is_directional_and_spin_cost_does_not_plateau():
 def test_world_direction_is_aligned_after_quarter_turn(simulation):
     j, robot, tick = simulation
     j.manual = False
+    j.mix = None
+    j.keys = jump.TERMS
+    j.counts = torch.zeros(2, 7)
     j.interval = 0
     j.commanded[0] = torch.tensor([0.0, 0.5, 0.2])
     tick(1)
@@ -418,3 +421,87 @@ def test_unloaded_wheels_cannot_earn_stance(simulation):
     tick(100, gap=0.01)
     assert j.posture_credit.item() == 0
     assert sum(j.terms.values()).item() <= 0
+
+
+def test_mixed_curriculum_preserves_task_floors_and_requires_motion():
+    from steadybot.training.mjlab_pipeline.jump_mix import MixedSkills, sample_task
+
+    s = MixedSkills(CFG["mix"]["percent"])
+    for _ in range(2):
+        s.observe([20, 20, 20, 0, 20, 20, 20], [20] * 7)
+    assert s.level == 1
+    sample = torch.full((100, 4), 0.5)
+    sample[:, 0] = (torch.arange(100) + 0.5) / 100
+    for level in range(1, 6):
+        s.level = level
+        weights = s.mix()
+        task, xyz = sample_task(sample, weights, level)
+        assert torch.bincount(task).tolist() == weights
+        assert min(weights[:4]) >= 10 and weights[6:] == [10, 15, 10]
+        assert weights[4] + weights[5] == min(5 * level, 20)
+        assert (xyz[task >= 7, 2] == 0.2).all()
+        assert (xyz[:, :2].norm(dim=1) <= 1).all()
+
+
+def test_mixed_rewards_prefer_accurate_height_and_forward_motion():
+    from steadybot.training.mjlab_pipeline.jump_mix import travel_score, height_score
+
+    w = CFG["weights"]
+    h = height_score(torch.tensor([0.0, 0.009, 0.03, 0.05]), w)
+    assert h[0] == 1 and (h[:-1] > h[1:]).all()
+    cmd = torch.tensor([[0.5, 0.0]]).expand(4, 2)
+    vel = torch.tensor([[0.5, 0.0], [0.25, 0.0], [0.0, 0.0], [-0.5, 0.0]])
+    reward, cost, _, ok = travel_score(cmd, vel, torch.full((4,), 2.0), w)
+    net = reward - cost
+    assert net[0] > net[1] > net[2] > net[3] and net[2] < 0
+    assert ok.tolist() == [True, False, False, False]
+
+
+def test_target_episodes_keep_commands_and_need_continuous_hold():
+    model = NS(body=lambda _: NS(id=0), geom=lambda _: NS(id=0))
+    ids = torch.arange(128)
+    env = NS(
+        num_envs=128,
+        device="cpu",
+        step_dt=0.02,
+        max_episode_length=3250,
+        sim=NS(mj_model=model),
+        cfg=NS(seed=17),
+        steadybot_episode_counters=torch.zeros_like(ids),
+    )
+    j = jump.Jump(env, CFG)
+    j.reset(env, ids)
+    m = j.mix
+    goals = j.task >= 7
+    assert goals.any() and (~goals).any()
+    old = j.task.clone()
+    j.ticks.fill_(1000)
+    changed = j.refresh_z()
+    assert torch.equal(changed, ~goals) and torch.equal(j.task[goals], old[goals])
+    reach = j.task == 7
+    assert reach.any() and (m.distance[reach] >= 1.5).all()
+    cmd = m.target_command(m.offset, m.distance, torch.zeros_like(j.age), reach)
+    assert cmd.norm(dim=1).max() <= 1
+    m.distance.fill_(0.3)
+    m.end = torch.full_like(j.age, 45)
+    j.quiet = torch.ones_like(goals)
+    fall = torch.zeros_like(goals)
+
+    def tick():
+        j.age += env.step_dt
+        return m.targets(j, env.step_dt, fall, ~fall, j.age * 0)
+
+    first = tick()
+    assert (first[reach] > tick()[reach]).all()
+    for _ in range(60):
+        tick()
+    j.quiet.zero_()
+    tick()
+    j.quiet.fill_(True)
+    for _ in range(99):
+        tick()
+    assert not m.finished.any()
+    tick()
+    assert torch.equal(m.last_success, reach)
+    fall.fill_(True)
+    assert not tick().any() and not m.last_success.any()
