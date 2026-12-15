@@ -106,7 +106,7 @@ def compare(folder):
         "| Update | Stand survival | Drive m/s | Crouch MAE cm | Extend MAE cm | Peaks cm at Z=.6 / .8 / 1 | Strictly increasing | Landed | Repeated | Moving landed |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for it in (0, 100, 250, 499):
+    for it in sorted(int(f.stem.split("_")[-1]) for f in folder.glob("model_[0-9]*.json")):
         path = folder / f"model_{it}.json"
         if not path.exists():
             continue

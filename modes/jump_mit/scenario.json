@@ -15,8 +15,8 @@
             -0.05
           ],
           "size": [
-            28,
-            28,
+            80,
+            80,
             0.05
           ],
           "friction": [
@@ -63,7 +63,7 @@
           ],
           "until": {
             "operator": "timer",
-            "value": 12
+            "value": 65
           }
         }
       ],
@@ -101,6 +101,7 @@
   },
   "id": "jump-mit-v1",
   "jump": {
+    "z_interval_s": 20,
     "link_m": 0.14,
     "heights_m": [
       0.151,

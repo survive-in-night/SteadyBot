@@ -20,7 +20,7 @@ if (!$source) { throw 'Missing ReachPoint Terrain MIT checkpoint 2400' }
 python -m steadybot.entrypoints.train Mjlab-FollowPoint-Flat-SteadyBot `
   --experiment jump_mit --config modes/jump_mit/training.json `
   --scenario-config modes/jump_mit/scenario.json --initialize-actor $source.FullName `
-  --num-envs 16384 --max-iterations 500 --live-fps 15 --live-viewer viser
+  --num-envs 16384 --max-iterations 1000 --live-fps 15 --live-viewer viser
 ```
 
 The registered task provides the spatial robot and PPO settings. The scenario
@@ -28,6 +28,11 @@ replaces pursuit with posture and jump commands. Use a Jump MIT checkpoint for
 full resume. Legacy transfer preserves the first linear layer output at neutral
 Z by subtracting 0.2 times its Z column from its bias. The actor has no running
 observation normalizer. Its embedding uses LayerNorm.
+
+Episodes last up to 65 simulated seconds. Starting at stage 2, each robot
+draws a new Z at 20, 40 and 60 seconds without changing XY. An active jump
+finishes before the next target takes effect. Manual and evaluation commands
+stay under user or evaluator control. PPO uses a fixed learning rate of 2.5e-6.
 
 ## Try a checkpoint
 
@@ -58,7 +63,7 @@ Promotion depends on success and may take longer than one experiment.
 
 ## Evaluation
 
-The trainer runs 128 seeded first episodes at updates 0, 100, 250 and 499.
+The trainer runs 128 seeded first episodes at updates 0, 100, 250, 499 and the final update when reached.
 See `evaluations/comparison.md` in the run folder. Each command gets 16 starts
 and a five-second horizon. The initial evaluation follows the first PPO update.
 To repeat an evaluation, pass the numbered checkpoint to

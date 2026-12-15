@@ -190,6 +190,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         try:
             program = self._steadybot_training_env.unwrapped.cfg.commands["motion"].scenario_program
             course = program and any(s["success"]["operator"] == "course_complete" for s in program["scenarios"])
+            self._final_iteration = self.current_learning_iteration + num_learning_iterations - 1
             super().learn(num_learning_iterations, init_at_random_ep_len and not course)
         except BaseException as exc:
             if self.live_bridge is not None:
@@ -243,7 +244,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         shutil.copyfile(checkpoint, temporary)
         os.replace(temporary, latest)
         iteration = self.current_learning_iteration
-        if (self.jump and iteration in (0,100,250,499)
+        if (self.jump and iteration in (0,100,250,499,getattr(self, "_final_iteration", -1))
                 and (checkpoint.parent/"provenance.json").is_file()
                 and getattr(self,"_jump_eval",None) != iteration):
             self._jump_eval = iteration

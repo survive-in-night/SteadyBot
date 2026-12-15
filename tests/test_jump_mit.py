@@ -117,3 +117,42 @@ def test_repeat_after_stable_landing(monkeypatch):
     assert j.attempts.item() == 2
     tick(50, 0.04)
     assert j.wins.item() == 1
+
+
+def test_z_changes_on_episode_clock_without_changing_xy():
+    model = NS(body=lambda _: NS(id=0), geom=lambda _: NS(id=0))
+    env = NS(
+        num_envs=128,
+        device="cpu",
+        step_dt=0.02,
+        max_episode_length=3250,
+        sim=NS(mj_model=model),
+        cfg=NS(seed=17),
+        steadybot_episode_counters=torch.zeros(128, dtype=torch.long),
+    )
+    ids = torch.arange(128)
+    j = jump.Jump(env, CFG)
+    j.level = 3
+    j.reset(env, ids)
+    assert j.interval == 1000
+    original = j.commanded.clone()
+    j.ticks.fill_(999)
+    j.refresh_z()
+    torch.testing.assert_close(j.commanded, original)
+    j.phase[0] = 3
+    j.ticks += 1
+    j.refresh_z()
+    assert j.commanded[0, 2] == original[0, 2]
+    j.phase.zero_()
+    j.ticks += 1
+    j.refresh_z()
+    assert (j.commanded[:, 2] != original[:, 2]).all()
+    for t in (2000, 3000):
+        before = j.commanded.clone()
+        j.ticks.fill_(t)
+        j.refresh_z()
+        assert (j.commanded[:, 2] != before[:, 2]).all()
+        assert (j.commanded[:, 2] <= 0.65).all()
+        torch.testing.assert_close(j.commanded[:, :2], original[:, :2])
+    j.reset(env, ids[:1])
+    assert j.ticks[0] == 0 and j.applied_slot[0] == 0 and j.applied_slot[1] == 3

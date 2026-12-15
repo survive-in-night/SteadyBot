@@ -249,7 +249,9 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
     if "jump" in document or document.get("id") == "jump-mit-v1":
         j = document.get("jump")
         if (document.get("id") != "jump-mit-v1" or not isinstance(j, dict)
-                or set(j) - {"link_m"} != {"heights_m", "peak_m", "settle_s"}
+                or type(j.get("z_interval_s",20)) not in (int,float)
+                or not 1 <= j.get("z_interval_s",20) <= 3600
+                or set(j) - {"link_m", "z_interval_s"} != {"heights_m", "peak_m", "settle_s"}
                 or j.get("link_m", .1) not in (.1, .12, .14)
                 or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
                 or any(not isinstance(j[k], list) or len(j[k]) != n

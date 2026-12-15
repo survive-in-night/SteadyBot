@@ -102,6 +102,12 @@ class Jump:
             setattr(self, key, torch.zeros_like(zero))
         self.success = zero.bool()
         self.commanded = self.xyz.clone()
+        self.interval = round(cfg.get("z_interval_s", 0) / env.step_dt)
+        self.ticks = torch.zeros_like(zero, dtype=torch.long)
+        self.applied_slot = self.ticks.clone()
+        if self.interval and hasattr(env, "max_episode_length"):
+            slots = env.max_episode_length // self.interval + 1
+            self.samples = zero.new_zeros((env.num_envs, slots, 2))
         self.counts = zero.new_zeros(3)
         self.episodes = zero.new_zeros(())
         self.base = env.sim.mj_model.body("robot/base").id
@@ -115,6 +121,18 @@ class Jump:
 
     def reset(self, env, ids):
         self.episodes += len(ids)
+        self.ticks[ids] = self.applied_slot[ids] = 0
+        if self.interval:
+            # Generate independent draws at reset, without a GPU sync on every tick.
+            self.samples[ids] = uniform_batch(
+                env,
+                ids,
+                env.steadybot_episode_counters[ids],
+                8150,
+                0.0,
+                1.0,
+                tuple(self.samples.shape[1:]),
+            )
         for key in self.buffers:
             getattr(self, key)[ids] = 0
         self.support[ids] = False
@@ -144,6 +162,34 @@ class Jump:
         )
         self.xyz[ids] = self.xyz.new_tensor([0.0, 0.0, 0.2])
 
+    def refresh_z(self):
+        slot = (self.ticks // self.interval).clamp_max(self.samples.size(1) - 1)
+        u, value = (
+            self.samples.gather(1, slot[:, None, None].expand(-1, 1, 2))
+            .squeeze(1)
+            .unbind(1)
+        )
+        z = torch.where(u < 0.35, 0.5 * value, 0.2)
+        if self.level >= 3:
+            can_jump = (self.commanded[:, :2].abs().sum(1) == 0) | (self.level == 5)
+            z = torch.where(
+                (u > 0.55) & can_jump,
+                0.51 + (0.14 if self.level == 3 else 0.49) * value,
+                z,
+            )
+        # Avoid two successive neutral holds. Complete an active jump before
+        # switching its target, including the stable landing interval.
+        previous = self.commanded[:, 2]
+        z = torch.where(
+            (previous - z).abs() < 0.001,
+            torch.where(previous < 0.25, 0.3 + 0.2 * value, 0.2 * value),
+            z,
+        )
+        due = slot > self.applied_slot
+        change = due & (self.phase == 0)
+        self.commanded[:, 2] = torch.where(change, z, previous)
+        self.applied_slot = torch.where(change, slot, self.applied_slot)
+
     def update(self, env):
         from .scenario_runtime import contact_count
 
@@ -151,6 +197,9 @@ class Jump:
         dt = env.step_dt
         self.age += dt
         if not self.manual:
+            self.ticks += 1
+            if self.interval and self.level >= 2:
+                self.refresh_z()
             self.xyz = torch.where((self.age > 0.5)[:, None], self.commanded, self.xyz)
         z = self.xyz[:, 2]
         self.height, self.goal = targets(z, self.cfg)
