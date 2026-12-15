@@ -67,6 +67,7 @@ class SteadyBotTorqueActionCfg(ActionTermCfg):
     backlash_rad: float = 0.002
     calibrated: bool = False
     mit_mode: dict | None = None
+    push_kd: float | None = None
     hip_roll_soft_limit_rad: float = 0.1396263402  # 8 deg
     hip_roll_hard_limit_rad: float = 0.1745329252  # 10 deg
 
@@ -162,6 +163,13 @@ class SteadyBotTorqueAction(ActionTerm):
             (magnitude - self.dead_zone) / (1.0 - self.dead_zone), min=0.0
         )
         self._raw_actions.copy_(action)
+        if self.cfg.push_kd is not None:
+            # One independent phase per world. Restore nominal damping as soon
+            # as the wheels clear the floor, before the flight confirmation.
+            jump = self._env.jump
+            self.mit_leg_kd.copy_(torch.where(
+                (jump.phase == 2) & (jump.air == 0), self.cfg.push_kd, 0.0
+            ))
         if not self.cfg.mit_mode:
             self._push_command()
 
@@ -269,6 +277,7 @@ class SteadyBotTorqueAction(ActionTerm):
         self._delay[:, env_ids] = 0.0
         if self.cfg.mit_mode:
             self.mit_diag[env_ids] = 0.
+            self.mit_leg_kd[env_ids] = 0.
         self._backlash_remaining[env_ids] = 0.0
         self._previous_target_sign[env_ids] = 0.0
 

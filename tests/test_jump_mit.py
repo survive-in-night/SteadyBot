@@ -505,3 +505,20 @@ def test_target_episodes_keep_commands_and_need_continuous_hold():
     assert torch.equal(m.last_success, reach)
     fall.fill_(True)
     assert not tick().any() and not m.last_success.any()
+
+
+def test_push_velocity_credit_is_bounded_and_requires_liftoff(simulation):
+    j, _, tick = simulation
+    tick(40)
+    tick(1, 0.03)
+    assert j.push_best.item() == pytest.approx(1.4)
+    partial = j.terms["takeoff"].item() * 0.02
+    assert partial == pytest.approx(0.875)
+    assert partial < CFG["weights"]["miss"]
+    tick(1, 0.03)
+    assert j.terms["takeoff"].item() == 0
+    tick(1, 0.05, 0.01)
+    tick(1, 0.06, 0.02)
+    assert j.terms["takeoff"].item() * 0.02 == pytest.approx(
+        partial + CFG["weights"]["launch"]
+    )

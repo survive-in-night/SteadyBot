@@ -127,3 +127,44 @@ def test_mit_follow_scenarios(name, tmp_path):
     snapshot = tmp_path / "training.json"
     snapshot.write_text(json.dumps(cfg))
     assert load_overlay(snapshot) == cfg
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_jump_damping_is_local_and_restored_on_clearance(device):
+    if device.startswith("cuda"):
+        import warp as wp
+        wp.init()
+    t = fixture(5, device)
+    t.dead_zone = torch.zeros((5, 1), device=device)
+    t.cfg.push_kd = .25
+    t._env.jump = SimpleNamespace(
+        phase=torch.tensor([1., 2., 2., 3., 4.], device=device),
+        air=torch.tensor([0., 0., .02, .04, 0.], device=device),
+    )
+    t._entity.data.joint_vel.fill_(1.)
+    Action.process_actions(t, torch.zeros_like(t._raw_actions))
+    Action.apply_actions(t)
+    expected = torch.tensor([-.4, -.25, -.4, -.4, -.4], device=device)
+    for i in (0, 1, 4, 5):
+        torch.testing.assert_close(t.mit_diag[:, i, 2], expected)
+    torch.testing.assert_close(t.mit_diag[:, 3, 2], torch.full_like(expected, -.25))
+    Action.reset(t, torch.tensor([1], device=device))
+    assert not t.mit_leg_kd.any()
+
+
+def test_jump_speed_only_changes_leg_motors():
+    from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+    from steadybot.training.mjlab_pipeline.config_overlay import apply_overlay
+    from steadybot.training.mjlab_pipeline.env_cfg import apply_scenario_program
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    task = "Mjlab-FollowPoint-Flat-SteadyBot"
+    cfg = load_env_cfg(task)
+    root = Path("modes/jump_mit")
+    apply_scenario_program(cfg, load_scenario_program(root / "scenario.json"))
+    apply_overlay(cfg, load_rl_cfg(task), load_overlay(root / "training.json"))
+    motor = cfg.actions["torque"]
+    assert motor.no_load_speed_rad_s == (50, 50, 85, 12, 50, 50, 85)
+    assert motor.push_kd == .25
+    assert motor.mit_mode == profile()

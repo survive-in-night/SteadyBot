@@ -42,7 +42,7 @@ def drive(
     applied: wp.array2d(dtype=float), delivered: wp.array2d(dtype=float),
     normalized: wp.array2d(dtype=float),
     voltage: float, params: wp.array2d(dtype=float), gains: wp.array2d(dtype=float),
-    diagnostic: wp.array3d(dtype=float),
+    diagnostic: wp.array3d(dtype=float), leg_kd: wp.array(dtype=float),
 ):
     world, motor = wp.tid()
     # Joint order in MuJoCo and command slots in the eight-output policy can differ.
@@ -60,8 +60,11 @@ def drive(
         diagnostic[world, motor, 0] = goal
         diagnostic[world, motor, 1] = q
         if params[motor, 2] > 0.0:
+            kd = params[motor, 3]
+            if motor != 3 and leg_kd[world] > 0.0:
+                kd = leg_kd[world]
             requested = (params[motor, 2] * gains[world, 0] * (goal - q)
-                         - params[motor, 3] * gains[world, 1] * speed)
+                         - kd * gains[world, 1] * speed)
     envelope = wp.clamp(1.0 - wp.abs(speed) / speeds[0, motor], 0.0, 1.0)
     sag = wp.clamp(battery[world, 0] * wp.where(voltage > 0.0, voltage, 1.0) - sag_factor * wp.abs(requested) / maximum, 0.0, 1.2)
     limit = maximum * envelope * sag * strength[world, 0] * thermal[world, 0]
@@ -106,8 +109,8 @@ def apply_drive(term):
             term._active_limits, term._speed_limits, term.battery_scale, term.strength_scale,
             term.thermal_scale, term.response_time_scale, term._previous_target_sign,
             term._backlash_remaining, term._applied_torque, term._delivered_torque, term._applied_normalized)]
-        term._mit_arrays = ([wp.from_torch(x) for x in (term.mit_params, term.mit_gains, term.mit_diag)]
-                            if cfg.mit_mode else [None, None, None])
+        term._mit_arrays = ([wp.from_torch(x) for x in (term.mit_params, term.mit_gains, term.mit_diag, term.mit_leg_kd)]
+                            if cfg.mit_mode else [None, None, None, None])
     arrays = term._drive_arrays
     cursor = (term._delay_index - 1 - cfg.delay_steps) % term._delay.shape[0]
     wp.launch(drive, dim=term._applied_torque.shape, inputs=[

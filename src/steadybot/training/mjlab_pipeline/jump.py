@@ -85,6 +85,16 @@ def configure(cfg, agent):
     from functools import partial
 
     params = cfg.commands["motion"].scenario_program["jump"]
+    if "leg_speed_rad_s" in params:
+        torque = cfg.actions["torque"]
+        speed = params["leg_speed_rad_s"]
+        torque.no_load_speed_rad_s = tuple(
+            speed if name.endswith(("_hip_joint", "_knee_joint")) else limit
+            for name, limit in zip(
+                torque.actuator_names, torque.no_load_speed_rad_s, strict=True
+            )
+        )
+        torque.push_kd = params["push_kd"]
     robot.spec_fn = partial(
         centered_spec, params.get("link_m", 0.1), params["heights_m"][1]
     )
@@ -390,7 +400,13 @@ class Jump:
         depth = ((normal - self.actual) / (normal - low)).clamp(0, 1)
         prepare = (depth - self.depth).clamp_min(0) * preload * both * upright
         self.depth += prepare
-        thrust = (self.vz.clamp(0, 1.0) - self.push_best).clamp_min(0) * push * upright
+        thrust = (
+            (
+                self.vz.clamp(0, self.cfg.get("push_speed_m_s", 1.0)) - self.push_best
+            ).clamp_min(0)
+            * push
+            * upright
+        )
         # A failed attempt cannot turn repeated bobbing into net credit.
         # Reserve the final half of thrust credit for actual liftoff.
         self.push_best += thrust

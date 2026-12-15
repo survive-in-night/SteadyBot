@@ -251,13 +251,19 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         if (document.get("id") != "jump-mit-v1" or not isinstance(j, dict)
                 or type(j.get("z_interval_s",20)) not in (int,float)
                 or not 1 <= j.get("z_interval_s",20) <= 3600
-                or set(j) - {"link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix"} != {"heights_m", "peak_m", "settle_s"}
+                or set(j) - {"link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s"} != {"heights_m", "peak_m", "settle_s"}
                 or j.get("link_m", .1) not in (.1, .12, .14)
                 or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
                 or any(not isinstance(j[k], list) or len(j[k]) != n
                        or not all(type(v) in (float, int) and 0 < v <= .25 for v in j[k])
                        or sorted(set(j[k])) != j[k] for k, n in (("heights_m",3),("peak_m",2)))):
             raise ScenarioValidationError("Invalid Jump MIT parameters")
+        drive_keys = ("leg_speed_rad_s", "push_kd", "push_speed_m_s")
+        if any(k in j for k in drive_keys) and not all(
+            type(j.get(k)) in (int, float) and math.isfinite(j[k]) and j[k] > 0
+            for k in drive_keys
+        ):
+            raise ScenarioValidationError("Invalid Jump MIT push parameters")
         if "stand_tilt_deg" in j:
             limits = j["stand_tilt_deg"]
             if (not isinstance(limits, list) or len(limits) != 2

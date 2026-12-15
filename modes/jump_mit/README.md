@@ -66,6 +66,20 @@ requires 0.3 seconds of stable support. The curriculum progresses from stance
 to height tracking, low jumps, variable heights and jumping in motion.
 Promotion depends on success and may take longer than one experiment.
 
+## Leg response during a jump
+
+The simulation uses a no-load speed of 50 rad/s for hips and knees.
+Wheel and hip-roll limits remain 85 and 12 rad/s. Nominal Kp stays at 12.
+Kd drops from 0.4 to 0.25 during push-off and returns to 0.4 on the first
+control sample with both wheels clear, or when the push ends. Per-world
+gain randomization still applies. These are uncalibrated simulation values.
+
+In `scenario.json`, `jump.weights.push` pays 1.25 per m/s of new peak
+upward COM speed up to `jump.push_speed_m_s` (1.4 m/s). Half is reserved
+for confirmed liftoff. Without liftoff at most 0.875 is earned before
+the missed-attempt penalty of 1.0. Earlier scenarios without these settings
+retain their original speed limits, damping and reward cap.
+
 ## Skill retention
 
 The initial reset probabilities in `jump.mix.percent` follow this order.
