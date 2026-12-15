@@ -53,7 +53,13 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         self.alg.staged_pursuit = bool((program or {}).get("group_weights"))
         # Within a rollout this actor starts each new episode with zero valid
         # context. Only the initial context of each world is needed for replay.
-        self.alg.replay_initial_context = (program or {}).get("adaptive_reach_rewards") in ("hold_v3", "return_v4")
+        # Moving targets use the same recurrent state as ReachPoint. Keeping
+        # every step's state costs 24.2 GiB at 96 steps and 16,384 worlds.
+        terrain_pursuit = (
+            self.alg.staged_pursuit and "terrain_seed" in program
+            and hasattr(self.alg.actor, "replay_worlds") and not self.alg.critic.is_recurrent
+        )
+        self.alg.replay_initial_context = terrain_pursuit or (program or {}).get("adaptive_reach_rewards") in ("hold_v3", "return_v4")
         replay = os.getenv("STEADYBOT_PPO_REPLAY", "graph")
         if (self.alg.replay_initial_context and self.alg.staged_pursuit
                 and hasattr(self.alg.actor, "replay_worlds") and not self.alg.critic.is_recurrent
