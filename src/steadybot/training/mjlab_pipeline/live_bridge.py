@@ -439,6 +439,8 @@ class LiveTrainingBridge:
                 *(v.expand_as(jump.age) for v in jump.dashboard.unbind()),
                 jump.yaw_avg, jump.speed_avg, jump.terms["spin"]*self.env.step_dt,
                 jump.terms["drift"]*self.env.step_dt, jump.quiet,
+                -jump.roll_cost*self.env.step_dt, -jump.pitch_cost*self.env.step_dt,
+                jump.posture_credit,
             ),1)[ids]
         if hasattr(self.env, "pursuit"):
             path = self.env.pursuit

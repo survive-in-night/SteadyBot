@@ -847,6 +847,9 @@ class ViserLiveViewer:
                 status = "Moving command" if j[3] > 1e-5 else ("Still" if j[39] else "Not still")
                 signals += (f"<p><b>{status}</b> | XY speed {j[36]:.3f} m/s | Yaw {j[35]:+.2f} rad/s<br>"
                             f"Spin/step {j[37]:+.4f} | Drift/step {j[38]:+.4f}</p>")
+            if len(j) >= 43:
+                signals += (f"<p>Roll/step {j[40]:+.5f} | Pitch/step {j[41]:+.5f}<br>"
+                            f"Posture credit {j[42]:.1%}</p>")
         if "body_roll_deg" in frame:
             signals += (f"<p>Body roll {frame['body_roll_deg'][selected]:+.1f}° | "
                         f"Pitch {frame['body_pitch_deg'][selected]:+.1f}°<br>"

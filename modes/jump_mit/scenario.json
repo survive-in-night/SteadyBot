@@ -105,7 +105,7 @@
     "link_m": 0.14,
     "heights_m": [
       0.151,
-      0.215,
+      0.200,
       0.242
     ],
     "peak_m": [
@@ -128,6 +128,11 @@
       "landing": 3,
       "miss": 1,
       "idle": 1.5,
+      "stand_spin": 3.0,
+      "stand_drift": 3.0,
+      "stand_roll": 15.0,
+      "stand_pitch": 12.0,
+      "stand_credit_power": 3.0,
       "spin": 1.5,
       "drift": 1.0,
       "fall": 8

@@ -29,6 +29,9 @@ def test_independent_commands():
 def test_mounts_and_pose_clearance(length):
     old = get_steadybot_spec().compile()
     m = jump.centered_spec(length).compile()
+    assert m.body("base").pos[2] == pytest.approx(
+        {0.1: 0.15356, 0.12: 0.17927, 0.14: 0.200}[length]
+    )
     np.testing.assert_allclose(m.body_mass, old.body_mass)
     np.testing.assert_allclose(m.jnt_range, old.jnt_range)
     d = mj.MjData(m)
@@ -224,7 +227,7 @@ def test_draws_follow_mix_and_use_independent_z():
 
 def test_ignored_jump_and_missed_attempt_cannot_farm_stance(simulation):
     j, robot, tick = simulation
-    robot.root_link_pos_w[:, 2] = 0.215
+    robot.root_link_pos_w[:, 2] = 0.200
     tick(30, gap=0.01)
     assert j.attempts.item() == 0
     assert sum(j.terms.values()).item() == pytest.approx(-1.5)
@@ -241,9 +244,9 @@ def test_ignored_jump_and_missed_attempt_cannot_farm_stance(simulation):
 def test_crouch_has_smooth_reference_and_single_bonus(simulation):
     j, robot, tick = simulation
     j.xyz.zero_()
-    j.old_height.fill_(0.215)
+    j.old_height.fill_(0.200)
     tick(15)
-    assert j.height.item() == pytest.approx(0.183)
+    assert j.height.item() == pytest.approx(0.1755)
     assert j.terms["wobble"].item() == 0
     robot.root_link_pos_w[:, 2] = 0.151
     credit = 0.0
@@ -296,7 +299,7 @@ def test_best_skills_preserves_better_checkpoint(tmp_path):
 def test_rotating_in_place_does_not_count_as_standing(simulation):
     j, robot, tick = simulation
     j.xyz[:, 2] = 0.2
-    robot.root_link_pos_w[:, 2] = 0.215
+    robot.root_link_pos_w[:, 2] = 0.200
     robot.root_link_ang_vel_w[:, 2] = 3.74
     tick(100)
     assert not j.quiet.item() and not j.reached.item()
@@ -325,3 +328,59 @@ def test_world_direction_is_aligned_after_quarter_turn(simulation):
     robot.heading_w.fill_(np.pi / 2)
     tick(1)
     torch.testing.assert_close(j.xyz[0], torch.tensor([0.5, 0.0, 0.2]))
+
+
+def test_neutral_height_and_interpolation():
+    heights, _ = jump.targets(torch.tensor([0.0, 0.1, 0.2, 0.3, 0.5]), CFG)
+    assert heights.tolist() == pytest.approx([0.151, 0.1755, 0.2, 0.214, 0.242])
+    assert jump.centered_spec(0.14, 0.215).compile().body("base").pos[
+        2
+    ] == pytest.approx(0.215)
+
+
+def test_drift_outweighs_perfect_height(simulation):
+    j, robot, tick = simulation
+    robot.root_link_pos_w[:, 2] = 0.2
+    j.xyz[:, 2] = 0.2
+    robot.root_link_lin_vel_w[:, 0] = 0.27
+    tick(120)
+    assert sum(j.terms.values()).item() < 0
+    assert j.posture_credit.item() == pytest.approx(0.6**3, abs=0.0001)
+    j.xyz[:, 0] = 0.27
+    tick(1)
+    assert j.posture_credit.item() == 1 and j.terms["drift"].item() == 0
+
+
+@pytest.mark.parametrize(
+    "x,z,roll,pitch,spin",
+    [
+        (0.0, 0.2, 15, 12, 3),
+        (0.0, 0.0, 15, 12, 3),
+        (0.0, 0.5, 15, 12, 3),
+        (0.3, 0.2, 6, 2, 1.5),
+        (0.0, 0.8, 6, 2, 1.5),
+    ],
+)
+def test_penalty_depends_on_request(simulation, x, z, roll, pitch, spin):
+    j, robot, tick = simulation
+    j.xyz[0] = torch.tensor([x, 0.0, z])
+    robot.root_link_ang_vel_w[:, 2] = 0.7
+    robot.projected_gravity_b[0] = torch.tensor([0.1, 0.2, -(0.95**0.5)])
+    tick(100)
+    assert j.roll_cost.item() == pytest.approx(0.04 * roll)
+    assert j.pitch_cost.item() == pytest.approx(0.01 * pitch)
+    assert j.terms["spin"].item() == pytest.approx(-spin / 2, abs=0.001)
+
+
+def test_new_height_resets_posture_history_only():
+    from steadybot.training.mjlab_pipeline.jump_skills import Skills
+
+    previous = Skills()
+    previous.level = 3
+    previous.observe([95] * 7, [100] * 7)
+    restored = Skills()
+    restored.restore(vars(previous), True)
+    assert restored.rates == [-1.0, -1.0, -1.0, 0.95, -1.0, 0.95, 0.95]
+    assert restored.level == 3 and restored.streak == 0
+    restored.restore(vars(previous), False)
+    assert vars(restored) == vars(previous)

@@ -21,6 +21,16 @@ class Skills:
         self.boost = [0.0] * 5
         self.streak = 0
 
+    def restore(self, state, heights_changed):
+        # Keep unrelated history and the current stage across a posture recalibration.
+        self.level = state["level"]
+        self.streak = 0 if heights_changed else state["streak"]
+        for key in ("rates", "best", "previous", "boost"):
+            values = getattr(self, key)
+            for i, value in enumerate(state[key]):
+                if not heights_changed or SKILLS[i] in ("drive", "landing", "accuracy"):
+                    values[i] = value
+
     def mix(self):
         weights = list(MIX[self.level - 1])
         available = max(0, sum(weights[4:]) - 10)
@@ -82,6 +92,12 @@ WEIGHTS = {
     "miss": 1,
     "idle": 1.5,
     "fall": 8,
+    # Defaults reproduce the rewards in older saved scenarios.
+    "stand_spin": 1.5,
+    "stand_drift": 1.0,
+    "stand_roll": 6.0,
+    "stand_pitch": 2.0,
+    "stand_credit_power": 1.0,
     "spin": 1.5,
     "drift": 1.0,
 }

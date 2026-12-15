@@ -2,7 +2,7 @@
 
 Jump uses the existing spatial actor, a flat floor and a separate geometry
 version called `center55-140` with 140 mm thighs and shins. The two hip carriers move from −5 mm to +50 mm in
-the base frame. The nominal base origin is 215 mm above the floor.
+the base frame. The nominal base origin is 200 mm above the floor.
 The original robot remains the default for other checkpoints.
 
 ## Train
@@ -53,7 +53,7 @@ to request repeated jumps. Returning the command to neutral cancels preparation.
 | Z | Command |
 |---|---|
 | 0 | Crouch to 151 mm base height |
-| 0.2 | Neutral stance at 215 mm |
+| 0.2 | Neutral stance at 200 mm |
 | 0.5 | Extend to 242 mm |
 | Above 0.5 through 1 | Target a 10–100 mm rise of the centre of mass |
 
@@ -85,7 +85,9 @@ most 0.25 rad/s. A surviving robot can still fail this check.
 The 0.2 s filters allow small balancing corrections. With zero XY the spin
 cost starts above 0.15 rad/s and drift above 0.05 m/s. During travel, turning
 toward the requested bearing gets up to 1.3 rad/s additional allowance.
-Both costs reduce posture credit. The explicit spin penalty pauses in flight.
+At zero XY and Z up to 0.5, the stand weights in `scenario.json` set spin
+and drift costs to 3 each, roll to 15 and pitch to 12. Remaining posture
+credit is cubed. Drive and jump requests retain their original weights. The explicit spin penalty pauses in flight.
 Viser shows the filtered values and the costs per step. On the first resume
 from a checkpoint without these costs the old mastery rates are discarded
 because their definition of standing did not include stillness.

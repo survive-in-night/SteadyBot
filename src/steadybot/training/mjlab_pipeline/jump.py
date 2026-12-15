@@ -30,7 +30,7 @@ def stance_angles(link_m, height):
     return hip, -2 * hip
 
 
-def centered_spec(link_m=0.1):
+def centered_spec(link_m=0.1, normal_height=None):
     from .robot import get_steadybot_spec
 
     spec = get_steadybot_spec()
@@ -45,7 +45,9 @@ def centered_spec(link_m=0.1):
                 spec.geom(f"{side}_{part}_link_geom").fromto[5] = -link_m
             spec.body(side + "_lower_leg").pos[2] = -link_m
             spec.body(side + "_wheel").pos[2] = -link_m
-    spec.body("base").pos[2] = {0.1: 0.15356, 0.12: 0.17927, 0.14: 0.215}[link_m]
+    if normal_height is None:
+        normal_height = {0.1: 0.15356, 0.12: 0.17927, 0.14: 0.200}[link_m]
+    spec.body("base").pos[2] = normal_height
     return spec
 
 
@@ -75,7 +77,9 @@ def configure(cfg, agent):
     from functools import partial
 
     params = cfg.commands["motion"].scenario_program["jump"]
-    robot.spec_fn = partial(centered_spec, params.get("link_m", 0.1))
+    robot.spec_fn = partial(
+        centered_spec, params.get("link_m", 0.1), params["heights_m"][1]
+    )
     robot.init_state.pos = (0.0, 0.0, params["heights_m"][1])
     if params.get("link_m") == 0.14:
         hip, knee = stance_angles(0.14, params["heights_m"][1])
@@ -429,7 +433,18 @@ class Jump:
         posture = ~want & (self.phase == 0)
         # Withhold passive credit for circling or driving through a stop command.
         credit = (1 - spin) * (1 - drift) * posture
-        tilt = 6 * gravity[:, 1].square() + 2 * gravity[:, 0].square()
+        # Select by command, never by actual speed. Driving away cannot disable the cost.
+        stationary = posture & (self.xyz[:, :2].norm(dim=1) <= 1e-5)
+        credit = torch.where(stationary, credit.pow(w["stand_credit_power"]), credit)
+        self.posture_credit = credit.masked_fill(fall, 0.0)
+        self.roll_cost = (
+            torch.where(stationary, w["stand_roll"], 6.0) * gravity[:, 1].square()
+        )
+        self.pitch_cost = (
+            torch.where(stationary, w["stand_pitch"], 2.0) * gravity[:, 0].square()
+        )
+        self.roll_cost.masked_fill_(fall, 0.0)
+        self.pitch_cost.masked_fill_(fall, 0.0)
         wobble = (self.vz.abs() / 0.3).square().clamp_max(1)
         # Reward manager integrates rates once. Event bonuses are divided by dt.
         self.terms = dict(
@@ -456,7 +471,7 @@ class Jump:
             landing=landed
             * (w["landing"] + w["soft"] / (1 + self.impact.square()))
             / dt,
-            level=w["level"] * credit - tilt,
+            level=w["level"] * credit - self.roll_cost - self.pitch_cost,
             travel=w["travel"]
             * torch.exp(
                 -tracking / torch.where(self.xyz[:, :2].norm(dim=1) > 0, 0.16, 0.01)
@@ -465,8 +480,10 @@ class Jump:
             - tracking.clamp_max(1) * want * (self.xyz[:, :2].norm(dim=1) > 0),
             effort=-0.01 * torque.square().mean(1)
             - 0.04 * (action - env.action_manager.prev_action).square().mean(1),
-            spin=-w["spin"] * spin * ~flying,
-            drift=-w["drift"] * drift * posture,
+            spin=-torch.where(stationary, w["stand_spin"], w["spin"]) * spin * ~flying,
+            drift=-torch.where(stationary, w["stand_drift"], w["drift"])
+            * drift
+            * posture,
             failure=-fall.float() * w["fall"] / dt,
         )
         for key in TERMS[:-1]:

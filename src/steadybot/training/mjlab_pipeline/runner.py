@@ -352,7 +352,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             jump.level = meta.get("jump_level", 1)
             # Survival-only scores cannot seed the stationary-hold thresholds.
             if load_cfg is None and "jump_skills" in meta and "spin" in meta["jump"].get("weights", {}):
-                vars(jump.skills).update(meta["jump_skills"])
+                jump.skills.restore(meta["jump_skills"], meta["jump"]["heights_m"] != self.jump["heights_m"])
         if load_cfg is not None:
             del saved
         if load_cfg is None:

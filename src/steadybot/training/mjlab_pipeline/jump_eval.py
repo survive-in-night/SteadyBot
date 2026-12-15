@@ -63,6 +63,7 @@ def evaluate(checkpoint, updates=None):
         )
         stable, held = torch.zeros(2, 128, device=env.device)
         turn, speed, quiet = torch.zeros(3, 128, device=env.device)
+        height, roll, pitch = torch.zeros(3, 128, device=env.device)
         for t in range(250):
             if t == 25:
                 j.slot_age.zero_()
@@ -82,6 +83,10 @@ def evaluate(checkpoint, updates=None):
                 turn += j.yaw_avg.abs() * alive
                 speed += j.xy_speed * alive
                 quiet += j.quiet * alive
+                height += j.actual * alive
+                g = env.scene["robot"].data.projected_gravity_b
+                roll += torch.rad2deg(torch.atan2(g[:, 1], -g[:, 2])).abs() * alive
+                pitch += torch.rad2deg(g[:, 0].clamp(-1, 1).asin()).abs() * alive
                 error += (j.actual - j.height).abs() * alive
                 forward += env.scene["robot"].data.root_link_lin_vel_b[:, 0] * alive
         for i, (x, z) in enumerate(cases):
@@ -95,6 +100,9 @@ def evaluate(checkpoint, updates=None):
                 xy_speed_m_s=(speed[s].sum() / steps).item(),
                 quiet_fraction=(quiet[s].sum() / steps).item(),
                 forward_m_s=(forward[s].sum() / steps).item(),
+                base_height_m=(height[s].sum() / steps).item(),
+                abs_roll_deg=(roll[s].sum() / steps).item(),
+                abs_pitch_deg=(pitch[s].sum() / steps).item(),
                 height_mae_m=(error[s].sum() / steps).item(),
                 takeoff=lifts[s].mean().item(),
                 mean_peak_m=peak[s].mean().item(),
@@ -210,6 +218,22 @@ def compare(folder):
             lines.append(
                 f"| {f.stem.split('_')[-1]} | {low['height_held']:.1%} | {data['x0.0_z0.5']['height_held']:.1%} | {low['return']:.1%} | {stable:.1%} |"
                 f" {stand.get('xy_speed_m_s', float('nan')):.3f} | {stand.get('abs_yaw_rad_s', float('nan')):.3f} | {stand.get('quiet_fraction', float('nan')):.1%} |"
+            )
+    lines.extend(
+        [
+            "",
+            "| Updates | Stand height mm | Height MAE mm | Abs roll deg | Abs pitch deg | Stand held |",
+            "|---|---|---|---|---|---|",
+        ]
+    )
+    for f in sorted(
+        folder.glob("model_[0-9]*.json"), key=lambda x: int(x.stem.split("_")[-1])
+    ):
+        stand = json.loads(f.read_text())["x0.0_z0.2"]
+        if "base_height_m" in stand:
+            lines.append(
+                f"| {f.stem.split('_')[-1]} | {1000 * stand['base_height_m']:.1f} | {1000 * stand['height_mae_m']:.1f} | "
+                f"{stand['abs_roll_deg']:.2f} | {stand['abs_pitch_deg']:.2f} | {stand['height_held']:.1%} |"
             )
     (folder / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
