@@ -82,7 +82,7 @@ Drive directions stay fixed in world coordinates as the robot turns.
 Drive commands turn inward beyond 23 m on the 56 m square floor. The smaller
 floor restored reliable wheel support in the 128-start contact test. An active jump
 finishes before the next target takes effect. Manual and evaluation commands
-stay under user or evaluator control. PPO uses a fixed learning rate of 2.5e-6.
+stay under user or evaluator control. PPO uses a fixed learning rate of 3e-6.
 
 ## Try a checkpoint
 

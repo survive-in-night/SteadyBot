@@ -4,7 +4,7 @@
     "episode_length_s": 65
   },
   "ppo": {
-    "learning_rate": 0.0000025,
+    "learning_rate": 0.000003,
     "max_iterations": 1000
   }
 }
