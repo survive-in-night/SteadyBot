@@ -424,6 +424,17 @@ class LiveTrainingBridge:
             fields["finished_phase"] = self.env.steadybot_finished_phase[ids]
             fields["finished_scenario"] = self.env.steadybot_finished_scenario[ids]
         fields["last_outcome"] = getattr(self.env, "last_episode_outcome", torch.zeros_like(counters))[ids]
+        if hasattr(self.env, "jump"):
+            jump = self.env.jump
+            # One compact row per sampled world; global counts stay on device.
+            stats = jump.total
+            fields["jump_data"] = torch.stack((
+                *jump.xyz.unbind(1), jump.xyz[:,:2].norm(dim=1), jump.actual, jump.height,
+                jump.phase, jump.vz, jump.flight, jump.peak, jump.goal, jump.left, jump.right,
+                *(jump.terms[k]*self.env.step_dt for k in ("takeoff","apex","landing")),
+                (stats[0]/stats[1].clamp_min(1)).expand_as(jump.age),
+                (stats[2]/jump.episodes.clamp_min(1)).expand_as(jump.age),
+            ),1)[ids]
         if hasattr(self.env, "pursuit"):
             path = self.env.pursuit
             if hasattr(path, "stages"):

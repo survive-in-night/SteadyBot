@@ -294,6 +294,12 @@ def live(args, world, script, limit, flags):
             if auto and "camera" in script:
                 view = list(script["camera"](t))
             keys = pg.key.get_pressed()
+            if getattr(world, "jump", False):
+                if keys[pg.K_UP] or keys[pg.K_DOWN]:
+                    world.z = round(float(np.clip(world.z+.02*(keys[pg.K_UP]-keys[pg.K_DOWN]),0,1)),2)
+                if keys[pg.K_HOME]:
+                    world.z = .2
+                pg.display.set_caption(f"Jump MIT | WASD drive | Up/Down Z {world.z:.2f} | Home neutral | Space pause")
             if script:
                 cmd = script_vector(script, t)
             elif not args.demo and pg.mouse.get_pressed()[0]:

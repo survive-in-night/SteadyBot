@@ -245,7 +245,16 @@ def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
 def load_scenario_program(path: Path) -> ScenarioProgram:
     path = path.resolve()
     document = _load_inherited(path, set())
-    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m", "adaptive_reach_rewards", "far_speed_reward_boost", "terrain_seed"}, "document")
+    _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m", "adaptive_reach_rewards", "far_speed_reward_boost", "terrain_seed", "jump"}, "document")
+    if "jump" in document or document.get("id") == "jump-mit-v1":
+        j = document.get("jump")
+        if (document.get("id") != "jump-mit-v1" or not isinstance(j, dict)
+                or set(j) != {"heights_m", "peak_m", "settle_s"}
+                or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
+                or any(not isinstance(j[k], list) or len(j[k]) != n
+                       or not all(type(v) in (float, int) and 0 < v <= .25 for v in j[k])
+                       or sorted(set(j[k])) != j[k] for k, n in (("heights_m",3),("peak_m",2)))):
+            raise ScenarioValidationError("Invalid Jump MIT parameters")
     if "terrain_seed" in document:
         moving = ("stationary_target" not in document and document.get("id") == "follow-point-v1"
                   and {"pursuit_recovery", "group_weights"} <= document.keys())

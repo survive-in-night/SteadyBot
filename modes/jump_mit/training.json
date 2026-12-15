@@ -1,0 +1,10 @@
+{
+  "extends": "../follow_point_terrain/training_mit.json",
+  "environment": {
+    "episode_length_s": 12
+  },
+  "ppo": {
+    "learning_rate": 0.000005,
+    "max_iterations": 500
+  }
+}

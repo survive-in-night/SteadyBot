@@ -44,6 +44,9 @@ def _with_mit_output(base, infos):
                 self.register_buffer(key, torch.tensor(values + [0.], dtype=torch.float32))
 
         def forward(self, observation, *memory):
+            if infos.get("jump"):
+                from .jump import bound_xyz
+                observation = torch.cat((observation[..., :-3],bound_xyz(observation[..., -3:])), -1)
             result = self.base(observation, *memory)
             action = result[0] if memory else result
             dead = cfg["dead_zone"]
@@ -253,5 +256,9 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
                     quantization=quantization, model_bytes=output.stat().st_size,
                     parity_seed=seed, parity_max_abs_error=error)
     _describe_mit(manifest, saved["infos"])
+    if saved["infos"].get("jump"):
+        manifest.update(geometry="center55", jump=saved["infos"]["jump"],
+                        travel_direction_xyz=dict(xy_max_norm=1., z_range=[0.,1.], neutral=.2,
+                                                  jump_above=.5, independent_z=True))
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"onnx":str(output), **manifest}

@@ -268,6 +268,9 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
         env_cfg.rewards["failure_termination"].params["coefficients"] = (-1.,)
         for name in scenario_program["group_weights"]:
             env_cfg.rewards[name] = RewardTermCfg(func=reward_group, weight=1., params={"name":name})
+    if scenario_program and "jump" in scenario_program:
+        from .jump import configure
+        configure(env_cfg, agent_cfg)
     if scenario_program and "ppo_passes" in scenario_program:
         objectives = scenario_program["ppo_objectives"]
         active_terms = {name for name, cfg in env_cfg.rewards.items() if cfg.weight}
@@ -288,6 +291,6 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
             if "travel_direction_xyz" not in group.terms:
                 raise ValueError("direction_only requires a spatial policy with travel_direction_xyz")
             group.terms.pop("command")
-            group.terms.pop("target_features")
+            group.terms.pop("target_features", None)
     env_cfg.commands["motion"].policy_compute = overlay.get("compute", {})
     return adaptive

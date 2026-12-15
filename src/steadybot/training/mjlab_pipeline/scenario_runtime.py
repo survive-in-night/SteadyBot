@@ -591,6 +591,11 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
                 from .pursuit_stages import PursuitStages
                 env.pursuit.stages = PursuitStages(env, program_document["group_weights"], program_document.get("leg_posture"), program_document.get("vary_early_routes", False), program_document.get("adaptive_reach_rewards", False), far_speed_reward_boost=program_document.get("far_speed_reward_boost", 0.))
         env.pursuit.reset(env, ids, positions, orientations)
+    if "jump" in program_document:
+        from .jump import Jump
+        if not hasattr(env, "jump"):
+            env.jump = Jump(env, program_document["jump"])
+        env.jump.reset(env, ids)
     reset_traveled_distance(env, ids, positions)
 
 
@@ -947,6 +952,8 @@ def reset_phase_counters(env, world_ids: torch.Tensor, program_document: dict[st
 
 
 def scenario_termination(env, program_document: dict[str, Any]) -> torch.Tensor:
+    if hasattr(env, "jump"):
+        return env.jump.update(env)
     if hasattr(env, "pursuit"):
         path = env.pursuit
         time = path.refresh(env)
@@ -987,6 +994,8 @@ def phase_timeout(env, program_document: dict) -> torch.Tensor:
 
 
 def scenario_success(env, program_document: dict[str, Any]) -> torch.Tensor:
+    if hasattr(env, "jump"):
+        return env.jump.success.float()
     result = torch.zeros(env.num_envs, device=env.device)
     for index, scenario in enumerate(_runtime_scenarios(program_document)):
         result = torch.where(

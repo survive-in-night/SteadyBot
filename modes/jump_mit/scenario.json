@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "family": "drive",
+  "scenarios": [
+    {
+      "id": "jump",
+      "weight": 1,
+      "topology": [
+        {
+          "id": "floor",
+          "type": "box",
+          "position": [
+            0,
+            0,
+            -0.05
+          ],
+          "size": [
+            28,
+            28,
+            0.05
+          ],
+          "friction": [
+            0.7,
+            1.0,
+            1.4
+          ]
+        }
+      ],
+      "spawn": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation_deg": [
+          0,
+          0,
+          [
+            -180,
+            0,
+            180
+          ]
+        ],
+        "linear_velocity": [
+          0,
+          0,
+          0
+        ],
+        "angular_velocity": [
+          0,
+          0,
+          0
+        ],
+        "ground_on": "floor"
+      },
+      "phases": [
+        {
+          "id": "control",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "timer",
+            "value": 12
+          }
+        }
+      ],
+      "rewards": {
+        "action_rate": -0.01
+      },
+      "success": {
+        "operator": "course_complete"
+      },
+      "termination": {
+        "operator": "all",
+        "conditions": [
+          {
+            "operator": "timer",
+            "value": 1.5
+          },
+          {
+            "operator": "fallen",
+            "max": 1.134
+          }
+        ]
+      }
+    }
+  ],
+  "curriculum": {
+    "operator": "success",
+    "promote": 0.8,
+    "demote": 0.45
+  },
+  "randomization": {
+    "difficulty": [
+      0.15,
+      1.0
+    ]
+  },
+  "id": "jump-mit-v1",
+  "jump": {
+    "heights_m": [
+      0.115,
+      0.15356,
+      0.18
+    ],
+    "peak_m": [
+      0.01,
+      0.1
+    ],
+    "settle_s": 0.3
+  },
+  "collapse_dwell_s": 0.14
+}

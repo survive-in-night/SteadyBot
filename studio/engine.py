@@ -74,8 +74,11 @@ class World:
                 program = load_scenario_program(path)
         apply_scenario_program(cfg, program)
         apply_overlay(cfg, agent, load_overlay(folder / "training.json"))
-        cfg.scene.entities["robot"].spec_fn = profile.spec
-        cfg.scene.entities["robot"].init_state.pos = tuple(physical.body("base").pos)
+        self.jump = "jump" in program.document
+        self.z = .2
+        if not self.jump:
+            cfg.scene.entities["robot"].spec_fn = profile.spec
+            cfg.scene.entities["robot"].init_state.pos = tuple(physical.body("base").pos)
         cfg.scene.num_envs = 1
         cfg.seed = seed
         self.steer = list(cfg.observations["actor"].terms)[-1] == "travel_direction_xyz"
@@ -104,6 +107,12 @@ class World:
                 x, y = map(float, command)
                 c, s = yaw.cos(), yaw.sin()
                 local = torch.stack((x * c + y * s, y * c - x * s, yaw * 0))
+                if self.jump:
+                    from steadybot.training.mjlab_pipeline.jump import bound_xyz
+                    local[2] = self.z
+                    local = bound_xyz(local)
+                    self.env.jump.manual = True
+                    self.env.jump.xyz[0] = local
                 self.obs["actor"][0, -3:] = local
             else:
                 local = d.qvel[0, :3] * 0

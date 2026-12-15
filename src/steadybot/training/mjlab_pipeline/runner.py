@@ -50,13 +50,14 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             configure_precision(self.alg.actor, **self.compute)
             configure_precision(self.alg.critic, precision=self.compute.get("precision", "fp32"))
             print("Policy compute", self.compute)
-        self.alg.staged_pursuit = bool((program or {}).get("group_weights"))
+        self.jump = (program or {}).get("jump")
+        self.alg.staged_pursuit = bool(self.jump) or bool((program or {}).get("group_weights"))
         # Within a rollout this actor starts each new episode with zero valid
         # context. Only the initial context of each world is needed for replay.
         # Moving targets use the same recurrent state as ReachPoint. Keeping
         # every step's state costs 24.2 GiB at 96 steps and 16,384 worlds.
         terrain_pursuit = (
-            self.alg.staged_pursuit and "terrain_seed" in program
+            self.alg.staged_pursuit and ("terrain_seed" in program or self.jump is not None)
             and hasattr(self.alg.actor, "replay_worlds") and not self.alg.critic.is_recurrent
         )
         self.alg.replay_initial_context = terrain_pursuit or (program or {}).get("adaptive_reach_rewards") in ("hold_v3", "return_v4")
@@ -123,6 +124,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 self.live_bridge.ppo_update_ms = (time.perf_counter() - started) * 1000.0
             result["learning_rate"] = float(self.alg.optimizer.param_groups[0]["lr"])
             stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
+            if self.jump:
+                jump = self._steadybot_training_env.unwrapped.jump
+                result["jump_stage"] = jump.level
+                result["jump_success"] = (jump.total[0]/jump.total[1].clamp_min(1)).item()
             if stages is not None and stages.adaptive_reach:
                 result["reach_speed_mix"] = stages.mix
                 result["reach_useful_start_rate"] = stages.start_rate
@@ -207,6 +212,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             checkpoint_infos["pursuit_curriculum"] = (stages.level, list(map(int, stages.window)), stages.streak)
             if stages.adaptive_reach:
                 checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, list(map(int, stages.mastery_window)))
+        if self.jump:
+            checkpoint_infos.update(jump=self.jump, geometry="center55", jump_level=self._steadybot_training_env.unwrapped.jump.level)
         checkpoint_infos.update({
             "steadybot_checkpoint_schema": 2,
             "mit_mode": self.mit_mode,
@@ -234,6 +241,24 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         shutil.copyfile(checkpoint, temporary)
         os.replace(temporary, latest)
         iteration = self.current_learning_iteration
+        if (self.jump and iteration in (0,100,250,499)
+                and (checkpoint.parent/"provenance.json").is_file()
+                and getattr(self,"_jump_eval",None) != iteration):
+            self._jump_eval = iteration
+            output = checkpoint.parent/"evaluations"
+            output.mkdir(exist_ok=True)
+            clean = {k:v for k,v in os.environ.items() if not k.startswith("STEADYBOT_LIVE")
+                     and k != "STEADYBOT_INITIALIZE_ACTOR"}
+            if self.live_bridge:
+                self.live_bridge.set_evaluating(True)
+            with (output/f"{iteration}.log").open("w") as stream:
+                result = subprocess.run(
+                    [sys.executable,"-m","steadybot.training.mjlab_pipeline.jump_eval",str(checkpoint)],
+                    env=clean,stdout=stream,stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            if self.live_bridge:
+                self.live_bridge.set_evaluating(False)
+            print(f"[Jump evaluation] iteration={iteration} exit={result.returncode}",flush=True)
         if self.terrain:
             if ((checkpoint.parent / "provenance.json").is_file()
                     and (iteration % 250 == 0 or iteration == 4999)
@@ -291,6 +316,19 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         from .mit import check_mode
         saved = torch.load(path, map_location="cpu", weights_only=False)
         check_mode(saved, self.mit_mode)
+        meta = saved.get("infos", {})
+        transfer = bool(self.jump) and not meta.get("jump") and load_cfg == {"actor": True}
+        if bool(self.jump) != bool(meta.get("jump")) and not transfer:
+            raise ValueError("Jump geometry requires an explicit actor-only transfer")
+        if self.jump:
+            if not transfer and meta.get("geometry") != "center55":
+                raise ValueError("Jump checkpoint requires centered hip mounts")
+            if (not self.mit_mode or meta.get("mit_mode") != self.mit_mode
+                    or meta.get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash
+                    or meta.get("actor_observation_terms") != list(self._steadybot_training_env.cfg.observations["actor"].terms)):
+                raise ValueError("Incompatible Jump MIT actuator, joint or observation layout")
+            jump = self._steadybot_training_env.unwrapped.jump
+            jump.level = meta.get("jump_level", 1)
         if load_cfg is not None:
             del saved
         if load_cfg is None:
@@ -314,11 +352,17 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 "checkpoint morphology is incompatible with the common hip-roll schema; "
                 "old six-actuator checkpoints are legacy experimental"
             )
+        if transfer:
+            # Z used to be zero. Preserve the old embedding for neutral Z=.2.
+            with torch.no_grad():
+                layer = self.alg.actor.embedding[0]
+                layer.bias.sub_(.2 * layer.weight[:, -1])
         if load_cfg is not None:
             return infos
-        if self.terrain:
+        if self.terrain or self.jump:
             # The saved iteration already includes its optimizer update.
             self.current_learning_iteration += 1
+        if self.terrain:
             # Preserve adapted LR unless the scenario's configured rate changed.
             settings = Path(path).parent / "training.json"
             previous_lr = (json.loads(settings.read_text(encoding="utf-8")).get("ppo", {}).get("learning_rate")

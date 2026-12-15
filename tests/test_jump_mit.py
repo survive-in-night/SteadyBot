@@ -1,0 +1,106 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import mujoco as mj
+import numpy as np
+import pytest
+import torch
+import mjlab.tasks  # noqa: F401
+from steadybot.training.mjlab_pipeline import jump, scenario_runtime
+from steadybot.training.mjlab_pipeline.robot import get_steadybot_spec
+
+CFG = json.loads(Path("modes/jump_mit/scenario.json").read_text())["jump"]
+
+
+def test_independent_commands():
+    xyz = jump.bound_xyz(
+        torch.tensor([[1.0, 0.0, 1.0], [3.0, 4.0, 2.0], [0.0, 0.0, -1.0]])
+    )
+    torch.testing.assert_close(
+        xyz, torch.tensor([[1.0, 0.0, 1.0], [0.6, 0.8, 1.0], [0.0, 0.0, 0.0]])
+    )
+    h, a = jump.targets(torch.tensor([0.0, 0.2, 0.5, 0.75, 1.0]), CFG)
+    assert h[:3].tolist() == pytest.approx(CFG["heights_m"])
+    assert a.tolist() == pytest.approx([0.0, 0.0, 0.0, 0.055, 0.1])
+
+
+def test_mounts_and_pose_clearance():
+    old = get_steadybot_spec().compile()
+    m = jump.centered_spec().compile()
+    np.testing.assert_allclose(m.body_mass, old.body_mass)
+    np.testing.assert_allclose(m.jnt_range, old.jnt_range)
+    d = mj.MjData(m)
+    for side in ["left", "right"]:
+        name = side + "_hip_roll_carrier"
+        np.testing.assert_allclose(m.body(name).pos - old.body(name).pos, [0, 0, 0.055])
+    for h in np.linspace(0.115, 0.18, 21):
+        # Symmetric stance keeps the axles vertically under the pivots.
+        hip = np.arccos((h - 0.025) / 0.2) - np.deg2rad(50)
+        d.qpos[2] = h
+        for side in ["left", "right"]:
+            for name, q in [("hip", hip), ("knee", -2 * hip)]:
+                joint = side + "_" + name + "_joint"
+                assert m.joint(joint).range[0] <= q <= m.joint(joint).range[1]
+                d.joint(joint).qpos[0] = q
+        mj.mj_forward(m, d)
+        assert not d.ncon
+        assert d.body("left_wheel").xpos[2] == pytest.approx(0.075, abs=1e-5)
+
+
+def test_repeat_after_stable_landing(monkeypatch):
+    z = torch.zeros
+    robot = NS(
+        root_link_pos_w=torch.tensor([[0.0, 0.0, 0.15356]]),
+        heading_w=z(1),
+        root_link_lin_vel_w=z(1, 3),
+        projected_gravity_b=torch.tensor([[0.0, 0.0, -1.0]]),
+    )
+    sim = NS(geom_xpos=z(1, 2, 3), geom_xmat=z(1, 2, 9), subtree_com=z(1, 1, 3))
+    model = NS(body=lambda _: NS(id=0), geom=lambda s: NS(id=int("right" in s)))
+
+    class Scene(dict):
+        env_origins = z(1, 3)
+
+    env = NS(
+        num_envs=1,
+        device="cpu",
+        step_dt=0.02,
+        scene=Scene(robot=NS(data=robot)),
+        sim=NS(data=sim, mj_model=model),
+        action_manager=NS(
+            action=z(1, 8),
+            prev_action=z(1, 8),
+            get_term=lambda _: NS(_delivered_torque=z(1, 8)),
+        ),
+    )
+    j = jump.Jump(env, CFG)
+    j.manual = True
+    j.xyz[:, 2] = 1.0
+    monkeypatch.setattr(
+        scenario_runtime,
+        "contact_count",
+        lambda *a: (sim.geom_xpos[:, 0, 2] <= 0.075).float(),
+    )
+
+    def tick(n, rise=0.0, gap=0.0):
+        sim.geom_xpos[:, :, 2] = 0.075 + gap
+        sim.subtree_com[:, :, 2] = 0.15 + rise
+        for _ in range(n):
+            j.update(env)
+
+    tick(40)
+    assert j.phase.item() == 2 and j.wins.item() == 0
+    tick(1, 0.02, 0.01)
+    tick(1, 0.05, 0.03)
+    tick(1, 0.1, 0.07)
+    tick(1, 0.03, 0.01)
+    tick(1)
+    tick(14)
+    assert j.wins.item() == 0 and j.attempts.item() == 1
+    tick(1)
+    assert j.wins.item() == 1
+    tick(1)
+    assert j.attempts.item() == 2
+    tick(50, 0.04)
+    assert j.wins.item() == 1

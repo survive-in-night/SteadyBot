@@ -822,6 +822,16 @@ class ViserLiveViewer:
                 status = "Turning toward target" if y * rate > 0 else "Turning away from target"
             signals += (f"<p>XYZ ({x:+.3f}, {y:+.3f}, {z:+.3f}) | Length {length:.3f}<br>"
                         f"Actual yaw {rate:+.2f} rad/s | <strong>{status}</strong></p>")
+        if "jump_data" in frame:
+            j = frame["jump_data"][selected]
+            phase = ("Posture","Preload","Push","Flight","Landing")[int(j[6])]
+            signals += (f"<p>XYZ ({j[0]:+.2f}, {j[1]:+.2f}, {j[2]:.2f}) | XY {j[3]:.2f}<br>"
+                        f"{phase} | Base {j[4]:.3f} / {j[5]:.3f} m<br>"
+                        f"Vz {j[7]:+.2f} m/s | Flight {j[8]:.2f} s<br>"
+                        f"COM rise {j[9]:.3f} / {j[10]:.3f} m<br>"
+                        f"Contact L {int(j[11])} R {int(j[12])}<br>"
+                        f"Takeoff {j[13]:+.3f} | Apex {j[14]:+.3f} | Landing {j[15]:+.3f}<br>"
+                        f"Successful jumps {j[16]:.1%} | Falls {j[17]:.1%}</p>")
         if "body_roll_deg" in frame:
             signals += (f"<p>Body roll {frame['body_roll_deg'][selected]:+.1f}° | "
                         f"Pitch {frame['body_pitch_deg'][selected]:+.1f}°<br>"
