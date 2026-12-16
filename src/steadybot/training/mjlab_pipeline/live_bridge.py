@@ -29,6 +29,27 @@ _HEADER = struct.Struct("<8sQQdQ")
 _MAGIC = b"STBTLIVE"
 
 
+def attention_snapshot(att, ids, reference):
+    """Select displayed worlds before reducing. Keep all four query heads."""
+    if att is None:
+        return {
+            "spatial": reference.new_zeros(len(ids), 2, 4, 8, 8),
+            "local_heads": reference.new_zeros(len(ids), 4, 17),
+            "temporal": reference.new_zeros(len(ids), 5, 21),
+        }
+    # Local weights are [world, token, head, lag]. Each final head has
+    # its own lag grid, so only average over tokens within that head.
+    local = att[1][ids].mean(1)
+    rows = [local.mean(1)] + [a[ids].mean((1, 2)) for a in att[3:]]
+    return {
+        "spatial": torch.stack([att[k][ids] for k in (0, 2)], 1),
+        "local_heads": local,
+        "temporal": torch.stack(
+            [torch.nn.functional.pad(row, (0, 21 - row.shape[-1])) for row in rows], 1
+        ),
+    }
+
+
 @wp.kernel
 def _accumulate_live_scores_kernel(
     sample_ids: wp.array(dtype=wp.int64),
@@ -434,12 +455,7 @@ class LiveTrainingBridge:
                 fields["universal_stats"]=jump.age.new_tensor([jump.skills.updates,jump.skills.windows,
                     *getattr(jump,"metrics",[0.,0.,0.,0.,1e-5]),torch.cuda.memory_reserved()/2**30])
                 att=getattr(getattr(self.env,"universal_actor",None),"attention",None)
-                if att is None:
-                    fields["spatial"]=jump.age.new_zeros(len(ids),2,8,8)
-                    fields["temporal"]=jump.age.new_zeros(len(ids),5,21)
-                else:
-                    fields["spatial"]=torch.stack([att[k][ids].mean(1) for k in (0,2)],1)
-                    fields["temporal"]=torch.stack([torch.nn.functional.pad(att[k][ids].mean((1,2)),(0,21-att[k].shape[-1])) for k in (1,3,4,5,6)],1)
+                fields.update(attention_snapshot(att, ids, jump.age))
             # One compact row per sampled world; global counts stay on device.
             stats = jump.total
             fields["jump_data"] = torch.stack((

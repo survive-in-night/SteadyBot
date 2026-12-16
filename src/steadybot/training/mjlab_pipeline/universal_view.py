@@ -3,16 +3,99 @@
 import numpy as np
 
 
-def heat(rows):
-    # Fixed scale, one cell per source. Never stretch tiny numerical fluctuations.
-    return "".join(
-        "".join(
-            f'<span title="{value:.3f}" style="color:rgb(40,{int(60 + 175 * min(1, value**0.5))},220)">■</span>'
-            for value in row
-        )
-        + "<br>"
-        for row in rows
-    )
+HEADS = ("Mean", "Head 1", "Head 2", "Head 3", "Head 4")
+TOKENS = ("IMU", "UL", "UR", "LL", "LR", "Wh", "Roll", "Cmd")
+NAMES = ("Body IMU", "Left upper leg", "Right upper leg", "Left lower leg",
+         "Right lower leg", "Wheels", "Hip roll", "Radar + XYZ")
+
+
+def entropy_bits(weights):
+    """Shannon entropy of each displayed distribution, including sparse masks."""
+    p = np.asarray(weights, dtype=np.float64)
+    return -(p * np.log2(np.where(p > 0, p, 1))).sum(axis=-1)
+
+
+def _spatial(label, rows):
+    # Fixed breakpoints preserve comparability across heads and training steps.
+    colors = ("#20385a", "#24548c", "#227298", "#b8dcdf", "#ffd782", "#ffae50", "#ff7853")
+    bins = np.searchsorted([.05, .09, .12, .13, .16, .25], rows)
+    bits = entropy_bits(rows)
+    out = [
+        f'<b>{label}</b><br>Mean row entropy {bits.mean():.3f} / 3 bits<br>',
+        '<svg width="100%" viewBox="0 0 300 236" style="display:block;font:11px sans-serif" '
+        'text-anchor="middle" fill="currentColor">',
+    ]
+    for i, token in enumerate(TOKENS):
+        out.append(f'<text x="{45+34*i}" y="14">{token}</text>'
+                   f'<text x="13" y="{37+27*i}">{token}</text>')
+    for i, row in enumerate(rows):
+        for j, weight in enumerate(row):
+            x, y = 29 + 34*j, 20 + 27*i
+            color = colors[bins[i, j]]
+            ink = "#fff" if bins[i, j] < 3 else "#101c2e"
+            out.append(
+                f'<g><title>{NAMES[i]} reads {NAMES[j]} · {weight:.2%} · row {abs(bits[i]):.3f} bits</title>'
+                f'<rect x="{x}" y="{y}" width="32" height="25" rx="3" fill="{color}"/>'
+                f'<text x="{x+16}" y="{y+17}" fill="{ink}">{weight:.0%}</text></g>'
+            )
+    return "".join(out) + "</svg>"
+
+
+def _time(label, weights, stride, summaries):
+    count = len(weights) - (4 if summaries else 0)
+    width = 300 / len(weights)
+    # Use one visible ceiling per strip, labelled explicitly for comparison.
+    ceiling = min(1., max(.1, np.ceil(weights.max() * 10) / 10))
+    out = [
+        f'<div>{label} · {abs(entropy_bits(weights)):.2f} bits · scale {ceiling:.0%}</div>',
+        '<svg width="100%" viewBox="0 0 300 58" style="display:block">',
+    ]
+    for i, weight in enumerate(weights):
+        memory = i >= count
+        source = f"Memory {i-count+1}" if memory else f"{i*stride} steps ago"
+        color = "#d77a27" if memory else "#1987b3"
+        height = 35 * weight / ceiling
+        out.append(f'<g><title>{source} · {weight:.2%}</title>'
+                   f'<rect x="{i*width:.1f}" width="{width-2:.1f}" height="37" fill="#8499ae" opacity=".17"/>'
+                   f'<rect x="{i*width:.1f}" y="{37-height:.2f}" width="{width-2:.1f}" '
+                   f'height="{height:.2f}" fill="{color}"/>'
+                   f'<text x="{(i+.5)*width-1:.1f}" y="49" text-anchor="middle" '
+                   f'font-size="10" fill="currentColor">{weight*100:.0f}</text></g>')
+    return "".join(out) + "</svg>"
+
+
+def attention_panel(frame, index, head=0):
+    """Head zero selects the mean. Older recordings only contain this mean."""
+    maps = frame["spatial"][index]
+    temporal = frame["temporal"][index]
+    local = temporal[0, :17]
+    if maps.ndim == 4:
+        maps = maps[:, head-1] if head else maps.mean(axis=1)
+        if head:
+            local = frame["local_heads"][index, head-1]
+    elif head:
+        return "Only mean attention was recorded."
+    if not np.isfinite(maps).all() or not maps.sum():
+        return "Waiting for attention weights…"
+    out = [
+        f'<b>Env {int(frame["env_ids"][index])} · {HEADS[head]}</b><br>',
+        'Rows read columns. Hover for exact weights.<br>',
+        'IMU body · UL/UR thighs · LL/LR shins<br>',
+        'Wh wheels · Roll hips · Cmd radar + XYZ<br>',
+        '<span style="color:#227298">■ Low</span> · '
+        '<span style="background:#b8dcdf;color:#101c2e"> 12.5% uniform </span> · '
+        '<span style="color:#e46829">■ High</span><br>',
+        '0 bits = one source · 3 bits = uniform<hr>',
+        _spatial("Spatial · pass 1", maps[0]),
+        _spatial("Spatial · shared pass 3", maps[1]),
+        '<hr><b>Time · token average (%)</b><br>Now → past · orange = memory<br>',
+        _time("Shared pass 2 · 1-step", local, 1, False),
+        'Pass 4 · separate scales<br>',
+    ]
+    for k, (size, stride) in enumerate(((13, 1), (21, 1), (21, 4), (21, 8)), 1):
+        if not head or k == head:
+            out.append(_time(f"H{k} · {size-5} × {stride} steps", temporal[k, :size], stride, True))
+    return "".join(out)
 
 
 def dashboard(frame, i):
@@ -59,14 +142,4 @@ def dashboard(frame, i):
         lines.append(
             f"{name} {h[start]:+.3f} | {h[start + 1]:+.2f} | {h[start + 2]:+.3f}<br>"
         )
-    lines.append(
-        "<h4>Attention · 1 → 2 → 2 → 3</h4>Body · UL · UR · LL · LR · Wheels · Roll · Radar<br>"
-    )
-    for label, rows in zip(
-        ("Spatial · pass 1", "Spatial · shared pass 3"), frame["spatial"][i]
-    ):
-        lines.append(label + "<br>" + heat(rows))
-    lines.append("Time · shared pass 2, then four scales in pass 4<br>")
-    for row, size in zip(frame["temporal"][i], (17, 13, 21, 21, 21)):
-        lines.append(heat([row[:size]]))
     return "".join(lines)

@@ -425,6 +425,23 @@ class ViserLiveViewer:
             temporary = target.with_suffix(".tmp")
             temporary.write_bytes(viewer_status.read_bytes())
             temporary.replace(target)
+        self.attention_head = None
+        self._attention_sample = None
+        self._attention_key = None
+        self._next_attention = 0.0
+        if "spatial" in session["fields"]:
+            from .universal_view import HEADS
+            options = HEADS if "local_heads" in session["fields"] else HEADS[:1]
+            with self.server.gui.add_folder("Attention"):
+                self.attention_head = self.server.gui.add_dropdown(
+                    "Query head", options=options, initial_value=options[0]
+                )
+                self.freeze_attention = self.server.gui.add_checkbox(
+                    "Freeze attention", initial_value=False
+                )
+                self.attention_html = self.server.gui.add_html("")
+                self.freeze_attention.on_update(self._head_changed)
+                self.attention_head.on_update(self._head_changed)
         self.score = self.server.gui.add_html("")
         self.show_labels = self.server.gui.add_checkbox("Robot labels", initial_value=True)
         self.labels = [self.server.scene.add_label(
@@ -515,6 +532,26 @@ class ViserLiveViewer:
     def _restart_replay(self, _):
         self._clip_version += 1
         self.playback.value = "Replay 1×"
+
+    def _head_changed(self, _) -> None:
+        # Redraw even when the trainer is busy with PPO or replay is paused.
+        if self._display_frame is not None:
+            frame = self._display_frame
+            index = 0 if len(frame["env_ids"]) == 1 else self.world.options.index(self.world.value)
+            self._show_attention(frame, index)
+
+    def _show_attention(self, frame, selected):
+        from .universal_view import attention_panel
+        head = self.attention_head.options.index(self.attention_head.value)
+        if self._attention_sample is None or not self.freeze_attention.value:
+            # Keep just this robot's arrays. A frozen map can switch heads
+            # while the rest of the viewer continues receiving live frames.
+            self._attention_sample = {
+                name: frame[name][selected:selected + 1].copy()
+                for name in ("env_ids", "spatial", "local_heads", "temporal")
+                if name in frame
+            }
+        self.attention_html.content = attention_panel(self._attention_sample, 0, head)
 
     def _view_changed(self, _) -> None:
         self._dirty = True
@@ -800,6 +837,17 @@ class ViserLiveViewer:
         if "hardware" in frame:
             from .universal_view import dashboard
             signals+=dashboard(frame,selected)
+            if self.attention_head is not None and exact:
+                # Bound SVG traffic independently of simulation and replay FPS.
+                key = (int(frame["env_ids"][selected]), self.playback.value)
+                now = time.monotonic()
+                if self._attention_sample is None or (
+                    not self.freeze_attention.value
+                    and (key != self._attention_key or now >= self._next_attention)
+                ):
+                    self._show_attention(frame, selected)
+                    self._attention_key = key
+                    self._next_attention = now + 0.2
         if "mit_diag" in frame:
             signals += "<p>MIT | goal / actual / error (deg) | requested / delivered (Nm)<br>"
             for motor, name in enumerate(("L hip", "L knee", "L wheel", "L roll" if "hardware" in frame else "Roll", "R hip", "R knee", "R wheel","R roll")[:frame["mit_diag"].shape[1]]):

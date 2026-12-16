@@ -46,6 +46,14 @@ flowchart TD
 
 Temporal heads use the current sample plus 16 recent states in block 2. Block 3 uses 8 and 16 dense lags, 16 every fourth step and 16 every eighth step. Four preceding 32-sample means supplement each final head. The training cache is circular. ONNX takes chronological memory shaped [144,1,64] and a valid length. Initialize both to zero and feed back both outputs at 50 Hz. Reset them on every episode boundary. Outputs are left hip, knee, wheel, roll followed by the same four right drives. The ONNX wrapper returns rad and rad/s. The local MIT loop still runs outside the graph.
 
+### Reading attention in Viser
+
+Select a training world and open **Attention**. Choose **Mean** or **Head 1–4**. **Freeze attention** holds the selected robot and snapshot while you compare heads. Training and the rest of the viewer continue. Older recordings only support the mean.
+
+Spatial rows are queries and columns are sources. Blue indicates a smaller weight, pale cyan is near the uniform 12.5% baseline, and orange indicates a larger weight. Hover for names, precise percentages and row entropy. Rounded percentages may not add up to 100%. The panel averages Shannon entropy across the eight displayed rows. Zero bits means a single source, three bits means a uniform row. In Mean mode the heads are averaged before computing entropy. A diffuse mean can hide selective heads.
+
+Temporal strips average the eight physical tokens. They start at the present and run back in time. Orange bars represent compressed history. The scale above each strip is its vertical maximum. Pass 4 keeps the heads separate because their time grids differ. Maps refresh at up to 5 Hz. Attention weights describe routing inside the network and cannot establish how much an input caused an action.
+
 ### Export and wheel tuning
 
 ```powershell

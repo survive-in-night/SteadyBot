@@ -193,3 +193,69 @@ def test_stand_recovery():
     assert step(ground=False) == (0, 1)
     assert step(valid=False) == (0, 1)
     assert step(0., 0., 0., 0.) == (0, 1)
+
+
+@torch.no_grad()
+def test_attention_heads_and_replay():
+    import numpy as np
+    from steadybot.training.mjlab_pipeline.live_bridge import attention_snapshot
+    from steadybot.training.mjlab_pipeline.universal_view import attention_panel, entropy_bits
+
+    actor = model()
+    actor.diagnostics = True
+    x = torch.randn(4, 3, 60)
+    for step in x:
+        actor({"actor": step})
+    ids = torch.tensor([2, 0])
+    empty = attention_snapshot(None, ids, x)
+    snapshot = attention_snapshot(actor.attention, ids, x)
+    assert {k: v.shape for k, v in snapshot.items()} == {k: v.shape for k, v in empty.items()}
+    for n, k in enumerate((0, 2)):
+        torch.testing.assert_close(snapshot["spatial"][:, n], actor.attention[k][ids])
+    torch.testing.assert_close(snapshot["local_heads"], actor.attention[1][ids].mean(1))
+    for k in range(4):
+        row = actor.attention[k + 3][ids].mean((1, 2))
+        torch.testing.assert_close(snapshot["temporal"][:, k+1, :row.shape[-1]], row)
+    frame = {k: v.numpy() for k, v in snapshot.items()}
+    frame["env_ids"] = ids.numpy()
+    assert entropy_bits(np.ones(8)/8) == pytest.approx(3)
+    assert entropy_bits(np.eye(8)).tolist() == [0] * 8
+    for head in range(1, 5):
+        panel = attention_panel(frame, 0, head)
+        assert f"Env 2 · Head {head}" in panel and "Wheels reads Body IMU" in panel
+        assert f"H{head} ·" in panel and panel.count("×") == 1
+        for n in (0, 1):
+            assert f"{frame['spatial'][0,n,head-1,5,0]:.2%}" in panel
+    mean = attention_panel(frame, 1)
+    assert mean.count("×") == 4
+    frame.pop("local_heads")
+    frame["spatial"] = frame["spatial"].mean(axis=2)
+    assert mean == attention_panel(frame, 1)
+    assert "Only mean" in attention_panel(frame, 0, 1)
+
+
+def test_frozen_attention_switches_heads_without_changing_world():
+    from types import SimpleNamespace
+    import numpy as np
+    from steadybot.training.mjlab_pipeline.live_viewer import ViserLiveViewer
+    from steadybot.training.mjlab_pipeline.universal_view import HEADS
+
+    viewer = ViserLiveViewer.__new__(ViserLiveViewer)
+    viewer._attention_sample = None
+    viewer.attention_head = SimpleNamespace(options=HEADS, value=HEADS[0])
+    viewer.freeze_attention = SimpleNamespace(value=False)
+    viewer.attention_html = SimpleNamespace(content="")
+    frame = dict(env_ids=np.array([123, 456]), spatial=np.full((2, 2, 4, 8, 8), 0.125),
+                 temporal=np.zeros((2, 5, 21)), local_heads=np.zeros((2, 4, 17)))
+    frame["spatial"][1, :, 3] = np.eye(8)
+    viewer._show_attention(frame, 1)
+    viewer.freeze_attention.value = True
+    viewer.attention_head.value = HEADS[4]
+    frame["spatial"][:] = .125
+    viewer._show_attention(frame, 0)
+    assert "Env 456 · Head 4" in viewer.attention_html.content
+    assert "100.00%" in viewer.attention_html.content
+    viewer.freeze_attention.value = False
+    viewer._show_attention(frame, 0)
+    assert "Env 123 · Head 4" in viewer.attention_html.content
+    assert "3.000 / 3 bits" in viewer.attention_html.content
