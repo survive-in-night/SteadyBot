@@ -170,3 +170,26 @@ def test_reward_panels_are_independent_of_ppo_objectives():
         range(len(terms))
     )
     assert not session["ppo_objectives"]
+
+
+def test_stand_recovery():
+    import json
+    from steadybot.training.mjlab_pipeline.jump import balance_recovery, reward_keys
+
+    jump = json.loads(Path("modes/universal_c/scenario.json").read_text())["jump"]
+    cfg = jump["universal"]["recovery"]
+    assert reward_keys(jump)[-2:] == ("recovery", "failure")
+
+    def step(p=.1, v=.4, old=.12, rate=.6, torque=.2, valid=True, ground=True):
+        return balance_recovery(cfg, *map(torch.tensor, (
+            p, v, old, rate, torque, valid, ground)), .02)
+
+    reward, drift = step()
+    assert reward > 0 and 0 < drift < 1
+    assert step(-.1, -.4, -.12, -.6, -.2) == (reward, drift)
+    assert step(torque=0)[0] < reward
+    assert step(p=.12, v=.6)[0] == 0
+    assert step(p=.12, v=.6, old=.1, rate=.4)[0] + reward <= 1e-5
+    assert step(ground=False) == (0, 1)
+    assert step(valid=False) == (0, 1)
+    assert step(0., 0., 0., 0.) == (0, 1)

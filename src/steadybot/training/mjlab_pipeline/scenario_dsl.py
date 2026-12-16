@@ -287,6 +287,17 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             u=j["universal"]
             if not isinstance(u,dict) or not isinstance(u.get("wheel"),dict) or not isinstance(u.get("sensors"),dict):
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
+            if "recovery" in u:
+                r = u["recovery"]
+                keys = {"cutoff_deg", "lookahead_s", "deadband", "span", "angle",
+                        "rate", "wheel_share", "drift_relief"}
+                if (not isinstance(r, dict) or set(r) != keys
+                        or any(type(v) not in (int, float) or not math.isfinite(v)
+                               or v < 0 for v in r.values())
+                        or not j.get("stand_tilt_deg") or not j.get("mix")
+                        or not j["stand_tilt_deg"][1] < r["cutoff_deg"] <= 45
+                        or r["span"] <= 0 or max(r["wheel_share"], r["drift_relief"]) > 1):
+                    raise ScenarioValidationError("Invalid balance recovery settings")
             sensors=u["sensors"]
             for name in ("limit_rad_s","kd"):
                 value=u["wheel"].get(name)

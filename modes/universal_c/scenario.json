@@ -189,7 +189,17 @@
     "universal": {
       "wheel": {
         "limit_rad_s": 18.0,
-        "kd": 0.16
+        "kd": 0.24
+      },
+      "recovery": {
+        "cutoff_deg": 18.0,
+        "lookahead_s": 0.12,
+        "deadband": 0.035,
+        "span": 0.105,
+        "angle": 2.0,
+        "rate": 0.18,
+        "wheel_share": 0.25,
+        "drift_relief": 0.8
       },
       "sensors": {
         "accel_noise": 0.12,

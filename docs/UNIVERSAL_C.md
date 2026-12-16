@@ -61,9 +61,19 @@ Wheel commands are limited to ±18 rad/s with Kp = 0. A simulated unloaded step 
 |---:|---:|---:|---:|
 | 0.08 | 17.77 | 15.32 | −2.22 |
 | 0.16 | 20.92 | 16.56 | −3.85 |
+| 0.20 | 21.77 | 16.83 | −4.45 |
 | 0.24 | 22.43 | 17.02 | −4.71 |
+| 0.28 | 22.94 | 17.15 | −5.05 |
+| 0.32 | 23.20 | 17.25 | −5.41 |
+| 0.40 | 23.75 | 17.40 | −5.61 |
 
-The middle gain trades tracking error against overshoot. This limit applies to the command. Actual wheel speed may overshoot. Retune on the measured drive before deployment.
+Universal C uses Kd 0.24. In a separate 120 ms MuJoCo replay from 128 leaning states with fixed setpoints, mean absolute wheel speed error fell from 0.66 rad/s at 0.16 to 0.57 at 0.20 and 0.51 at 0.24. Higher gains improved short-term tracking but increased braking overshoot. This test does not measure learned balance. This limit applies to the command. Actual wheel speed may overshoot. Retune on the measured drive before deployment.
+
+### Standing recovery
+
+Tune `jump.universal.recovery` in the scenario. On stand trials, passive credit tapers from 2° to 18° while the original mastery thresholds and tilt costs stay in force. A supported catch can reduce the drift penalty by up to 80%. The controller receives no scripted wheel commands.
+
+The signed recovery reward measures decreases in absolute pitch sine and absolute pitch rate. A quarter of positive progress requires common wheel torque toward the predicted lean and a slowing pitch rate. Deterioration counts in full. Falls, resets and task changes cannot earn a recovery bonus. Viser includes the term in Balance.
 
 ## Training and evaluation
 

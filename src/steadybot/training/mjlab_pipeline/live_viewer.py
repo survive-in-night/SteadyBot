@@ -323,7 +323,7 @@ def objective_columns(session, session_path):
     terms = session.get("reward_terms", [])
     if "hardware" in session.get("fields",{}) and not objectives:
         groups={
-            "Balance":("height","support","reach","wobble","level","height_error","height_progress","spin","drift"),
+            "Balance":("height","support","reach","wobble","level","height_error","height_progress","spin","drift","recovery"),
             "Motion":("travel","target"),
             "Jump":("preload","takeoff","apex","landing"),
             "Effort and falls":("effort","failure"),

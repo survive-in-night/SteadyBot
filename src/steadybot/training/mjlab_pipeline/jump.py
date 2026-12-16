@@ -90,8 +90,9 @@ def reward(env, key):
 
 
 def reward_keys(params):
+    extra = ("recovery",) if "recovery" in params.get("universal", {}) else ()
     return (
-        (*TERMS[:-1], "height_error", "height_progress", "target", "failure")
+        (*TERMS[:-1], "height_error", "height_progress", "target", *extra, "failure")
         if "mix" in params
         else TERMS
     )
@@ -155,6 +156,25 @@ def configure(cfg, agent):
     }
 
 
+def balance_recovery(cfg, pitch, rate, prev_pitch, prev_rate, wheel_torque, valid, both, dt):
+    """Signed change in pitch risk. Inputs are sin(pitch) and local gyro Y."""
+    # A common wheel torque toward the lean can catch the body. Opposite
+    # torques (steering) and unloaded wheels cannot earn wheel credit.
+    direction = prev_pitch + cfg["lookahead_s"] * prev_rate
+    correcting = (direction * wheel_torque > 0) & both & valid
+    risk = ((direction.abs() - cfg["deadband"]) / cfg["span"]).clamp(0, 1)
+    angle_gain = prev_pitch.abs() - pitch.abs()
+    rate_gain = prev_rate.abs().clamp_max(3) - rate.abs().clamp_max(3)
+    gain = cfg["angle"] * angle_gain + cfg["rate"] * rate_gain
+    # Pay full progress only for supported corrections. Charge deterioration
+    # in full so repeated rocking cannot collect a net bonus.
+    assisted = correcting & (rate_gain > 0) & (risk > 0)
+    reward = gain - cfg["wheel_share"] * gain.clamp_min(0) * ~assisted
+    reward = torch.where(both, reward, reward.clamp_max(0))
+    relief = risk * (correcting | ((angle_gain > 0) & both & valid))
+    return reward * valid / dt, 1 - cfg["drift_relief"] * relief
+
+
 def motion_cost(command, yaw_avg, speed_avg):
     # The rolling base must turn to align with a nonzero world-space XY target.
     # Allow yaw only in the useful direction and reduce the allowance near alignment.
@@ -195,6 +215,10 @@ class Jump:
         self.keys = reward_keys(cfg)
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
+        self.recovery = cfg.get("universal", {}).get("recovery")
+        if self.recovery:
+            self.buffers.extend(["prev_pitch", "prev_rate"])
+            self.recovery_cos = math.cos(math.radians(self.recovery["cutoff_deg"]))
         for key in self.buffers:
             setattr(self, key, torch.zeros_like(zero))
         self.success = zero.bool()
@@ -605,10 +629,25 @@ class Jump:
         action = env.action_manager.action
         torque = env.action_manager.get_term("torque")._delivered_torque
         w = self.w
+        if self.recovery:
+            stand = stationary & (self.task == 0)
+            pitch = gravity[:, 0]
+            rate = d.root_link_ang_vel_b[:, 1]
+            recovery, factor = balance_recovery(
+                self.recovery, pitch, rate, self.prev_pitch, self.prev_rate,
+                (torque[:, 2] + torque[:, 6]) * 0.5,
+                stand & (self.slot_age > dt) & ~fall, both, dt,
+            )
+            self.prev_pitch.copy_(pitch)
+            self.prev_rate.copy_(rate)
+            drift = drift * factor
         # Withhold passive credit for circling or driving through a stop command.
         credit = (1 - spin) * (1 - drift) * posture
         credit = torch.where(stationary, credit.pow(w["stand_credit_power"]), credit)
         if self.tilt_cos:
+            if self.recovery:
+                # The wider taper only affects reward, never the mastery test.
+                cutoff = torch.where(stand, self.recovery_cos, cutoff)
             t = ((self.tilt_cosine - cutoff) / (full - cutoff)).clamp(0, 1)
             # Gate all passive positives together, keeping the tilt costs intact.
             credit = torch.where(
@@ -732,6 +771,8 @@ class Jump:
                 / dt
             )
             self.terms["takeoff"] -= skipped * w["miss"] / dt
+        if self.recovery:
+            self.terms["recovery"] = recovery
         if u:=self.cfg.get("universal"):
             self.terms["effort"]-=u["joint_speed"]*d.joint_vel.square().mean(1)
         for key in self.keys[:-1]:
