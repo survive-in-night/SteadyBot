@@ -450,7 +450,10 @@ class LiveTrainingBridge:
         if hasattr(self.env, "jump"):
             jump = self.env.jump
             if "universal" in jump.cfg:
-                fields["stand_eval"] = jump.age.new_tensor([jump.skills.stand_eval, jump.skills.rates[0]])
+                if jump.skills.focus:
+                    fields[jump.skills.focus] = jump.age.new_ones(1)
+                else:
+                    fields["stand_eval"] = jump.age.new_tensor([jump.skills.stand_eval, jump.skills.rates[0]])
                 fields["hardware"]=self.env.hardware[ids]
                 fields["land_region"]=self.env.land_region[ids]
                 fields["universal_stats"]=jump.age.new_tensor([jump.skills.updates,jump.skills.windows,

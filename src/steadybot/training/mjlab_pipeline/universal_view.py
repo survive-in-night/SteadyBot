@@ -113,6 +113,12 @@ def dashboard(frame, i):
         name + (f" {rate:.1%}" if rate >= 0 else " pending")
         for name, rate in (("Stand eval", policy), ("PPO rollout", rollout))
     )
+    if "reach_flat" in frame:
+        stage = f"ReachPoint · flat · update {int(updates)}"
+        scores = "Stationary target · hold for 2 seconds"
+    if "jump_follow" in frame:
+        stage = f"Jump + FollowPoint · update {int(updates)}"
+        scores = "Stand gate disabled"
     lines = [
         f"<h4>Universal C · {stage}</h4>",
         scores + "<br>",

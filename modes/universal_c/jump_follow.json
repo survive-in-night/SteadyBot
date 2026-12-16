@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "family": "drive",
+  "scenarios": [
+    {
+      "id": "jump",
+      "weight": 1,
+      "topology": [
+        {
+          "id": "floor",
+          "type": "box",
+          "position": [
+            0,
+            0,
+            -0.05
+          ],
+          "size": [
+            28,
+            28,
+            0.05
+          ],
+          "friction": [
+            0.7,
+            1.0,
+            1.4
+          ]
+        }
+      ],
+      "spawn": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation_deg": [
+          0,
+          0,
+          [
+            -180,
+            0,
+            180
+          ]
+        ],
+        "linear_velocity": [
+          0,
+          0,
+          0
+        ],
+        "angular_velocity": [
+          0,
+          0,
+          0
+        ],
+        "ground_on": "floor"
+      },
+      "phases": [
+        {
+          "id": "control",
+          "command": [
+            0,
+            0,
+            0
+          ],
+          "until": {
+            "operator": "timer",
+            "value": 65
+          }
+        }
+      ],
+      "rewards": {
+        "action_rate": -0.01
+      },
+      "success": {
+        "operator": "course_complete"
+      },
+      "termination": {
+        "operator": "all",
+        "conditions": [
+          {
+            "operator": "timer",
+            "value": 1.5
+          },
+          {
+            "operator": "fallen",
+            "max": 1.134
+          }
+        ]
+      }
+    }
+  ],
+  "curriculum": {
+    "operator": "success",
+    "promote": 0.8,
+    "demote": 0.45
+  },
+  "randomization": {
+    "difficulty": [
+      0.15,
+      1.0
+    ]
+  },
+  "id": "universal-c-128",
+  "jump": {
+    "z_interval_s": 20,
+    "link_m": 0.14,
+    "heights_m": [
+      0.151,
+      0.2,
+      0.242
+    ],
+    "peak_m": [
+      0.01,
+      0.1
+    ],
+    "settle_s": 0.3,
+    "leg_speed_rad_s": 50.0,
+    "push_kd": 0.25,
+    "common_preload_z": 0.6,
+    "min_push_gain": 0.65,
+    "push_speed_m_s": 1.4,
+    "stand_tilt_deg": [
+      2.0,
+      5.0
+    ],
+    "weights": {
+      "height": 3,
+      "level": 1.5,
+      "support": 0.5,
+      "travel": 1,
+      "reach": 0.5,
+      "wobble": 1,
+      "preload": 0.5,
+      "push": 1.25,
+      "launch": 1.5,
+      "apex": 2,
+      "soft": 1.5,
+      "landing": 3,
+      "miss": 1,
+      "idle": 1.5,
+      "stand_spin": 3.0,
+      "stand_drift": 3.0,
+      "stand_roll": 15.0,
+      "stand_pitch": 12.0,
+      "stand_credit_power": 3.0,
+      "spin": 1.5,
+      "drift": 1.0,
+      "fall": 8,
+      "height_fine_m": 0.009,
+      "height_wide_m": 0.03,
+      "height_progress": 4.0,
+      "height_error": 1.0,
+      "drive_height": 1.0,
+      "drive_balance": 1.0,
+      "speed_match": 2.5,
+      "direction": 1.5,
+      "ignore": 2.0,
+      "reverse": 2.0,
+      "entry": 0.4,
+      "exit": 0.4,
+      "approach": 1.0,
+      "zone": 0.03,
+      "stall": 0.8,
+      "follow_near": 1.0
+    },
+    "mix": {
+      "percent": [0, 0, 0, 0, 35, 15, 0, 0, 50],
+      "radius_m": 0.35
+    },
+    "residual": true,
+    "posture_assist": true,
+    "imitation": {
+      "angles": 0.6,
+      "height": 0.25,
+      "movement": 0.5,
+      "solo": 0.25,
+      "warmup": 0,
+      "off_after": 2000
+    },
+    "universal": {
+      "focus": "jump_follow",
+      "wheel": {
+        "limit_rad_s": 18.0,
+        "kd": 0.24
+      },
+      "recovery": {
+        "cutoff_deg": 18.0,
+        "lookahead_s": 0.12,
+        "deadband": 0.035,
+        "span": 0.105,
+        "angle": 2.0,
+        "rate": 0.18,
+        "wheel_share": 0.25,
+        "drift_relief": 0.8
+      },
+      "sensors": {
+        "accel_noise": 0.12,
+        "gyro_noise": 0.012,
+        "encoder_quantum": 0.0015,
+        "velocity_noise": 0.045,
+        "radar_noise": 0.06,
+        "drop": 0.01,
+        "radar_drop": 0.07,
+        "radar_off": 0.2,
+        "radar_period": 3,
+        "delay_steps": 1,
+        "bias": 0.3,
+        "drift": 0.001,
+        "mount_rad": 0.015
+      },
+      "terrain_seed": 42,
+      "slip": 0.21,
+      "push_n": 7.0,
+      "effort": 0.01,
+      "joint_speed": 0.0003,
+      "circle": 0.55,
+      "hold": 1.5,
+      "brake": 0.55,
+      "return_gain": 0.45,
+      "lr_steps": 10000,
+      "lr_floor": 3e-06,
+      "action_rate": 0.04
+    }
+  },
+  "collapse_dwell_s": 0.14
+}

@@ -7,10 +7,11 @@ from . import mdp
 
 
 class Curriculum(AssistedSkills):
-    def __init__(self, weights):
+    def __init__(self, weights, focus=None):
         super().__init__(weights)
         self.windows = 0
-        self.updates = -1
+        self.focus = focus
+        self.updates = 0 if self.focus else -1
         self.recovery = False
         self.stand_eval = -1.0
 
@@ -26,9 +27,13 @@ class Curriculum(AssistedSkills):
 
     def probe_due(self, steps):
         # Five rollouts per gate window. After unlock only monitor regression.
-        return steps > 0 and steps % (480 if self.updates < 0 else 2400) == 0
+        return not self.focus and steps > 0 and steps % (480 if self.updates < 0 else 2400) == 0
 
     def mix(self):
+        if self.focus:
+            # Skip both the stand gate and the ramp, without fast-forwarding
+            # the independent 2,000-update imitation decay.
+            return list(self.weights)
         factor = min(1.0, max(0, self.updates) / 200)
         if self.recovery:
             factor *= 70 / 85
@@ -38,6 +43,10 @@ class Curriculum(AssistedSkills):
     def restore(self, state, heights_changed):
         super().restore(state, heights_changed)
         self.updates = state["updates"]
+        if self.focus:
+            self.updates = max(0, self.updates)
+            self.windows, self.stand_eval, self.recovery = 0, -1.0, False
+            return
         # Never combine legacy exploratory windows with deterministic checks.
         self.stand_eval = state.get("stand_eval", -1.0)
         self.windows = state["windows"] if self.stand_eval >= 0 else 0

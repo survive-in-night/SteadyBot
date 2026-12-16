@@ -256,8 +256,10 @@ class Jump:
 
                 self.guide = Guide(self)
                 if "universal" in cfg:
-                    from .universal import Curriculum as AssistedSkills
-                self.skills = AssistedSkills(cfg["mix"]["percent"])
+                    from .universal import Curriculum
+                    self.skills = Curriculum(cfg["mix"]["percent"], cfg["universal"].get("focus"))
+                else:
+                    self.skills = AssistedSkills(cfg["mix"]["percent"])
                 self.counts = zero.new_zeros(
                     (2, 15 if self.guide.pose is not None else 11)
                 )

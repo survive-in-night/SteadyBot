@@ -67,15 +67,16 @@ MIX = ((.25, .40, .25, .10), (.20, .35, .30, .15),
        (.15, .25, .35, .25), (.10, .15, .35, .40))
 
 
-def terrain_spec(seed,universal=False):
+def terrain_spec(seed, universal=False, *, flat=False):
     import mujoco
-    h = landscape(seed,universal=True) if universal else landscape(seed)
-    if universal:
+    # Keep identical collision geometry and height queries on the flat course.
+    h = np.zeros((N, N), dtype=np.float32) if flat else landscape(seed, universal=universal)
+    if universal and not flat:
         axis=np.abs(np.linspace(-HALF,HALF,N,dtype=np.float32))
         h*=np.clip((np.maximum(axis,axis[:,None])-28)/20,0,1)
     spec = mujoco.MjSpec.from_string(f"""
     <mujoco model="steadybot_dsl_scene">
-      <asset><hfield name="land" size="{HALF} {HALF} {h.max()} .2" nrow="{N}" ncol="{N}"/></asset>
+      <asset><hfield name="land" size="{HALF} {HALF} {1.0 if flat else h.max()} .2" nrow="{N}" ncol="{N}"/></asset>
       <worldbody><body name="task_objects" mocap="true">
         <geom name="dsl_follow_point_floor" type="hfield" hfield="land"
               solref=".008 1" solimp=".92 .98 .002" friction="1 .004 .0001"/>
@@ -92,6 +93,16 @@ def spawn(env, ids, positions):
     # Pick a low-gradient wheel footprint in the region, leaving room for
     # the full 15 m radius in every direction. Use actual compiled heights.
     u=getattr(env,"steadybot_scenario_program",{}).get("jump",{}).get("universal")
+    if u and u.get("focus") == "reach_flat":
+        if not hasattr(env, "land_region"):
+            env.land_region = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+            env.push_schedule = positions.new_zeros(env.num_envs, 3)
+            env.push_schedule[:, 0] = -1
+        positions[:, :2] += uniform_batch(
+            env, ids, env.steadybot_episode_counters[ids], 1972, -8., 8., (2,)
+        )
+        positions[:, 2] += .001
+        return
     if not hasattr(env, "land_starts"):
         from scipy.ndimage import maximum_filter, minimum_filter
         m = env.sim.mj_model

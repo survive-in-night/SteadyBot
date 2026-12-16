@@ -287,6 +287,8 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             u=j["universal"]
             if not isinstance(u,dict) or not isinstance(u.get("wheel"),dict) or not isinstance(u.get("sensors"),dict):
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
+            if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat"):
+                raise ScenarioValidationError("Unknown Universal C focus")
             if "recovery" in u:
                 r = u["recovery"]
                 keys = {"cutoff_deg", "lookahead_s", "deadband", "span", "angle",
@@ -327,9 +329,13 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             if not isinstance(mix,dict) or set(mix)!={"percent","radius_m"}:
                 raise ScenarioValidationError("Invalid mixed exercises")
             parts = mix["percent"]
+            focus = j.get("universal", {}).get("focus")
             if (not isinstance(parts,list) or len(parts)!=9 or
                 any(type(v) is not int or v<0 for v in parts) or sum(parts)!=100 or
-                ((parts[4]<(5 if "universal" in j else 30) or min(parts[:4]+parts[6:])<5) if j.get("residual")
+                (parts[7] != 100 if focus == "reach_flat" else
+                 (parts[4] + parts[5] == 0 or parts[8] == 0 or parts[4]+parts[5]+parts[8] != 100)
+                 if focus == "jump_follow" else
+                 (parts[4]<(5 if "universal" in j else 30) or min(parts[:4]+parts[6:])<5) if j.get("residual")
                  else (min(parts[:4]+[parts[6]])<10 or sum(parts[:4])<55)) or
                 type(mix["radius_m"]) not in (float,int) or not 0<mix["radius_m"]<1.5 or
                 not j.get("z_interval_s") or
@@ -633,7 +639,9 @@ def compile_scene_spec(program: ScenarioProgram) -> mujoco.MjSpec:
     """Compile the union topology; activation remains a per-world model field."""
     if "universal" in program.document.get("jump",{}):
         from .terrain import terrain_spec
-        return terrain_spec(program.document["jump"]["universal"]["terrain_seed"],universal=True)
+        profile = program.document["jump"]["universal"]
+        return terrain_spec(profile["terrain_seed"], universal=True,
+                            flat=profile.get("focus") == "reach_flat")
     if "terrain_seed" in program.document:
         from .terrain import terrain_spec
         return terrain_spec(program.document["terrain_seed"])

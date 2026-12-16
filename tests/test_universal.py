@@ -300,3 +300,51 @@ def test_stand_probe_snapshot_does_not_replace_latest(tmp_path, monkeypatch):
     (tmp_path / "latest.pt").write_bytes(b"previous")
     runner._save_snapshot(str(tmp_path / "probe.pt"))
     assert (tmp_path / "latest.pt").read_bytes() == b"previous"
+
+
+def test_jump_follow_from_stand_only():
+    from steadybot.training.mjlab_pipeline.jump_mix import sample_task
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path("modes/universal_c/jump_follow.json")).document["jump"]
+    weights = cfg["mix"]["percent"]
+    focus = Curriculum(weights, cfg["universal"]["focus"])
+    previous = Curriculum([15, 10, 10, 15, 15, 5, 10, 10, 10])
+    previous.observe_stand(85, 128)
+    focus.restore(vars(previous), False)
+    assert focus.updates == 0 and not focus.probe_due(2400)
+    assert focus.mix() == weights
+    sample = torch.full((100, 4), 0.5)
+    sample[:, 0] = (torch.arange(100) + .5) / 100
+    tasks, cmd = sample_task(sample, focus.mix(), focus.level, full_range=True)
+    assert tasks.bincount(minlength=9).tolist() == weights
+    assert (cmd[tasks != 8, 2] > .5).all()
+    assert (cmd[tasks == 8, 2] == .2).all()
+    assert (cmd[tasks == 4, :2] == 0).all()
+    assert (cmd[tasks == 5, :2].norm(dim=1) > 0).all()
+    ordinary, _ = sample_task(sample, focus.mix(), focus.level, ordinary=True)
+    assert set(ordinary.tolist()) == {4, 5}
+    focus.updates = 345
+    focus.restore(vars(focus), False)
+    assert focus.updates == 345 and focus.mix() == weights
+
+
+def test_reach_flat_only():
+    from types import SimpleNamespace
+    import numpy as np
+    from steadybot.training.mjlab_pipeline.jump_mix import Exercises, REACH, sample_task
+    from steadybot.training.mjlab_pipeline.scenario_dsl import compile_scene_spec, load_scenario_program
+
+    program = load_scenario_program(Path("modes/universal_c/reach_flat.json"))
+    cfg = program.document["jump"]
+    model = compile_scene_spec(program).compile()
+    assert model.nhfield == 1 and np.all(model.hfield_data == 0)
+    assert cfg["universal"]["push_n"] == 0 and cfg["mix"]["radius_m"] == .35
+    c = Curriculum(cfg["mix"]["percent"], cfg["universal"]["focus"])
+    c.restore(vars(Curriculum([15, 10, 10, 15, 15, 5, 10, 10, 10])), False)
+    sample = torch.rand(128, 4)
+    task, xyz = sample_task(sample, c.mix(), c.level)
+    assert (task == REACH).all() and (xyz[:, 2] == .2).all()
+    j = SimpleNamespace(cfg=cfg, task=task, age=torch.zeros(128), xyz=xyz, ticks=task)
+    mix = Exercises(j)
+    assert not mix.schedule(j, torch.ones_like(task), sample).any()

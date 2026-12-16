@@ -83,6 +83,14 @@ Tune `jump.universal.recovery` in the scenario. On stand trials, passive credit 
 
 The signed recovery reward measures decreases in absolute pitch sine and absolute pitch rate. A quarter of positive progress requires common wheel torque toward the predicted lean and a slowing pitch rate. Deterioration counts in full. Falls, resets and task changes cannot earn a recovery bonus. Viser includes the term in Balance.
 
+## Flat ReachPoint after balance
+
+Use `--scenario-config modes/universal_c/reach_flat.json` with the balance checkpoint to assign all worlds to stationary targets. Starts and headings are random. Targets stay fixed 1.5–15 m from the start until the robot stops within 0.35 m for two seconds, falls or reaches the 45-second timeout. The whole map is flat, with pushes and slippery patches disabled.
+
+## Jump and pursuit focus
+
+To move a Universal C run directly from balance training to jumps and moving targets, use `--scenario-config modes/universal_c/jump_follow.json` with the original training config and `--resume`. This profile skips the stand gate and task ramp. At episode start it samples 35% stationary jumps, 15% moving jumps and 50% FollowPoint. The live proportions depend on episode duration. Jump assistance still fades over 2,000 mixed updates. The original nine-task profile remains available in `scenario.json`.
+
 ## Training and evaluation
 
 The single 10,000-update budget covers both stages. During balance training, every 480 simulation steps an isolated simulator tests the current mean policy on 128 seeded flat starts (seed 742, Z = 0.2). Sensor noise stays enabled. No exploratory action samples or assistance are used. A pass requires surviving five seconds and holding the full pose for one uninterrupted second. Three consecutive checks with at least 109 passes each open the mixed curriculum. A failed evaluation process breaks the streak and leaves the training process running.

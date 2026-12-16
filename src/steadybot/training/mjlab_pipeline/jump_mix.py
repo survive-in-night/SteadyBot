@@ -197,6 +197,10 @@ class Exercises:
         )
 
     def schedule(self, j, slot, sample):
+        # A target-only profile has no ordinary slots to sample. Keep the
+        # original target through the 20 s boundary until success or reset.
+        if j.cfg.get("universal", {}).get("focus") == "reach_flat":
+            return torch.zeros_like(j.task, dtype=torch.bool)
         task, cmd = sample_task(
             sample, j.skills.mix(), j.level, True, full_range="min_push_gain" in j.cfg
         )

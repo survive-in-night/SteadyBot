@@ -811,10 +811,11 @@ class ViserLiveViewer:
                 "<div style='padding:8px;margin-bottom:8px;background:#176b3a;"
                 "color:white;border-radius:6px'><b>LIVE · UPDATING</b></div>"
             )
+        training_label = "ReachPoint · flat" if "reach_flat" in frame else session["task_id"]
         self.stats.content = (
             state_notice
             +
-            f"<b>LIVE TRAINING · {html.escape(session['task_id'])}</b><br>"
+            f"<b>LIVE TRAINING · {html.escape(training_label)}</b><br>"
             f"state: {status} · iteration: {int(frame['iteration'][0])}<br>"
             f"total world steps: {int(frame['total_steps'][0]):,}<br>"
             f"aggregate training steps/s: {float(frame['training_fps'][0]):,.0f}<br>"
@@ -869,7 +870,10 @@ class ViserLiveViewer:
             pos = frame["body_xpos"][selected,self.base_id] - origins[selected]
             h = self.land.height(pos[:2])
             slope = np.linalg.norm(self.land.height(pos[:2] + np.eye(2)*.1) - h) / .1
-            signals += (f"<p>Map 256 x 256 m | zone {int(frame['land_region'][selected])+1}/{5 if 'hardware' in frame else 4}"
+            surface = "Flat" if "reach_flat" in frame else (
+                f"zone {int(frame['land_region'][selected])+1}/{5 if 'hardware' in frame else 4}"
+            )
+            signals += (f"<p>Map 256 x 256 m | {surface}"
                         f"<br>XY {pos[0]:.1f}, {pos[1]:.1f} m | slope {math.degrees(math.atan(slope)):.1f} deg"
                         f"<br>Height above ground {pos[2]-h:.3f} m</p>")
         if "fall" in frame and frame["fall"][selected]:
@@ -966,7 +970,8 @@ class ViserLiveViewer:
                 if "stand_eval" in frame:
                     rates = "PPO rollout · " + rates if rates else ""
                 recovery = ", ".join(f"{key} +{v:.0f} pp" for key,v in zip(SKILLS,j[30:35]) if v>0)
-                signals += (f"<p><b>Stage {int(j[22])}/5 | {task}</b><br>"
+                title = "ReachPoint · flat" if "reach_flat" in frame else f"Stage {int(j[22])}/5 | {task}"
+                signals += (f"<p><b>{title}</b><br>"
                             f"Height error {(j[4]-j[5])*1000:+.1f} mm | Impact {j[20]:.2f} m/s<br>"
                             f"Preload {j[21]:+.3f}<br>{rates or 'Measuring skills...'}<br>"
                             f"Recovery: {recovery or 'none'}</p>")
