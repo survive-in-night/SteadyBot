@@ -963,6 +963,8 @@ class ViserLiveViewer:
                 if j[19]:
                     task = "Return from crouch"
                 rates = " | ".join(f"{key} {v:.0%}" for key,v in zip(SKILLS,j[23:30]) if v>=0)
+                if "stand_eval" in frame:
+                    rates = "PPO rollout · " + rates if rates else ""
                 recovery = ", ".join(f"{key} +{v:.0f} pp" for key,v in zip(SKILLS,j[30:35]) if v>0)
                 signals += (f"<p><b>Stage {int(j[22])}/5 | {task}</b><br>"
                             f"Height error {(j[4]-j[5])*1000:+.1f} mm | Impact {j[20]:.2f} m/s<br>"

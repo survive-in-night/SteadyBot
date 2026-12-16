@@ -108,9 +108,15 @@ def dashboard(frame, i):
         else f"Mixed · update {int(updates)}"
     )
     h = frame["hardware"][i]
+    policy, rollout = frame.get("stand_eval", (-1, -1))
+    scores = " · ".join(
+        name + (f" {rate:.1%}" if rate >= 0 else " pending")
+        for name, rate in (("Stand eval", policy), ("PPO rollout", rollout))
+    )
     lines = [
         f"<h4>Universal C · {stage}</h4>",
-        "Stand only · other tasks locked until 3 windows at ≥85%<br>"
+        scores + "<br>",
+        "Stand only · unlock after 3 policy checks at ≥85%<br>"
         if updates < 0
         else "",
         f"LR {lr:.3g} · reserved {memory:.2f} GiB<br>",

@@ -155,6 +155,13 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if self.jump:
                 jump = self._steadybot_training_env.unwrapped.jump
                 if "universal" in self.jump:
+                    steps = (self.current_learning_iteration + 1) * self.cfg["num_steps_per_env"]
+                    if (self.logger.log_dir and jump.skills.probe_due(steps)
+                            and (Path(self.logger.log_dir) / "provenance.json").is_file()):
+                        self._check_stand(jump.skills)
+                    if jump.skills.stand_eval >= 0:
+                        result["stand_eval"] = jump.skills.stand_eval
+                    result["stand_windows"] = jump.skills.windows
                     jump.metrics=[float(result.get(k,0)) for k in ("surrogate","value","velocity_loss","imitation_angles","learning_rate")]
                 from .jump_skills import SKILLS
                 result.update({f"skill_{k}":v for k,v in zip(SKILLS,jump.skills.rates) if v>=0})
@@ -267,7 +274,48 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
     def log_checkpoint_for_comparison(self, iteration):
         self.save(str(Path(self.logger.log_dir) / f"model_{iteration}.pt"))
 
-    def save(self, path: str, infos=None) -> None:
+    def _check_stand(self, skills):
+        # Use a separate simulator so evaluation cannot overwrite PPO history,
+        # consume training RNG, or insert deterministic actions into a rollout.
+        import tempfile
+
+        folder = Path(self.logger.log_dir)
+        update = self.current_learning_iteration + 1
+        output = folder / "evaluations"
+        output.mkdir(exist_ok=True)
+        log = output / f"stand_{update}.log"
+        if self.live_bridge:
+            self.live_bridge.set_evaluating(True)
+        try:
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                root = Path(temp)
+                for name in ("scenario.json", "training.json"):
+                    shutil.copyfile(folder / name, root / name)
+                checkpoint = root / "probe.pt"
+                self._save_snapshot(str(checkpoint))
+                report = root / "result.json"
+                with log.open("w") as stream:
+                    subprocess.run(
+                        [sys.executable, "-m", "steadybot.training.mjlab_pipeline.jump_eval",
+                         str(checkpoint), "--stand-probe", str(report)],
+                        env={k: v for k, v in os.environ.items()
+                             if not k.startswith("STEADYBOT_LIVE") and k != "STEADYBOT_INITIALIZE_ACTOR"},
+                        stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=180,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                data = json.loads(report.read_text(encoding="utf-8"))
+                shutil.copyfile(report, log.with_suffix(".json"))
+                skills.observe_stand(data["passed"], data["trials"])
+                print(f"[Stand eval] update={update} passed={data['passed']}/128 "
+                      f"windows={skills.windows}/3", flush=True)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            skills.windows = 0
+            skills.stand_eval = -1.
+            print(f"[Stand eval] failed, streak reset. See {log}: {exc}", flush=True)
+        finally:
+            if self.live_bridge:
+                self.live_bridge.set_evaluating(False)
+
+    def _save_snapshot(self, path: str, infos=None) -> None:
         checkpoint_infos = dict(infos or {})
         stages = getattr(getattr(self._steadybot_training_env.unwrapped,"pursuit",None),"stages",None)
         if stages is not None:
@@ -301,6 +349,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             checkpoint_infos.update(velocity_estimation=self.velocity_cfg,sensor_profile="universal_60" if (self.jump or {}).get("universal") else "physical_v1",
                 velocity_statistics=self.alg.velocity.state(),velocity_schema=1)
         super().save(path, infos=checkpoint_infos)
+
+    def save(self, path: str, infos=None) -> None:
+        self._save_snapshot(path, infos)
+        stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
         if getattr(self,"_evaluated_path",None) == path:
             return
         checkpoint = Path(path)

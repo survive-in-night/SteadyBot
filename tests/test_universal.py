@@ -43,14 +43,37 @@ def test_hardware():
 def test_curriculum():
     c = Curriculum([15, 10, 10, 15, 15, 5, 10, 10, 10])
     assert c.mix()[0] == 100
-    for hit in [90, 82, 85, 85, 85]:
+    assert c.probe_due(480) and not c.probe_due(384)
+    for _ in range(3):
+        c.observe([100] + [0] * 14, [100] + [0] * 14)
+    assert c.windows == 0 and c.updates == -1
+    for hit in [109, 108, 109, 109, 110]:
         assert c.updates < 0
-        c.observe([hit] + [0] * 14, [100] + [0] * 14)
-    assert c.updates == 0
+        c.observe_stand(hit, 128)
+        c.observe([3] + [0] * 14, [100] + [0] * 14)
+    assert c.updates == 0 and c.windows == 3
+    assert c.rates[0] == .03 and c.stand_eval == 110 / 128
     c.updates = 200
     assert c.mix() == c.weights
-    c.observe([63] + [0] * 14, [100] + [0] * 14)
+    assert c.probe_due(2400) and not c.probe_due(480)
+    c.observe_stand(89, 128)
     assert c.mix()[0] == pytest.approx(30)
+    c.observe_stand(90, 128)
+    assert c.mix() == c.weights
+    with pytest.raises(ValueError):
+        c.observe_stand(1, 1)
+
+
+def test_stand_gate_resume():
+    c = Curriculum([15, 10, 10, 15, 15, 5, 10, 10, 10])
+    c.observe_stand(112, 128)
+    other = Curriculum(c.weights)
+    other.restore(vars(c), False)
+    assert other.windows == 1 and other.stand_eval == 112 / 128
+    legacy = dict(vars(c), recovery=True)
+    del legacy["stand_eval"]
+    other.restore(legacy, False)
+    assert other.windows == 0 and not other.recovery and other.updates == -1
 
 
 @torch.no_grad()
@@ -259,3 +282,21 @@ def test_frozen_attention_switches_heads_without_changing_world():
     viewer._show_attention(frame, 0)
     assert "Env 123 · Head 4" in viewer.attention_html.content
     assert "3.000 / 3 bits" in viewer.attention_html.content
+
+
+def test_stand_probe_snapshot_does_not_replace_latest(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.runner import SteadyBotOnPolicyRunner
+
+    runner = SteadyBotOnPolicyRunner.__new__(SteadyBotOnPolicyRunner)
+    runner._steadybot_training_env = SimpleNamespace(unwrapped=SimpleNamespace())
+    runner.jump = {"universal": True}
+    runner.terrain = False
+    runner.current_learning_iteration = 500
+    monkeypatch.setattr(runner, "_save_snapshot",
+                        lambda path, infos=None: Path(path).write_bytes(b"weights"))
+    runner.save(str(tmp_path / "model_500.pt"))
+    assert (tmp_path / "latest.pt").read_bytes() == b"weights"
+    (tmp_path / "latest.pt").write_bytes(b"previous")
+    runner._save_snapshot(str(tmp_path / "probe.pt"))
+    assert (tmp_path / "latest.pt").read_bytes() == b"previous"

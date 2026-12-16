@@ -85,6 +85,11 @@ The signed recovery reward measures decreases in absolute pitch sine and absolut
 
 ## Training and evaluation
 
+The single 10,000-update budget covers both stages. During balance training, every 480 simulation steps an isolated simulator tests the current mean policy on 128 seeded flat starts (seed 742, Z = 0.2). Sensor noise stays enabled. No exploratory action samples or assistance are used. A pass requires surviving five seconds and holding the full pose for one uninterrupted second. Three consecutive checks with at least 109 passes each open the mixed curriculum. A failed evaluation process breaks the streak and leaves the training process running.
+
+Viser separates **Stand eval** from **PPO rollout**. The rollout rate includes exploratory actions and never gates progression. After unlock, the flat check runs every 2,400 steps to detect regression below 70%. The regular nine-task evaluation uses mixed terrain and remains independent. Results for each flat check are stored in `evaluations/stand_<update>.json`.
+
+
 Each update collects 96 steps per world. PPO runs up to four epochs with the existing KL guard. The actor starts with a 0.1 gain on its last linear layer and zero output bias. This limits initial changes in the action distribution when a quantized weight crosses a rounding boundary. Exploration uses the configured Gaussian noise. Rollout and replay share integer-valued forward products and FP16 keys and values on CUDA. BF16 surrogate gradients train the quantized layers.
 
 The optimizer follows a cosine schedule from 1e-5 to 3e-6 over 10,000 updates. The independent critic receives simulator data. Velocity targets are aligned before the action. The auxiliary loss updates the encoder even though the actor uses detached predictions.

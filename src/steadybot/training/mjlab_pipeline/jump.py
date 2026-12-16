@@ -801,6 +801,9 @@ class Jump:
             resolved,
         ]
         held = self.trial_hit.bool()
+        if getattr(self, "evaluation", False):
+            # Capture before the trial clock clears held on the 250th step.
+            self.stand_pass = tests[0] & held & ~fall
         passed = [
             held,
             held,

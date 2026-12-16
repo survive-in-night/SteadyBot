@@ -12,14 +12,21 @@ class Curriculum(AssistedSkills):
         self.windows = 0
         self.updates = -1
         self.recovery = False
+        self.stand_eval = -1.0
 
-    def observe(self, hits, trials):
-        super().observe(hits, trials)
-        if trials[0]:
-            self.windows = self.windows + 1 if self.rates[0] >= 0.85 else 0
-            if self.updates < 0 and self.windows >= 3:
-                self.updates = 0
-            self.recovery = self.rates[0] < 0.7
+    # Noisy rollout scores remain in rates for monitoring only.
+    def observe_stand(self, passed, trials):
+        if trials != 128 or not 0 <= passed <= trials:
+            raise ValueError("Expected 128 complete policy-only stand trials")
+        self.stand_eval = passed / trials
+        self.windows = min(3, self.windows + 1) if self.stand_eval >= 0.85 else 0
+        if self.updates < 0 and self.windows == 3:
+            self.updates = 0
+        self.recovery = self.stand_eval < 0.70
+
+    def probe_due(self, steps):
+        # Five rollouts per gate window. After unlock only monitor regression.
+        return steps > 0 and steps % (480 if self.updates < 0 else 2400) == 0
 
     def mix(self):
         factor = min(1.0, max(0, self.updates) / 200)
@@ -30,8 +37,11 @@ class Curriculum(AssistedSkills):
 
     def restore(self, state, heights_changed):
         super().restore(state, heights_changed)
-        for key in ("windows", "updates", "recovery"):
-            setattr(self, key, state[key])
+        self.updates = state["updates"]
+        # Never combine legacy exploratory windows with deterministic checks.
+        self.stand_eval = state.get("stand_eval", -1.0)
+        self.windows = state["windows"] if self.stand_eval >= 0 else 0
+        self.recovery = self.stand_eval >= 0 and self.stand_eval < 0.70
 
 
 def calibrate_roll(position, at_stop, stop_angle):
@@ -191,6 +201,28 @@ def ground(env, xy):
 
 
 @torch.inference_mode()
+def evaluate_stand(wrapper, policy, env):
+    """Flat, seeded five-second trials with the actual inference controller."""
+    j = env.jump
+    j.skills.updates = -1
+    j.guide.off = True
+    j.guide.fade = 0.0
+    j.evaluation = True
+    wrapper.seed(742)
+    env.steadybot_episode_counters.zero_()
+    env.instruments.last.fill_(-1)
+    obs, _ = wrapper.reset()
+    policy.reset()
+    alive = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+    for _ in range(round(5 / env.step_dt)):
+        obs, _, done, _ = wrapper.step(policy(obs))
+        policy.reset(done.bool())
+        alive &= ~done.flatten().bool()
+    return dict(passed=int((alive & j.stand_pass).sum()), trials=env.num_envs,
+                survived=int(alive.sum()), seed=742)
+
+
+@torch.inference_mode()
 def evaluate(wrapper, policy, env, checkpoint, updates):
     """First trial only. Keep all nine cohorts in one GPU batch."""
     import json
@@ -228,7 +260,8 @@ def evaluate(wrapper, policy, env, checkpoint, updates):
         brake |= alive & j.mix.brake & (j.held >= 0.999)
         turn |= alive & ~j.mix.brake & (j.slot_age >= 6) & (j.mix.speed_hold >= 0.999)
         if t == 249:
-            won |= alive & (((skill <= 2) & held) | ((skill == 3) & drive))
+            won |= alive & (j.stand_pass | (((skill == 1) | (skill == 2)) & held)
+                            | ((skill == 3) & drive))
             alive &= skill >= 4
         if t == 499:
             won |= alive & (
