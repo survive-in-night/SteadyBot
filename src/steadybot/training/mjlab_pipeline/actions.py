@@ -170,9 +170,13 @@ class SteadyBotTorqueAction(ActionTerm):
             # One independent phase per world. Restore nominal damping as soon
             # as the wheels clear the floor, before the flight confirmation.
             jump = self._env.jump
-            self.mit_leg_kd.copy_(torch.where(
-                (jump.phase == 2) & (jump.air == 0), self.cfg.push_kd, 0.0
-            ))
+            pushing = (jump.phase == 2) & (jump.air == 0)
+            self.mit_leg_kd.copy_(torch.where(pushing, self.cfg.push_kd, 0.0))
+            minimum = getattr(jump, "cfg", {}).get("min_push_gain")
+            if minimum is not None:
+                # Scale the position term only. Keep damping and torque limits intact.
+                ratio = (2 * jump.xyz[:, 2] - 1).clamp(0, 1)
+                self.mit_push_gain.copy_(torch.where(pushing, minimum + (1-minimum)*ratio, 1.0))
         if not self.cfg.mit_mode:
             self._push_command()
 
@@ -281,6 +285,7 @@ class SteadyBotTorqueAction(ActionTerm):
         if self.cfg.mit_mode:
             self.mit_diag[env_ids] = 0.
             self.mit_leg_kd[env_ids] = 0.
+            self.mit_push_gain[env_ids] = 1.
         self._backlash_remaining[env_ids] = 0.0
         self._previous_target_sign[env_ids] = 0.0
 

@@ -221,6 +221,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if getattr(self.alg,"imitation",None) is not None:
                 start=self.current_learning_iteration-self.alg.imitation.updates
                 self._jump_evaluations=tuple(start+i for i in (0,100,250,500,800))
+                if "min_push_gain" in self.jump:
+                    self._jump_evaluations += tuple(range(1500, self.current_learning_iteration+num_learning_iterations, 500))
             self._final_iteration = self.current_learning_iteration + num_learning_iterations - 1
             if self.jump and self.current_learning_iteration == 0 and self.logger.log_dir and (Path(self.logger.log_dir)/"provenance.json").is_file():
                 self.save(str(Path(self.logger.log_dir) / "initial.pt"))

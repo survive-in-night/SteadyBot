@@ -54,7 +54,7 @@ class MixedSkills(Skills):
             self.streak = 0
 
 
-def sample_task(sample, weights, level, ordinary=False):
+def sample_task(sample, weights, level, ordinary=False, full_range=False):
     u, v, a, s = sample.unbind(1)
     # Target episodes keep their task until termination. Only resample ordinary slots.
     choices = weights[:REACH] if ordinary else weights
@@ -69,7 +69,9 @@ def sample_task(sample, weights, level, ordinary=False):
     z = torch.where(task == EXTEND, 0.5 - 0.29 * value, z)
     z = torch.where((task == DRIVE) & (v < 0.35), 0.10 + v, z)
     z = torch.where(
-        (task == JUMP) | (task == MOVING), 0.51 + (0.14 if level <= 3 else 0.49) * v, z
+        (task == JUMP) | (task == MOVING),
+        0.51 + (0.14 if level <= 3 and not full_range else 0.49) * v,
+        z,
     )
     speed = (0.1 + 0.55 * s) * ((task == DRIVE) | (task == MANEUVER) | (task == MOVING))
     return task, torch.stack(
@@ -195,7 +197,9 @@ class Exercises:
         )
 
     def schedule(self, j, slot, sample):
-        task, cmd = sample_task(sample, j.skills.mix(), j.level, True)
+        task, cmd = sample_task(
+            sample, j.skills.mix(), j.level, True, full_range="min_push_gain" in j.cfg
+        )
         change = (slot > j.applied_slot) & (j.phase == 0) & (j.task < REACH)
         if self.forced:
             change.zero_()

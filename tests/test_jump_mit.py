@@ -827,3 +827,29 @@ def test_imitation_fades_but_keeps_reference():
     assert torch.equal(g.blend(j, sample.clone()), sample)
     g.reset(torch.arange(2))
     assert torch.equal(g.demo, demo)
+
+
+def test_common_preload_preserves_requested_z_and_xy():
+    xyz = torch.tensor([[0.3, 0.1, z] for z in (0.2, 0.5, 0.51, 0.6, 0.8, 1.0)])
+    j = NS(cfg=CFG, phase=torch.zeros(6), xyz=xyz.clone())
+    env = NS(jump=j)
+    for phase in (0, 1, 3, 4, 5):
+        j.phase.fill_(phase)
+        obs = jump.command(env, actor=True)
+        assert torch.equal(obs[:, :2], xyz[:, :2])
+        assert torch.equal(obs[:2], xyz[:2])
+        assert (obs[2:, 2] == 0.6).all()
+        assert torch.equal(jump.command(env), xyz)
+    j.phase.fill_(2)
+    assert torch.equal(jump.command(env, actor=True), xyz)
+    j.cfg = {}
+    j.phase.zero_()
+    assert torch.equal(jump.command(env, actor=True), xyz)
+
+
+def test_full_range_at_first_stage():
+    from steadybot.training.mjlab_pipeline.jump_mix import sample_task
+
+    sample = torch.tensor([[0.6, 0.0, 0.1, 0.2], [0.6, 1.0, 0.1, 0.2]])
+    _, xyz = sample_task(sample, CFG["mix"]["percent"], 1, full_range=True)
+    assert xyz[:, 2].tolist() == pytest.approx([0.51, 1.0])

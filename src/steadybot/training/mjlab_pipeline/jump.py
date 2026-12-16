@@ -57,9 +57,19 @@ def bound_xyz(xyz):
     return torch.cat((xy, xyz[..., 2:3].clamp(0, 1)), -1)
 
 
-def command(env):
+def policy_command(j):
+    """Hide the requested jump height until push-off, including the idle history."""
+    common = j.cfg.get("common_preload_z")
+    if common is None:
+        return j.xyz
+    z = j.xyz[:, 2]
+    masked = torch.where((z > 0.5) & (j.phase != 2), common, z)
+    return torch.cat((j.xyz[:, :2], masked[:, None]), 1)
+
+
+def command(env, actor=False):
     if hasattr(env, "jump"):
-        return env.jump.xyz
+        return policy_command(env.jump) if actor else env.jump.xyz
     return torch.zeros((env.num_envs, 3), device=env.device)
 
 
@@ -108,13 +118,15 @@ def configure(cfg, agent):
     agent.actor.class_name = (
         "steadybot.training.mjlab_pipeline.transformer:SpatialPursuitTransformer"
     )
-    for group in cfg.observations.values():
+    for name, group in cfg.observations.items():
         group.terms["encoder_forward_speed"].params["forward_sign"] = 1.0
         if params.get("residual"):
             from .jump_residual import features
 
             group.terms["jump_phase_state"] = ObservationTermCfg(func=features)
-        group.terms["travel_direction_xyz"] = ObservationTermCfg(func=command)
+        group.terms["travel_direction_xyz"] = ObservationTermCfg(
+            func=command, params={"actor": name == "actor"}
+        )
     cfg.rewards = {
         k: RewardTermCfg(func=reward, weight=1.0, params={"key": k})
         for k in reward_keys(params)
@@ -259,7 +271,10 @@ class Jump:
             from .jump_mix import sample_task
 
             self.task[ids], self.commanded[ids] = sample_task(
-                sample, self.skills.mix(), self.level
+                sample,
+                self.skills.mix(),
+                self.level,
+                full_range="min_push_gain" in self.cfg,
             )
             self.mix.reset(self, env, ids, orientations)
         else:
@@ -433,13 +448,13 @@ class Jump:
         depth = ((normal - self.actual) / (normal - low)).clamp(0, 1)
         prepare = (depth - self.depth).clamp_min(0) * preload * both * upright
         self.depth += prepare
-        thrust = (
-            (
-                self.vz.clamp(0, self.cfg.get("push_speed_m_s", 1.0)) - self.push_best
-            ).clamp_min(0)
-            * push
-            * upright
-        )
+        speed_limit = self.cfg.get("push_speed_m_s", 1.0)
+        speed = self.vz.clamp(0, speed_limit)
+        if "min_push_gain" in self.cfg:
+            # A small jump should not collect extra credit for maximum speed.
+            target_speed = (2 * 9.81 * self.goal).sqrt().clamp_max(speed_limit)
+            speed = torch.minimum(speed, target_speed)
+        thrust = (speed - self.push_best).clamp_min(0) * push * upright
         # A failed attempt cannot turn repeated bobbing into net credit.
         # Reserve the final half of thrust credit for actual liftoff.
         self.push_best += thrust

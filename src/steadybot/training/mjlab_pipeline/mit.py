@@ -43,6 +43,7 @@ def initialize(term):
     term.mit_params = term._active_limits.new_tensor(motor_rows(term.cfg.mit_mode))
     term.mit_gains = term._active_limits.new_ones((term.num_envs, 2))
     # Zero selects the original per-motor Kd, including legacy checkpoints.
+    term.mit_push_gain = term._active_limits.new_ones(term.num_envs)
     term.mit_leg_kd = term._active_limits.new_zeros(term.num_envs)
     term.mit_diag = term._active_limits.new_zeros((term.num_envs, 7, 4))
 
@@ -51,6 +52,7 @@ def request(term, commands, velocity):
     low, high, kp, kd, _ = term.mit_params.T
     if term.cfg.push_kd is not None:
         override = term.mit_leg_kd[:, None]
+        kp = torch.where(term._leg_mask, kp * term.mit_push_gain[:, None], kp)
         kd = torch.where((override > 0) & term._leg_mask, override, kd)
     desired = commands * torch.where(commands < 0, -low, high)
     actual = term._entity.data.joint_pos[:, term._target_ids]

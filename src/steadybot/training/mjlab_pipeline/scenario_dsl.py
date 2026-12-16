@@ -251,7 +251,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         if (document.get("id") != "jump-mit-v1" or not isinstance(j, dict)
                 or type(j.get("z_interval_s",20)) not in (int,float)
                 or not 1 <= j.get("z_interval_s",20) <= 3600
-                or set(j) - {"link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s", "residual", "posture_assist", "imitation"} != {"heights_m", "peak_m", "settle_s"}
+                or set(j) - {"link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s", "residual", "posture_assist", "imitation", "common_preload_z", "min_push_gain"} != {"heights_m", "peak_m", "settle_s"}
                 or j.get("link_m", .1) not in (.1, .12, .14)
                 or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
                 or any(not isinstance(j[k], list) or len(j[k]) != n
@@ -275,6 +275,12 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         if not isinstance(weights, dict) or set(weights)-WEIGHTS.keys() or any(
                 type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in weights.values()):
             raise ScenarioValidationError("Invalid Jump MIT weights")
+        if "common_preload_z" in j or "min_push_gain" in j:
+            if (not j.get("residual") or type(j.get("common_preload_z")) not in (int,float)
+                    or not .5 < j["common_preload_z"] <= 1
+                    or type(j.get("min_push_gain")) not in (int,float)
+                    or not 0 < j["min_push_gain"] < 1):
+                raise ScenarioValidationError("Invalid Jump preload or thrust gain")
         if "imitation" in j:
             im = j["imitation"]
             if (not j.get("posture_assist") or not isinstance(im,dict)

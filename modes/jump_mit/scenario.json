@@ -115,6 +115,8 @@
     "settle_s": 0.3,
     "leg_speed_rad_s": 50.0,
     "push_kd": 0.25,
+    "common_preload_z": 0.6,
+    "min_push_gain": 0.65,
     "push_speed_m_s": 1.4,
     "stand_tilt_deg": [
       2.0,

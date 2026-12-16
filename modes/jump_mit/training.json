@@ -5,6 +5,6 @@
   },
   "ppo": {
     "learning_rate": 0.000003,
-    "max_iterations": 1000
+    "max_iterations": 5000
   }
 }

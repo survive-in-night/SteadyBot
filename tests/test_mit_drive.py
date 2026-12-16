@@ -168,3 +168,29 @@ def test_jump_speed_only_changes_leg_motors():
     assert motor.no_load_speed_rad_s == (50, 50, 85, 12, 50, 50, 85)
     assert motor.push_kd == .25
     assert motor.mit_mode == profile()
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_jump_push_gain_scales_legs_only_under_load(device):
+    if device.startswith("cuda"):
+        import warp as wp
+        wp.init()
+    t = fixture(5, device)
+    t.dead_zone = torch.zeros((5, 1), device=device)
+    t.cfg.push_kd = .25
+    t._env.jump = SimpleNamespace(
+        cfg={"min_push_gain": .65},
+        phase=torch.tensor([1., 2., 2., 2., 2.], device=device),
+        xyz=torch.tensor([[0., 0., z] for z in (.6, .6, .8, 1., .6)], device=device),
+        air=torch.tensor([0., 0., 0., 0., .02], device=device),
+    )
+    t._entity.data.joint_pos.fill_(-.05)
+    Action.process_actions(t, torch.zeros_like(t._raw_actions))
+    Action.apply_actions(t)
+    factors = torch.tensor([1., .72, .86, 1., 1.], device=device)
+    for i in (0, 1, 4, 5):
+        torch.testing.assert_close(t.mit_diag[:, i, 2], .05*t.mit_params[i, 2]*factors)
+    torch.testing.assert_close(t.mit_diag[:, 3, 2], t.mit_diag[0, 3, 2].expand(5))
+    Action.reset(t, torch.tensor([1], device=device))
+    assert t.mit_push_gain[1] == 1

@@ -119,12 +119,12 @@ class World:
                 c, s = yaw.cos(), yaw.sin()
                 local = torch.stack((x * c + y * s, y * c - x * s, yaw * 0))
                 if self.jump:
-                    from steadybot.training.mjlab_pipeline.jump import bound_xyz
+                    from steadybot.training.mjlab_pipeline.jump import bound_xyz, policy_command
                     local[2] = self.z
                     local = bound_xyz(local)
                     self.env.jump.manual = True
                     self.env.jump.xyz[0] = local
-                self.obs["actor"][0, -3:] = local
+                self.obs["actor"][0, -3:] = policy_command(self.env.jump)[0] if self.jump else local
             else:
                 local = d.qvel[0, :3] * 0
             state = torch.cat((d.qpos[0], d.qvel[0], local))

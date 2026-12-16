@@ -266,6 +266,9 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
             manifest.update(jump_phase_state=["idle","crouch","thrust","flight","landing","recovery",
                 "phase_seconds_capped_1","left_support","right_support","com_vz_m_s","left_length_m","right_length_m"],
                 jump_assistance=0)
+        if "common_preload_z" in saved["infos"]["jump"]:
+            manifest.update(jump_z_input="For Z > 0.5 use common_preload_z except in thrust. Keep raw Z for motor gains.",
+                            jump_kp="During grounded thrust only, multiply hip and knee Kp by min_push_gain + (1-min_push_gain)*(2*Z-1).")
         manifest.update(geometry=saved["infos"]["geometry"], jump=saved["infos"]["jump"],
                         travel_direction_xyz=dict(xy_max_norm=1., z_range=[0.,1.], neutral=.2,
                                                   jump_above=.5, independent_z=True))

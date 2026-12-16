@@ -31,6 +31,26 @@ a fresh optimizer. To continue a 65-input run, replace `--initialize-actor`
 with `--resume` and supply the numbered checkpoint, keeping the saved
 scenario. Older runs use their own scenario snapshots.
 
+## Continuing to 5,000 updates
+
+The current run resumes the first 1,000 updates including the frozen teacher
+and optimizer. With the environment variables above, run the following
+command to reproduce the continuation from the local checkpoint.
+
+```powershell
+$source = Get-Item -ErrorAction Stop `
+  logs/rsl_rl/steadybot_follow_point_flat_jump_mit/2026-12-16_07-57-19/model_999.pt
+python -m steadybot.entrypoints.train Mjlab-FollowPoint-Flat-SteadyBot `
+  --experiment jump_mit --config modes/jump_mit/training.json `
+  --scenario-config modes/jump_mit/scenario.json --resume $source.FullName `
+  --num-envs 16384 --max-iterations 4000 --live-fps 15 --live-viewer viser
+```
+
+The CLI counts additional updates on resume. For another checkpoint N use
+4999 minus N. The final file is `model_4999.pt`. The ongoing imitation
+schedule reaches zero motor assistance at 1,300 cumulative updates.
+Long runs also evaluate every 500 updates starting at 1,500.
+
 ## Continuing with imitation
 
 To run the 1,000 additional updates from the selected checkpoint, use the
@@ -145,6 +165,26 @@ clear that gap for two control ticks and upward motion. The next attempt
 requires 0.3 seconds of stable support. The curriculum gradually removes jump assistance.
 Promotion depends on success and may take longer than one experiment.
 
+## Common preload and variable push-off
+
+For every requested Z above 0.5 the actor sees the same jump cue
+(`jump.common_preload_z`, default 0.6) except during thrust. This also covers
+the wait for ground contact. The commanded crouch is 151 mm and push-off
+requires both wheels supported, upright posture and height at most 160 mm.
+XY is unchanged. The critic, reward and viewer retain the requested Z.
+All stages sample the full jump range. Old scenarios without these keys
+retain their original input and motor behavior.
+
+During grounded thrust, the actor receives the requested Z. The hip and
+knee proportional gains are multiplied by
+`min_push_gain + (1 - min_push_gain) * (2 * Z - 1)`. The default minimum
+is 0.65, giving 72%, 86% and 100% at Z 0.6, 0.8 and 1.0. Motor torque
+limits still apply. The actual rise depends on the learned action and
+contact dynamics. The upward speed reward saturates at the smaller of
+the configured speed cap and the ballistic speed for the requested rise.
+Studio and evaluation use the same cue. ONNX clients must apply the cue
+and gain schedule described in the export manifest.
+
 ## Leg response during a jump
 
 The simulation uses a no-load speed of 50 rad/s for hips and knees.
@@ -211,7 +251,7 @@ Missed attempts and ignored commands count against the landing rate.
 ## Evaluation
 
 For a fresh imitation run the trainer evaluates the initial actor before
-optimization and after 100, 250, 500, 800 and 1000 updates. Checkpoints use zero-based iteration numbers,
+optimization and after 100, 250, 500, 800 and the final update. Checkpoints use zero-based iteration numbers,
 so update 100 uses `model_99.pt`. The initial actor is `initial.pt`.
 The regular 25-iteration checkpoint schedule is independent.
 
