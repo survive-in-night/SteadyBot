@@ -15,6 +15,13 @@ class ExportWeight(torch.autograd.Function):
         return graph.op("DequantizeLinear", packed, scale, zero, axis_i=0)
 
 
+class ExportTanh(nn.Tanh):
+    """Match rounding before the next INT8 activation quantizer."""
+    def forward(self, inputs):
+        x = inputs.double().clamp(-20, 20)
+        return (2. / (1. + (-2. * x).exp()) - 1.).float()
+
+
 class ExportNorm(nn.LayerNorm):
     """Keep reduction order from moving activations across INT8 boundaries."""
     def forward(self, inputs):
@@ -76,6 +83,8 @@ class PolicyLinear(nn.Linear):
 
 def configure_precision(model, precision="fp32", quantization="none", inference_backend="torch", export=False, precise_export=False):
     for name, layer in model.named_modules():
+        if name.startswith('velocity_head.'):
+            continue
         if export and precise_export and quantization == "int8" and isinstance(layer, nn.LayerNorm):
             layer.__class__ = ExportNorm
         if not isinstance(layer, nn.Linear):

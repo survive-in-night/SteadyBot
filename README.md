@@ -6,6 +6,8 @@ SteadyBot is a two-wheeled robot with articulated legs. Drive a trained policy i
 
 [Watch a 12-second demo](studio/demo/film.mp4) · [Drive with WASD](#drive-with-wasd) · [Try the PID simulator](#try-the-pid-simulator) · [Train with Viser](#train-with-viser)
 
+[Compare Jump MIT velocity estimation profiles](docs/VELOCITY_ESTIMATION.md)
+
 ## Drive with WASD
 
 From the repository root, run this command in an environment with the [Studio dependencies](#install-the-dependencies).

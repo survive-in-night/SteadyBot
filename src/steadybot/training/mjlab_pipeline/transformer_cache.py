@@ -117,4 +117,4 @@ class TransformerCache:
             tokens = tokens + block.ff(tokens)
         self.position.add_(1).remainder_(16)
         self.lengths.add_(1).clamp_max_(16)
-        return actor.mlp(tokens)
+        return actor.mlp(actor.actor_features(tokens))

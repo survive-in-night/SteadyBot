@@ -71,11 +71,11 @@ def _describe_mit(manifest, infos):
 
 
 def export_rsl_checkpoint(
-    task_id: str, checkpoint: Path, output: Path, *, seed: int = 1234, quantization=None
+    task_id: str, checkpoint: Path, output: Path, *, seed: int = 1234, quantization=None, include_velocity=False
 ) -> dict[str, object]:
     import onnxruntime as ort
     import torch
-    import mjlab.tasks  # registers built-in and plugin tasks
+    import mjlab.tasks  # noqa: F401 - registers built-in and plugin tasks
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
     from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
@@ -95,8 +95,10 @@ def export_rsl_checkpoint(
     if not checkpoint.exists():
         raise FileNotFoundError(checkpoint)
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    if include_velocity and not (saved.get("infos") or {}).get("velocity_estimation",{}).get("enabled"):
+        raise ValueError("Velocity output requires a trained velocity head")
     if any(k in saved["actor_state_dict"] for k in ("blocks.0.relative_bias","blocks.0.gates.weight")):
-        return export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization)
+        return export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization, include_velocity)
     infos = saved.get("infos") or {}
     if quantization == "int8":
         raise ValueError("INT8 requires a spatial transformer")
@@ -182,7 +184,7 @@ def export_rsl_checkpoint(
     env.close()
     return {"onnx": str(output), "manifest": str(manifest_path), **manifest}
 
-def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization=None):
+def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization=None, include_velocity=False):
     import torch
     import onnxruntime as ort
     from tensordict import TensorDict
@@ -210,10 +212,19 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         extra_terms.append(("travel_direction_xyz", 3))
         actor_type = SpatialPursuitTransformer
     terms = (*base_terms, ("previous_requested_action", 8), *extra_terms)
+    info = saved["infos"]
+    options = {}
+    if info.get("sensor_profile") or info.get("velocity_estimation"):
+        from .velocity import TERMS, settings
+        if (info.get("sensor_profile") != "physical_v1" or info.get("velocity_schema") != 1
+                or actor_type is not SpatialPursuitTransformer or width != 64):
+            raise ValueError("Invalid physical profile")
+        terms = TERMS
+        options["velocity_estimation"] = settings({"observations":info,"velocity_estimation":info["velocity_estimation"]})
     obs = torch.zeros(1, sum(size for _, size in terms))
     actor = actor_type(TensorDict({"actor": obs}, batch_size=[1]),
         {"actor": ["actor"]}, "actor", 8, hidden_dims=(128,128), activation="tanh",
-        distribution_cfg={"class_name":"GaussianDistribution","init_std":0.2})
+        distribution_cfg={"class_name":"GaussianDistribution","init_std":0.2}, **options)
     actor.load_state_dict(saved["actor_state_dict"])
     quantization = quantization or saved.get("infos", {}).get("compute", {}).get("quantization", "none")
     if quantization == "int8":
@@ -222,11 +233,22 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         from .precision import configure_precision
         configure_precision(actor, quantization="int8", export=True,
                             precise_export=bool((saved["infos"].get("jump") or {}).get("residual")))
-    graph = (DeltaTorquePolicy(actor) if delta else StatefulTorquePolicy(actor)).eval()
+    if options and quantization == "int8":
+        from .precision import ExportTanh
+        for block in actor.blocks:
+            block.export_precision = True
+        for layer in actor.mlp:
+            if isinstance(layer, torch.nn.Tanh):
+                layer.__class__ = ExportTanh
+    if options and info["velocity_estimation"]["mode"] == "auxiliary" and not include_velocity:
+        actor.velocity_head = None
+    graph = (DeltaTorquePolicy(actor) if delta else StatefulTorquePolicy(actor, include_velocity)).eval()
     memory = torch.zeros(2,4,16,16) if delta else torch.zeros(2,16,1,actor.width)
     length = torch.zeros(1, dtype=torch.long)
     inputs = ["observation", "memory", "length"]
     outputs = ["normalized_torque", "next_memory", "next_length"]
+    if include_velocity:
+        outputs.append("body_velocity_m_s")
     graph, outputs[0] = _with_mit_output(graph, saved["infos"])
     output.parent.mkdir(parents=True, exist_ok=True)
     if delta:
@@ -238,7 +260,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
     generator = torch.Generator().manual_seed(seed)
     error = 0.0
     with torch.no_grad():
-        for episode_steps in (37, 5, 23):
+        for episode_steps in ((103, 5, 148) if options else (37, 5, 23)):
             h, n = memory, length
             oh, on = memory.numpy(), length.numpy()
             for _ in range(episode_steps):
@@ -247,8 +269,11 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
                     y, h = graph(x,h)
                     oy, oh = session.run(outputs, dict(zip(inputs,(x.numpy(),oh))))
                 else:
-                    y, h, n = graph(x, h, n)
-                    oy, oh, on = session.run(outputs, dict(zip(inputs, (x.numpy(), oh, on))))
+                    y, h, n, *v = graph(x, h, n)
+                    oy, oh, on, *ov = session.run(outputs, dict(zip(inputs, (x.numpy(), oh, on))))
+                    if include_velocity:
+                        np.testing.assert_allclose(v[0].numpy(), ov[0], atol=1e-5, rtol=0)
+                        error = max(error, float(np.max(np.abs(v[0].numpy()-ov[0]))))
                 error = max(error, float(np.max(np.abs(y.numpy()-oy))), float(np.max(np.abs(h.numpy()-oh))))
                 np.testing.assert_array_equal(n.numpy(), on)
     if not np.isfinite(error) or error > 1e-5:
@@ -272,5 +297,12 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         manifest.update(geometry=saved["infos"]["geometry"], jump=saved["infos"]["jump"],
                         travel_direction_xyz=dict(xy_max_norm=1., z_range=[0.,1.], neutral=.2,
                                                   jump_above=.5, independent_z=True))
+    if options:
+        manifest.pop("previous_applied_action", None)
+        manifest["jump_phase_state"].remove("com_vz_m_s")
+        manifest.update(sensor_profile="physical_v1", velocity_estimation=info["velocity_estimation"],
+                        velocity_output="body_velocity_m_s" if include_velocity else None,
+                        motor_current="signed A / current_limit_a, last slot zero",
+                        phase_source="velocity.Sensors, binary wheel switches", control_period_s=0.02)
     output.with_suffix(".manifest.json").write_text(json.dumps(manifest, indent=2))
     return {"onnx":str(output), **manifest}

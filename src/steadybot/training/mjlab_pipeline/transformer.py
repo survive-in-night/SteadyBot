@@ -26,10 +26,13 @@ class AttentionBlock(nn.Module):
         mask = (age >= 0) & (age <= 16) & available.T[:, None, None, :]
         if same_episode is not None:
             mask = mask & same_episode
+        # Small inference rounding errors can flip the next quantizer bin.
+        if getattr(self,"export_precision",False):
+            q, k, v = q.double(), k.double(), v.double()
         scores = q[:, :, 16:] @ k.transpose(-2, -1) * 0.25
         scores = scores + self.relative_bias[:, age.clamp(0, 16)]
         attended = (scores.masked_fill(~mask, -1e9).softmax(-1) @ v).permute(2, 0, 1, 3).flatten(2)
-        x = tokens + self.out(attended)
+        x = tokens + self.out(attended.float() if getattr(self,"export_precision",False) else attended)
         return x + self.ff(x)
 
 
@@ -108,9 +111,12 @@ class RecurrentTransformer(MLPModel):
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.device(x.device), torch.cuda.graph(graph):
                     cache.output = cache.step(self, cache.input, fused=True)
+                cache.velocity = getattr(self,"velocity_prediction",None)
                 cache.graph = graph
             cache.input.copy_(x)
             cache.graph.replay()
+            if cache.velocity is not None:
+                self.velocity_prediction = cache.velocity
             return cache.output.clone()
         output = cache.step(self, x, fused=self.cache_backend != "torch")
         cache.warmed = True
@@ -125,8 +131,20 @@ class RecurrentTransformer(MLPModel):
         episodes = torch.nn.functional.pad(dones[:-1, :, 0].T, (17, 0)).cumsum(1)
         same = episodes[:, None, 16:, None] == episodes[:, None, None, :]
         tokens, _, _ = self.sequence(x, memory, state[0, :, self.width], same)
-        self.distribution.update(self.mlp(tokens))
+        self.distribution.update(self.mlp(self.actor_features(tokens)))
         # PPO scores the actions in storage. Sampling again would synchronize CUDA.
+
+    def actor_features(self, tokens):
+        if getattr(self,"velocity_head",None) is None:
+            return tokens
+        with torch.autocast(device_type=tokens.device.type, enabled=False):
+            velocity = self.velocity_head(tokens.float())
+        self.velocity_prediction = velocity
+        if self.velocity_cfg["mode"] == "auxiliary_with_actor":
+            if self.velocity_cfg["detach_velocity_for_actor"]:
+                velocity = velocity.detach()
+            return torch.cat((tokens, velocity), -1)
+        return tokens
 
     def sequence(self, observations, memory, lengths, same_episode=None):
         tokens = self.embedding(observations)
@@ -150,9 +168,9 @@ class RecurrentTransformer(MLPModel):
         lengths = state[0, :, self.width]
         tokens, next_memory, lengths = self.sequence(x.unsqueeze(0) if masks is None else x, memory, lengths)
         if masks is not None:
-            return unpad_trajectories(tokens, masks)
+            return self.actor_features(unpad_trajectories(tokens, masks))
         self.memory = torch.cat((next_memory.reshape(32, batch, self.width), lengths.expand(32, 1, batch).transpose(1, 2)), -1).detach()
-        return tokens[0]
+        return self.actor_features(tokens[0])
 
     def get_hidden_state(self):
         return self.memory
@@ -196,18 +214,35 @@ class PursuitTransformer(RecurrentTransformer):
 class SpatialPursuitTransformer(RecurrentTransformer):
     width = 128
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, velocity_estimation=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.embedding = nn.Sequential(nn.Linear(self.obs_dim, self.width), nn.LayerNorm(self.width))
+        if velocity_estimation and velocity_estimation["enabled"]:
+            self.velocity_cfg = velocity_estimation
+            # Preserve the initialization stream for the critic and the environment.
+            with torch.random.fork_rng(devices=[]):
+                a, b = velocity_estimation["hidden_dims"]
+                self.velocity_head = nn.Sequential(nn.Linear(self.width,a),nn.SiLU(),
+                    nn.Linear(a,b),nn.SiLU(),nn.Linear(b,3))
+                if velocity_estimation["mode"] == "auxiliary_with_actor":
+                    first = self.mlp[0]
+                    wider = nn.Linear(self.width+3,first.out_features)
+                    with torch.no_grad():
+                        wider.weight.zero_()
+                        wider.weight[:,:self.width].copy_(first.weight)
+                        wider.bias.copy_(first.bias)
+                    self.mlp[0] = wider
 
 
 class StatefulTorquePolicy(nn.Module):
     """Single-world ONNX step. The caller owns memory and resets it per episode."""
 
-    def __init__(self, actor):
+    def __init__(self, actor, include_velocity=False):
         super().__init__()
         self.actor = actor
+        self.include_velocity = include_velocity
 
     def forward(self, observation, memory, length):
         latent, next_memory, next_length = self.actor.sequence(observation.unsqueeze(0), memory, length)
-        return torch.tanh(self.actor.mlp(latent[0])), next_memory, next_length
+        result = (torch.tanh(self.actor.mlp(self.actor.actor_features(latent[0]))), next_memory, next_length)
+        return (*result, self.actor.velocity_prediction) if self.include_velocity else result

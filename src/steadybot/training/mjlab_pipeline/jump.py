@@ -57,6 +57,13 @@ def bound_xyz(xyz):
     return torch.cat((xy, xyz[..., 2:3].clamp(0, 1)), -1)
 
 
+def actor_command(env):
+    if hasattr(env, "velocity_sensors"):
+        from .velocity import physical_command
+        return physical_command(env)
+    return policy_command(env.jump)
+
+
 def policy_command(j):
     """Hide the requested jump height until push-off, including the idle history."""
     common = j.cfg.get("common_preload_z")

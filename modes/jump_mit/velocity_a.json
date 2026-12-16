@@ -1,0 +1,26 @@
+{
+  "extends": "training.json",
+  "seed": 42,
+  "adaptive": {
+    "num_envs": 16384,
+    "enabled": false
+  },
+  "observations": {
+    "sensor_profile": "physical_v1"
+  },
+  "velocity_estimation": {
+    "enabled": false,
+    "mode": "off",
+    "hidden_dims": [
+      64,
+      32
+    ],
+    "activation": "silu",
+    "loss_type": "mse",
+    "loss_coef": 0.1,
+    "detach_velocity_for_actor": true,
+    "normalize_targets": true,
+    "coordinate_frame": "body",
+    "log_metrics": true
+  }
+}

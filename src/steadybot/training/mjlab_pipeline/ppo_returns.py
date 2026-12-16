@@ -95,6 +95,7 @@ def _masked_reference(st, valid, following, gamma, lam):
 class SteadyBotPPO(PPO):
     pass_heads = None
     imitation = None
+    velocity = None
 
     def enable_world_replay(self, capture=True):
         from .ppo_replay import ReplayGraph
@@ -154,6 +155,8 @@ class SteadyBotPPO(PPO):
         return transition.actions
 
     def act(self, obs):
+        if self.velocity is not None:
+            self.velocity.before(self.storage.step)
         self.input_valid = finite_rows(*obs.values())
         compact = getattr(self, "compact_rollout", False)
         if compact or not self.input_valid.all():
@@ -163,6 +166,10 @@ class SteadyBotPPO(PPO):
         actions = self._compact_act(obs) if compact else super().act(obs)
         tr = self.transition
         self.input_valid &= finite_rows(actions, tr.values, tr.actions_log_prob, *tr.distribution_params)
+        if self.velocity is not None:
+            self.velocity.prediction(self.storage.step,self.actor)
+            if self.velocity.enabled:
+                self.input_valid &= finite_rows(self.velocity.target[self.storage.step],self.velocity.pred[self.storage.step])
         return clean_rows(actions, self.input_valid)
 
     def process_env_step(self, obs, rewards, dones, extras):
@@ -178,6 +185,8 @@ class SteadyBotPPO(PPO):
             valid &= ~extras["invalid_physics"].reshape(-1).bool()
         if self.imitation is not None:
             self.imitation.after_step(self.storage.step,dones,valid)
+        if self.velocity is not None:
+            self.velocity.after(self.storage.step,valid,dones,extras)
         if "standing_record_s" in extras:
             ended = dones.bool() & valid
             if getattr(self, "compact_rollout", False):
@@ -221,6 +230,7 @@ class SteadyBotPPO(PPO):
 
     def update(self):
         valid = self.valid_transitions
+        velocity_metrics=self.velocity.prepare(valid) if self.velocity is not None else {}
         excluded = int((~valid).sum())
         if not excluded and self.pass_heads is None and not getattr(self, "staged_pursuit", False):
             result = super().update()
@@ -238,6 +248,7 @@ class SteadyBotPPO(PPO):
                           episode_duration_s=durations.mean().item(),
                           early_fall_fraction=early.mean().item())
             self.outcomes.clear()
+        result.update(velocity_metrics)
         result["excluded_transitions"] = excluded
         return result
 
@@ -280,6 +291,10 @@ class SteadyBotPPO(PPO):
             aux = losses(self.actor.output_mean[keep], b.demo[keep],
                          self.imitation.guide.bounds, self.imitation.env.jump.cfg["link_m"])
             loss = loss + (aux * self.imitation.weights).sum()
+        if self.velocity is not None and self.velocity.enabled:
+            from .velocity import velocity_loss
+            loss = loss + self.velocity.cfg["loss_coef"] * velocity_loss(
+                self.actor.velocity_prediction[keep],b.body_velocity[keep],self.velocity.scale)
         self.optimizer.zero_grad(set_to_none=True)
         loss.backward()
         for model in (self.actor, self.critic):
@@ -333,6 +348,10 @@ class SteadyBotPPO(PPO):
                 width=st.num_envs // self.num_mini_batches
                 start=batch_index % self.num_mini_batches * width
                 b.demo=self.imitation.targets[:,start:start+width]
+            if self.velocity is not None and self.velocity.enabled:
+                width=st.num_envs // self.num_mini_batches
+                start=batch_index % self.num_mini_batches * width
+                b.body_velocity=self.velocity.target[:,start:start+width]
             epoch = batch_index // self.num_mini_batches
             if initial_context is not None:
                 batch_worlds = st.num_envs // self.num_mini_batches

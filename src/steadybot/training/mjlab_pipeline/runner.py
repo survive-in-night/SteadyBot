@@ -43,6 +43,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         objectives = (program or {}).get("ppo_objectives")
         if objectives:
             train_cfg["critic"]["objectives"] = len(objectives)
+        self.velocity_cfg = getattr(env.unwrapped.cfg.commands["motion"],"velocity_estimation",None)
+        if self.velocity_cfg:
+            train_cfg["actor"]["velocity_estimation"]=self.velocity_cfg
         super().__init__(env, train_cfg, log_dir, device, **kwargs)
         self.compute = getattr(self._steadybot_training_env.unwrapped.cfg.commands["motion"], "policy_compute", {})
         if self.compute:
@@ -78,6 +81,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         self.alg.adaptive_lr_ceiling = 3e-5 if (program or {}).get("adaptive_reach_rewards") in ("hold_v3", "return_v4") else 5e-5
         if objectives:
             self.alg.configure_objectives(self._steadybot_training_env.unwrapped, objectives, program["ppo_passes"])
+        if self.velocity_cfg and log_dir is not None:
+            if replay not in ("graph","eager") or not terrain_pursuit:
+                raise ValueError("Physical profile requires reset-aware world replay")
+            from .velocity import Rollout
+            self.alg.velocity=Rollout(self.alg,env.unwrapped,self.velocity_cfg)
         self._imitation_state = None
         if (self.jump or {}).get("imitation") and log_dir is not None:
             from .jump_imitation import Imitation
@@ -94,7 +102,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 map_location=device,
             )
             print(f"[WARM START] Loaded actor/normalizer; reset PPO state from {warm_start}")
-        self._set_or_clamp_action_std(initial_action_std if warm_start else None)
+        self._set_or_clamp_action_std(initial_action_std if warm_start and not self.velocity_cfg else None)
         requested_lr = float(train_cfg["algorithm"]["learning_rate"])
         if self.terrain:
             self.alg.adaptive_lr_ceiling = requested_lr
@@ -273,6 +281,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             "curriculum_level": float(getattr(self._steadybot_training_env, "steadybot_curriculum_level", 1.0)),
             "episode_counters": getattr(self._steadybot_training_env, "steadybot_episode_counters", None),
         })
+        if self.velocity_cfg:
+            checkpoint_infos.update(velocity_estimation=self.velocity_cfg,sensor_profile="physical_v1",
+                velocity_statistics=self.alg.velocity.state(),velocity_schema=1)
         super().save(path, infos=checkpoint_infos)
         if getattr(self,"_evaluated_path",None) == path:
             return
@@ -284,7 +295,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         iteration = self.current_learning_iteration
         # rsl_rl numbers updates from zero. Evaluate actual update counts.
         updates = 0 if checkpoint.name == "initial.pt" else iteration + 1
-        if (self.jump and (updates in getattr(self,"_jump_evaluations",(0,100,250,500)) or iteration == getattr(self, "_final_iteration", -1))
+        if (self.jump and os.getenv("STEADYBOT_SKIP_JUMP_EVAL") != "1" and (updates in getattr(self,"_jump_evaluations",(0,100,250,500)) or iteration == getattr(self, "_final_iteration", -1))
                 and (checkpoint.parent/"provenance.json").is_file()
                 and getattr(self,"_jump_eval",None) != updates):
             self._jump_eval = updates
@@ -360,6 +371,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         saved = torch.load(path, map_location="cpu", weights_only=False)
         check_mode(saved, self.mit_mode)
         meta = saved.get("infos", {})
+        physical_transfer=bool(self.velocity_cfg and not meta.get("sensor_profile") and load_cfg=={"actor":True})
+        if not physical_transfer and (meta.get("velocity_estimation")!=self.velocity_cfg
+            or (self.velocity_cfg and (meta.get("sensor_profile")!="physical_v1" or meta.get("velocity_schema")!=1))):
+            raise ValueError("Incompatible velocity profile or architecture")
+        if physical_transfer and not meta.get("jump"):
+            raise ValueError("Physical transfer requires a Jump MIT checkpoint")
         transfer = bool(self.jump) and not meta.get("jump") and load_cfg == {"actor": True}
         if bool(self.jump) != bool(meta.get("jump")) and not transfer:
             raise ValueError("Jump geometry requires an explicit actor-only transfer")
@@ -369,6 +386,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             terms=list(self._steadybot_training_env.cfg.observations["actor"].terms)
             migrate=(self.jump.get("residual") and meta.get("jump_initial")
                      and not meta["jump"].get("residual") and load_cfg=={"actor":True})
+            if physical_transfer:
+                from .velocity import LEGACY
+                terms=LEGACY
             if migrate:
                 terms.remove("jump_phase_state")
             if (not self.mit_mode or meta.get("mit_mode") != self.mit_mode
@@ -376,6 +396,19 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     or meta.get("actor_observation_terms") != terms):
                 raise ValueError("Incompatible Jump MIT actuator, joint or observation layout")
             jump = self._steadybot_training_env.unwrapped.jump
+            if physical_transfer:
+                from .velocity import migrate as migrate_physical
+                if not meta["jump"].get("residual"):
+                    raise ValueError("Expected 65-input Jump MIT")
+                self.alg.actor.load_state_dict(migrate_physical(saved["actor_state_dict"],self.alg.actor),strict=True)
+                self.alg.critic.load_state_dict(saved["critic_state_dict"],strict=True)
+                jump.level = meta["jump_level"]
+                jump.skills.restore(meta["jump_skills"],False)
+                if "jump_imitation" in meta:
+                    info=meta["jump_imitation"]
+                    self._imitation_state=dict(updates=info["updates"],teacher=migrate_physical(info["teacher"],self.alg.actor))
+                print("[Velocity] Migrated Jump actor, critic and curriculum with a fresh optimizer",flush=True)
+                return meta
             if migrate:
                 from .jump_residual import expand_inputs
                 self.alg.actor.load_state_dict(expand_inputs(saved["actor_state_dict"],True))
@@ -395,6 +428,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if load_cfg is not None:
             del saved
         if load_cfg is None:
+            if self.velocity_cfg:
+                self.alg.velocity.restore(meta["velocity_statistics"])
             if saved.get("infos", {}).get("actor_only_migration"):
                 raise ValueError("migrated checkpoint supports actor initialization only, not resume")
             del saved

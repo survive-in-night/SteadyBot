@@ -10,14 +10,14 @@ import torch
 
 
 @torch.no_grad()
-def evaluate(checkpoint, updates=None, assisted=False):
+def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False):
     import mjlab.tasks  # noqa: F401 - register the task before loading it
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
     from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
     from .config_overlay import apply_overlay, load_overlay
     from .env_cfg import apply_scenario_program
-    from .jump import policy_command
+    from .jump import actor_command
     from .scenario_dsl import load_scenario_program
     from dataclasses import asdict
 
@@ -53,6 +53,9 @@ def evaluate(checkpoint, updates=None, assisted=False):
             j.manual = True
             j.xyz.zero_()
             j.xyz[:, 2] = 0.2
+            if velocity_trials:
+                from .velocity_eval import trials
+                return trials(env, wrapper, policy, runner.alg.actor, obs)
             report = {}
             # 16 trials per command. Use identical initial states across checkpoints.
             cases = [
@@ -79,7 +82,7 @@ def evaluate(checkpoint, updates=None, assisted=False):
                 if t == 25:
                     j.slot_age.zero_()
                     j.xyz.copy_(commands)
-                obs["actor"][:, -3:] = policy_command(j)
+                obs["actor"][:, -3:] = actor_command(env)
                 obs, _, done, _ = wrapper.step(policy(obs))
                 policy.reset(done.bool())
                 alive &= ~done.flatten().bool()
@@ -130,7 +133,7 @@ def evaluate(checkpoint, updates=None, assisted=False):
             j.xyz[:, 2] = 0.2
             returned = torch.zeros_like(alive)
             for _ in range(125):
-                obs["actor"][:, -3:] = policy_command(j)
+                obs["actor"][:, -3:] = actor_command(env)
                 obs, _, done, _ = wrapper.step(policy(obs))
                 policy.reset(done.bool())
                 alive &= ~done.flatten().bool()

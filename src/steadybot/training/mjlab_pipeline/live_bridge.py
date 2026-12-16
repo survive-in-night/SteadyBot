@@ -424,6 +424,8 @@ class LiveTrainingBridge:
             fields["finished_phase"] = self.env.steadybot_finished_phase[ids]
             fields["finished_scenario"] = self.env.steadybot_finished_scenario[ids]
         fields["last_outcome"] = getattr(self.env, "last_episode_outcome", torch.zeros_like(counters))[ids]
+        if hasattr(self.env, "velocity_pair"):
+            fields["velocity_pair"] = torch.where(sampled_done[:,None], 0., self.env.velocity_pair[ids])
         if hasattr(self.env, "jump"):
             jump = self.env.jump
             # One compact row per sampled world; global counts stay on device.

@@ -21,7 +21,7 @@ class AdaptiveConfig:
 
 _TOP_LEVEL = {
     "extends", "seed", "adaptive", "environment", "simulation", "ppo", "compute",
-    "rewards", "commands", "actuator", "randomization", "logger", "live_view", "observations",
+    "rewards", "commands", "actuator", "randomization", "logger", "live_view", "observations", "velocity_estimation",
 }
 _ADAPTIVE = set(AdaptiveConfig.__dataclass_fields__)
 _ENVIRONMENT = {"num_envs", "episode_length_s"}
@@ -84,7 +84,7 @@ def load_overlay(path: Path, *, mit_mode: bool = False) -> dict[str, Any]:
         ("simulation", _SIMULATION), ("ppo", _PPO),
         ("commands", _COMMANDS), ("actuator", _ACTUATOR),
         ("randomization", _RANDOMIZATION),
-        ("live_view", _LIVE_VIEW), ("observations", {"requested_action_history", "actor_architecture", "direction_only"}),
+        ("live_view", _LIVE_VIEW), ("observations", {"requested_action_history", "actor_architecture", "direction_only", "sensor_profile"}),
     ):
         if key in merged:
             if not isinstance(merged[key], dict):
@@ -100,6 +100,9 @@ def load_overlay(path: Path, *, mit_mode: bool = False) -> dict[str, Any]:
         raise ValueError("Invalid compute settings")
     if compute.get("inference_backend") == "int8" and compute.get("quantization") != "int8":
         raise ValueError("INT8 inference requires INT8 QAT")
+    if "velocity_estimation" in merged or "sensor_profile" in merged.get("observations",{}):
+        from .velocity import settings
+        settings(merged)
     return merged
 
 
@@ -292,5 +295,8 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
                 raise ValueError("direction_only requires a spatial policy with travel_direction_xyz")
             group.terms.pop("command")
             group.terms.pop("target_features", None)
+    if "velocity_estimation" in overlay or "sensor_profile" in overlay.get("observations",{}):
+        from .velocity import configure
+        configure(env_cfg, overlay)
     env_cfg.commands["motion"].policy_compute = overlay.get("compute", {})
     return adaptive

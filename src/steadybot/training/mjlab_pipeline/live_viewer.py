@@ -285,6 +285,25 @@ def _is_task_geom(name: str) -> bool:
     return short_name.startswith(("dsl_", "rough_")) or short_name in {"obstacle","floor","platform","ramp"}
 
 
+def _velocity_plot(history):
+    values = np.asarray(history)
+    result = ('<h4>Body velocity · before action · m/s</h4>'
+              '<span style="color:#0088ad">Prediction</span> / '
+              '<span style="color:#d96315">Simulation</span>')
+    for axis, name in enumerate("XYZ"):
+        pair = values[:, [axis, axis + 3]]
+        scale = max(0.1, float(np.abs(pair).max()))
+        result += (f'<p>V{name} {pair[-1,0]:+.3f} / {pair[-1,1]:+.3f} · ±{scale:.2f}</p>'
+                   '<svg viewBox="0 0 300 76" style="background:#15191f;width:100%">'
+                   '<path d="M0 38H300" stroke="#66717a"/>')
+        for samples, color in zip(pair.T, ("#58d4ff", "#ff914c")):
+            points = " ".join(f"{i*300/max(len(samples)-1,1):.1f},{38-35*x/scale:.1f}"
+                              for i,x in enumerate(samples))
+            result += f'<polyline points="{points}" stroke="{color}" fill="none" stroke-width="2"/>'
+        result += "</svg>"
+    return result
+
+
 def _sparkline(values: deque[float], width: int = 300, height: int = 90) -> str:
     if not values:
         return ""
@@ -425,6 +444,7 @@ class ViserLiveViewer:
         self.trails = [deque(maxlen=32), deque(maxlen=32)]
         self.objective_columns = objective_columns(session, reader.session_path)
         self.objective_history = {name: deque(maxlen=180) for name in self.objective_columns}
+        self.velocity_history = deque(maxlen=180)
         self.history: deque[float] = deque(maxlen=180)
         self.last_episode = None
         self.snapshot_fps = 0.0
@@ -680,6 +700,7 @@ class ViserLiveViewer:
         selected_reward = float(frame["episode_reward"][selected])
         episode_key = (int(frame["env_ids"][selected]), selected_episode, self.playback.value)
         if self.last_episode != episode_key or not self.history:
+            self.velocity_history.clear()
             self.history.clear()
             for history in self.objective_history.values():
                 history.clear()
@@ -695,6 +716,11 @@ class ViserLiveViewer:
             charts += f"<h4>{html.escape(name)}  /  episode reward {value:.3f}</h4>" + _sparkline(history)
         if not charts:
             charts = _sparkline(self.history)
+        if "velocity_pair" in frame and not frame["done"][selected]:
+            if exact:
+                self.velocity_history.append(frame["velocity_pair"][selected].copy())
+            if self.velocity_history:
+                charts += _velocity_plot(self.velocity_history)
         term_rows = "".join(
             f"<tr><td>{html.escape(name)}</td><td style='text-align:right'>{value:.3f}</td></tr>"
             for name, value in zip(
