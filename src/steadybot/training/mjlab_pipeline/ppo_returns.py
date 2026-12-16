@@ -94,6 +94,7 @@ def _masked_reference(st, valid, following, gamma, lam):
 
 class SteadyBotPPO(PPO):
     pass_heads = None
+    imitation = None
 
     def enable_world_replay(self, capture=True):
         from .ppo_replay import ReplayGraph
@@ -157,6 +158,8 @@ class SteadyBotPPO(PPO):
         compact = getattr(self, "compact_rollout", False)
         if compact or not self.input_valid.all():
             obs = obs.apply(lambda x: clean_rows(x, self.input_valid))
+        if self.imitation is not None:
+            self.imitation.before_step(self.storage.step,obs)
         actions = self._compact_act(obs) if compact else super().act(obs)
         tr = self.transition
         self.input_valid &= finite_rows(actions, tr.values, tr.actions_log_prob, *tr.distribution_params)
@@ -173,6 +176,8 @@ class SteadyBotPPO(PPO):
         valid = self.input_valid & finite_rows(rewards, *obs.values())
         if "invalid_physics" in extras:
             valid &= ~extras["invalid_physics"].reshape(-1).bool()
+        if self.imitation is not None:
+            self.imitation.after_step(self.storage.step,dones,valid)
         if "standing_record_s" in extras:
             ended = dones.bool() & valid
             if getattr(self, "compact_rollout", False):
@@ -270,11 +275,17 @@ class SteadyBotPPO(PPO):
             error = torch.maximum(error, (clipped - targets).square())
         value_loss = error.mean()
         loss = surrogate + self.value_loss_coef * value_loss - self.entropy_coef * entropy
+        if self.imitation is not None:
+            from .jump_imitation import losses
+            aux = losses(self.actor.output_mean[keep], b.demo[keep],
+                         self.imitation.guide.bounds, self.imitation.env.jump.cfg["link_m"])
+            loss = loss + (aux * self.imitation.weights).sum()
         self.optimizer.zero_grad(set_to_none=True)
         loss.backward()
         for model in (self.actor, self.critic):
             torch.nn.utils.clip_grad_norm_(model.parameters(), self.max_grad_norm)
-        return torch.stack((kl, clip, value_loss.detach(), surrogate.detach(), entropy.detach()))
+        metrics = torch.stack((kl, clip, value_loss.detach(), surrogate.detach(), entropy.detach()))
+        return torch.cat((metrics,aux.detach())) if self.imitation is not None else metrics
 
     def _update_filtered(self):
         # Preserve sequence-shaped model inputs for BPTT. Select loss rows
@@ -287,6 +298,8 @@ class SteadyBotPPO(PPO):
         epoch_kl = 0.
         completed_batches = 0
         totals = dict(value=0., surrogate=0., entropy=0.)
+        if self.imitation is not None:
+            totals.update(imitation_angles=0., imitation_height=0., movement_anchor=0.)
         steps_by_head = {}
         kl_sum = clip_sum = 0.
         kl_batches = 0
@@ -316,6 +329,10 @@ class SteadyBotPPO(PPO):
             all_finite = bool(finite.all())
         used_graph = False
         for batch_index, b in enumerate(generator(self.num_mini_batches, self.num_learning_epochs)):
+            if self.imitation is not None:
+                width=st.num_envs // self.num_mini_batches
+                start=batch_index % self.num_mini_batches * width
+                b.demo=self.imitation.targets[:,start:start+width]
             epoch = batch_index // self.num_mini_batches
             if initial_context is not None:
                 batch_worlds = st.num_envs // self.num_mini_batches
@@ -339,7 +356,7 @@ class SteadyBotPPO(PPO):
                 metrics = self.replay_graph.run(self, b, head, None if clean else keep)
             else:
                 metrics = self._gradients(b, head, keep, packed)
-            kl, clip, value_loss, surrogate, entropy = metrics.tolist()
+            kl, clip, value_loss, surrogate, entropy, *aux = metrics.tolist()
             clip_sum += clip
             if self.desired_kl is not None:
                 epoch_kl += kl
@@ -356,7 +373,7 @@ class SteadyBotPPO(PPO):
             if self.pass_heads is not None:
                 key = "optimizer_steps_" + self.objective_names[head]
                 steps_by_head[key] = steps_by_head.get(key, 0) + 1
-            for key, value in zip(totals, (value_loss, surrogate, entropy), strict=True):
+            for key, value in zip(totals, (value_loss, surrogate, entropy, *aux), strict=True):
                 totals[key] += value
             completed_batches += 1
             if staged and completed_batches == self.num_mini_batches:

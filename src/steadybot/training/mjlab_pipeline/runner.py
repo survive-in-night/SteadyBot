@@ -78,6 +78,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         self.alg.adaptive_lr_ceiling = 3e-5 if (program or {}).get("adaptive_reach_rewards") in ("hold_v3", "return_v4") else 5e-5
         if objectives:
             self.alg.configure_objectives(self._steadybot_training_env.unwrapped, objectives, program["ppo_passes"])
+        self._imitation_state = None
+        if (self.jump or {}).get("imitation") and log_dir is not None:
+            from .jump_imitation import Imitation
+            self.alg.imitation = Imitation(self.alg,env.unwrapped,self.jump["imitation"])
         self._steadybot_action_std_min = float(os.getenv("STEADYBOT_ACTION_STD_MIN", "0.05"))
         self._steadybot_action_std_max = float(os.getenv("STEADYBOT_ACTION_STD_MAX", "1.0"))
         initial_action_std = float(os.getenv("STEADYBOT_INITIAL_ACTION_STD", "1.0"))
@@ -119,6 +123,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 for group in self.alg.optimizer.param_groups:
                     group["lr"] = rate
             result = original_update()
+            if getattr(self.alg,"imitation",None) is not None:
+                result["assistance_multiplier"]=self.alg.imitation.finish()
             if self.lr_decay:
                 self.lr_decay_updates += 1
             self._set_or_clamp_action_std()
@@ -151,7 +157,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             def log_jump(*args, **kwargs):
                 value = jump_log(*args, **kwargs)
                 it = self.current_learning_iteration
-                if self.logger.log_dir and it+1 in (100,250,500):
+                if self.logger.log_dir and it+1 in self._jump_evaluations:
                     self.log_checkpoint_for_comparison(it)
                 return value
 
@@ -208,6 +214,13 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         try:
             program = self._steadybot_training_env.unwrapped.cfg.commands["motion"].scenario_program
             course = program and any(s["success"]["operator"] == "course_complete" for s in program["scenarios"])
+            if getattr(self.alg,"imitation",None) is not None:
+                self.alg.imitation.start(self.alg.actor,self._imitation_state)
+                self._imitation_state=None
+            self._jump_evaluations=(0,100,250,500)
+            if getattr(self.alg,"imitation",None) is not None:
+                start=self.current_learning_iteration-self.alg.imitation.updates
+                self._jump_evaluations=tuple(start+i for i in (0,100,250,500,800))
             self._final_iteration = self.current_learning_iteration + num_learning_iterations - 1
             if self.jump and self.current_learning_iteration == 0 and self.logger.log_dir and (Path(self.logger.log_dir)/"provenance.json").is_file():
                 self.save(str(Path(self.logger.log_dir) / "initial.pt"))
@@ -236,6 +249,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if stages.adaptive_reach:
                 checkpoint_infos["reach_mastery"] = (stages.mix, stages.pending_mix, stages.start_rate, list(map(int, stages.mastery_window)))
         if self.jump:
+            if getattr(self.alg,"imitation",None) is not None:
+                checkpoint_infos["jump_imitation"]=self.alg.imitation.state()
             checkpoint_infos.update(jump=self.jump, jump_initial=Path(path).name == "initial.pt", geometry=self.jump_geometry, jump_level=self._steadybot_training_env.unwrapped.jump.level,
                                     jump_skills=vars(self._steadybot_training_env.unwrapped.jump.skills))
         checkpoint_infos.update({
@@ -267,7 +282,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         iteration = self.current_learning_iteration
         # rsl_rl numbers updates from zero. Evaluate actual update counts.
         updates = 0 if checkpoint.name == "initial.pt" else iteration + 1
-        if (self.jump and (updates in (0,100,250,500) or iteration == getattr(self, "_final_iteration", -1))
+        if (self.jump and (updates in getattr(self,"_jump_evaluations",(0,100,250,500)) or iteration == getattr(self, "_final_iteration", -1))
                 and (checkpoint.parent/"provenance.json").is_file()
                 and getattr(self,"_jump_eval",None) != updates):
             self._jump_eval = updates
@@ -366,6 +381,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 print("[Residual] Expanded actor and critic from Jump initial.pt; fresh optimizer",flush=True)
                 return meta
             jump.level = meta.get("jump_level", 1)
+            if self.jump.get("imitation"):
+                from .jump_imitation import assistance
+                saved_imitation=meta.get("jump_imitation")
+                if load_cfg is None:
+                    self._imitation_state=saved_imitation
+                jump.guide.fade=assistance(self.jump["imitation"],(saved_imitation or {}).get("updates",0))
             # Survival-only scores cannot seed the stationary-hold thresholds.
             if load_cfg is None and "jump_skills" in meta and "spin" in meta["jump"].get("weights", {}):
                 jump.skills.restore(meta["jump_skills"], meta["jump"]["heights_m"] != self.jump["heights_m"])

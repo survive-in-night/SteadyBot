@@ -771,3 +771,59 @@ def test_pose_blend_lock_probes_and_return():
     assert torch.equal(sample, g.blend(j, sample.clone()))
     g.reset(torch.tensor([0]))
     assert g.pose.kind[:2].tolist() == [0, 2]
+
+
+def test_imitation_separates_pose_jump_and_motion():
+    from steadybot.training.mjlab_pipeline.jump_imitation import losses
+
+    mean = torch.zeros(4, 8, requires_grad=True)
+    data = torch.zeros(4, 16)
+    data[:, :4] = 0.3
+    data[:, 4] = 0.04
+    data[0, 5] = data[1, 6] = data[2, 7] = 1.0
+    data[:, 8] = 0.151
+    data[:, 9:] = 0.25
+    limits = torch.deg2rad(torch.tensor([[30.0, 26.0] * 2, [20.0, 62.0] * 2]))
+    values = losses(mean, data, limits, 0.14)
+    assert (values > 0).all()
+    # Vertical proxy acts only on knees and remains trainable in the dead zone.
+    dy = torch.autograd.grad(values[1], mean, retain_graph=True)[0]
+    assert dy.nonzero().tolist() == [[0, 1], [0, 5]]
+    assert (dy[0, [1, 5]] > 0).all()
+    values.sum().backward()
+    assert not mean.grad[:2, [2, 3, 6, 7]].any()
+    assert (mean.grad[2, :7] < 0).all() and not mean.grad[2, 7]
+    assert not mean.grad[3].any()
+    assert not losses(mean.detach(), data.zero_(), limits, 0.14).any()
+
+
+def test_imitation_fades_but_keeps_reference():
+    from steadybot.training.mjlab_pipeline.jump_imitation import assistance
+    from steadybot.training.mjlab_pipeline.jump_residual import Guide
+
+    cfg = CFG["imitation"]
+    assert [assistance(cfg, n) for n in (0, 100, 450, 800, 999)] == [1, 1, 0.5, 0, 0]
+    j = NS(
+        cfg=CFG,
+        age=torch.zeros(2),
+        ticks=torch.zeros(2, dtype=torch.long),
+        xyz=torch.tensor([[0.0, 0.0, 0.0], [0, 0, 0.8]]),
+        slot_age=torch.ones(2),
+        old_height=torch.full((2,), 0.2),
+        phase=torch.tensor([0.0, 2.0]),
+        vz=torch.zeros(2),
+        manual=False,
+        skills=NS(pose_levels=[1, 1]),
+        applied_slot=torch.zeros(2, dtype=torch.long),
+        samples=torch.full((2, 1, 4), 0.7),
+    )
+    g = Guide(j)
+    sample = torch.full((2, 8), 0.05)
+    full = g.blend(j, sample.clone())
+    demo = g.demo.clone()
+    assert demo[:, 4:7].tolist() == [[1, 0, 0], [0, 1, 0]]
+    assert not torch.equal(full, sample)
+    g.fade = 0.0
+    assert torch.equal(g.blend(j, sample.clone()), sample)
+    g.reset(torch.arange(2))
+    assert torch.equal(g.demo, demo)

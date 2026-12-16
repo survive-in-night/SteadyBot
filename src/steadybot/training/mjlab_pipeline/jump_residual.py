@@ -167,7 +167,11 @@ class Posture:
         sample = j.samples[:, :, 2].gather(1, j.applied_slot[:, None]).squeeze(1)
         start = still & new & (z != 0.2)
         self.probe.copy_(
-            torch.where(start, (sample < 0.1) & (not j.manual), self.probe)
+            torch.where(
+                start,
+                (sample < j.cfg.get("imitation", {}).get("solo", 0.1)) & (not j.manual),
+                self.probe,
+            )
         )
         low, high = j.skills.pose_levels
         self.level.copy_(
@@ -214,6 +218,8 @@ class Guide:
         if j.cfg.get("posture_assist") and hasattr(j, "slot_age"):
             self.pose = Posture(j)
         self.strength = torch.zeros_like(j.age)
+        self.fade = 1.0
+        self.demo = j.age.new_zeros((len(j.age), 8)) if j.cfg.get("imitation") else None
 
     def reset(self, ids):
         self.strength[ids] = 0
@@ -244,6 +250,9 @@ class Guide:
         assist, scale = self.table[self.level].unbind(1)
         if self.pose is not None:
             height, assist, scale = self.pose.apply(j, self, height, assist, scale)
+        if self.demo is not None:
+            assist = assist * self.fade
+            scale = 1 - (1 - scale) * self.fade
         self.strength.copy_(assist if self.pose is not None else assist * (p > 0))
         hip = torch.acos(
             ((height - 0.025) / (2 * j.cfg["link_m"])).clamp(-1, 1)
@@ -254,6 +263,17 @@ class Guide:
         ref = torch.stack((hip, knee, hip, knee), 1)
         self.angles.copy_(ref)
         ref = ref / torch.where(ref < 0, self.bounds[1], self.bounds[0])
+        if self.demo is not None:
+            # Keep targets through auto-reset until process_env_step consumes them.
+            pose = (
+                (p == 0)
+                & (j.xyz[:, 2] <= 0.5)
+                & (j.xyz[:, 2] != 0.2)
+                & (j.xyz[:, :2].norm(dim=1) <= 1e-5)
+            )
+            moving = (p == 0) & (j.xyz[:, 2] <= 0.5) & (j.xyz[:, :2].norm(dim=1) > 1e-5)
+            self.demo[:, :4].copy_(ref.clamp(-1, 1))
+            self.demo[:, 4:].copy_(torch.stack((pose, p > 0, moving, height), 1))
         legs = action[:, self.slots]
         mixed = (assist[:, None] * ref + scale[:, None] * legs).clamp(-1, 1)
         active = (p > 0) | (assist > 0) if self.pose is not None else p > 0

@@ -175,7 +175,15 @@
       "radius_m": 0.35
     },
     "residual": true,
-    "posture_assist": true
+    "posture_assist": true,
+    "imitation": {
+      "angles": 0.6,
+      "height": 0.25,
+      "movement": 0.5,
+      "solo": 0.25,
+      "warmup": 100,
+      "off_after": 800
+    }
   },
   "collapse_dwell_s": 0.14
 }

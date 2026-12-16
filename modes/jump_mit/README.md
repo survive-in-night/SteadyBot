@@ -31,6 +31,41 @@ a fresh optimizer. To continue a 65-input run, replace `--initialize-actor`
 with `--resume` and supply the numbered checkpoint, keeping the saved
 scenario. Older runs use their own scenario snapshots.
 
+## Continuing with imitation
+
+To run the 1,000 additional updates from the selected checkpoint, use the
+same environment variables as above and run this from the repository root.
+
+```powershell
+$source = Get-Item -ErrorAction Stop `
+  logs/rsl_rl/steadybot_follow_point_flat_jump_mit/2026-12-16_02-11-22/model_499.pt
+python -m steadybot.entrypoints.train Mjlab-FollowPoint-Flat-SteadyBot `
+  --experiment jump_mit --config modes/jump_mit/training.json `
+  --scenario-config modes/jump_mit/scenario.json --resume $source.FullName `
+  --num-envs 16384 --max-iterations 1000 --live-fps 15 --live-viewer viser
+```
+
+The first 100 additional updates use the existing skill stages. Physical
+assistance then fades linearly to zero at update 800. The last 200 updates
+run without motor assistance. The schedule and frozen teacher are saved
+with each checkpoint. The default evaluations for this continuation run
+after 100, 250, 500, 800 and 1,000 additional updates. Reports use cumulative
+update counts (600 through 1,500). The final checkpoint is `model_1499.pt`.
+
+Tune the three actor loss weights in `jump.imitation` in `scenario.json`.
+These losses stay active during autonomous training. Evaluation and ONNX
+inference use only the trained actor.
+
+| Weight | Default | Supervision |
+|---|---:|---|
+| angles | 0.6 | Match hip and knee references for stationary poses and active jump phases. Each group is averaged separately. |
+| height | 0.25 | Match a kinematic height estimate from the commanded knees, normalized by 50 mm. The simulation reward still measures actual height. |
+| movement | 0.5 | Match the frozen starting actor on moving commands outside jumps to reduce forgetting. |
+
+The teacher has its own recurrent memory. PPO retains the sampled actions
+and original log probabilities. Training requires graph or eager world replay.
+Scenarios without `jump.imitation` keep the previous stage-only assistance.
+
 ## Residual control
 
 The 65-input actor and 107-input critic see six phase indicators, elapsed
@@ -59,7 +94,7 @@ stage counters. The reference follows a smooth 0.6 s height transition.
 Assistance fades to zero when returning to 200 mm. Movement and target
 exercises receive no posture assistance. The phase controller still handles jumps.
 
-Each command locks its stage and has a 10% chance of running without help.
+Each posture command locks its stage and has a 25% chance of running without help.
 Viser reports scheduled and solo hold rates separately. A stage advances
 after two consecutive 480-step windows with at least 128 current-stage
 trials each and at least 80% success. The last promotion additionally
@@ -175,8 +210,8 @@ Missed attempts and ignored commands count against the landing rate.
 
 ## Evaluation
 
-The trainer evaluates the initial actor before optimization and after 100,
-250, 500 and 1000 updates. Checkpoints use zero-based iteration numbers,
+For a fresh imitation run the trainer evaluates the initial actor before
+optimization and after 100, 250, 500, 800 and 1000 updates. Checkpoints use zero-based iteration numbers,
 so update 100 uses `model_99.pt`. The initial actor is `initial.pt`.
 The regular 25-iteration checkpoint schedule is independent.
 
