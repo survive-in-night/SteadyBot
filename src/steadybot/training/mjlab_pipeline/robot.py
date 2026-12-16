@@ -67,6 +67,23 @@ def _robot_only_xml() -> str:
     return ET.tostring(root, encoding="unicode")
 
 
+def universal_spec():
+    root = ET.fromstring(_robot_only_xml())
+    root.remove(root.find("equality"))
+    motors = root.find("actuator")
+    motor = motors.find("motor[@name='hip_roll_common_motor']")
+    motor.set("name","left_roll_motor")
+    ET.SubElement(motors,"motor",dict(motor.attrib,name="right_roll_motor",joint="right_hip_roll_joint"))
+    for link in ("upper","lower"):
+        for side in ("left","right"):
+            name=f"{side}_{link}"
+            body=root.find(f".//body[@name='{name}_leg']")
+            ET.SubElement(body,"site",name=name+"_imu",pos="0 0 -0.005",size="0.002")
+            for tag in ("accelerometer","gyro"):
+                ET.SubElement(root.find("sensor"),tag,name=name+"_"+tag,site=name+"_imu")
+    return mujoco.MjSpec.from_string(ET.tostring(root, encoding="unicode"))
+
+
 def get_steadybot_spec() -> mujoco.MjSpec:
     """Return a fresh robot-only spec suitable for MJLab namespacing."""
     return mujoco.MjSpec.from_string(_robot_only_xml())

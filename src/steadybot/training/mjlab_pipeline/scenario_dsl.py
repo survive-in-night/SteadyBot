@@ -248,10 +248,10 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
     _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m", "adaptive_reach_rewards", "far_speed_reward_boost", "terrain_seed", "jump"}, "document")
     if "jump" in document or document.get("id") == "jump-mit-v1":
         j = document.get("jump")
-        if (document.get("id") != "jump-mit-v1" or not isinstance(j, dict)
+        if (document.get("id") not in ("jump-mit-v1","universal-c-128") or not isinstance(j, dict)
                 or type(j.get("z_interval_s",20)) not in (int,float)
                 or not 1 <= j.get("z_interval_s",20) <= 3600
-                or set(j) - {"link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s", "residual", "posture_assist", "imitation", "common_preload_z", "min_push_gain"} != {"heights_m", "peak_m", "settle_s"}
+                or set(j) - {"universal", "link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s", "residual", "posture_assist", "imitation", "common_preload_z", "min_push_gain"} != {"heights_m", "peak_m", "settle_s"}
                 or j.get("link_m", .1) not in (.1, .12, .14)
                 or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
                 or any(not isinstance(j[k], list) or len(j[k]) != n
@@ -281,6 +281,22 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                     or type(j.get("min_push_gain")) not in (int,float)
                     or not 0 < j["min_push_gain"] < 1):
                 raise ScenarioValidationError("Invalid Jump preload or thrust gain")
+        if ("universal" in j)!=(document["id"]=="universal-c-128"):
+            raise ScenarioValidationError("Universal profile requires universal-c-128")
+        if "universal" in j:
+            u=j["universal"]
+            if not isinstance(u,dict) or not isinstance(u.get("wheel"),dict) or not isinstance(u.get("sensors"),dict):
+                raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
+            sensors=u["sensors"]
+            for name in ("limit_rad_s","kd"):
+                value=u["wheel"].get(name)
+                if type(value) not in (int,float) or not 0<value<=85:
+                    raise ScenarioValidationError("Invalid wheel velocity controller")
+            for key,minimum in (("delay_steps",0),("radar_period",1)):
+                if type(sensors.get(key)) is not int or not minimum<=sensors[key]<=50:
+                    raise ScenarioValidationError("Invalid instrument timing")
+            if not (j.get("imitation") and j.get("leg_speed_rad_s")==50 and j.get("posture_assist")):
+                raise ScenarioValidationError("Universal requires the timed 50 rad/s MIT curriculum")
         if "imitation" in j:
             im = j["imitation"]
             if (not j.get("posture_assist") or not isinstance(im,dict)
@@ -302,7 +318,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             parts = mix["percent"]
             if (not isinstance(parts,list) or len(parts)!=9 or
                 any(type(v) is not int or v<0 for v in parts) or sum(parts)!=100 or
-                ((parts[4]<30 or min(parts[:4]+parts[6:])<5) if j.get("residual")
+                ((parts[4]<(5 if "universal" in j else 30) or min(parts[:4]+parts[6:])<5) if j.get("residual")
                  else (min(parts[:4]+[parts[6]])<10 or sum(parts[:4])<55)) or
                 type(mix["radius_m"]) not in (float,int) or not 0<mix["radius_m"]<1.5 or
                 not j.get("z_interval_s") or
@@ -604,6 +620,9 @@ def _asset_geom(path: Path, name: str) -> ET.Element:
 
 def compile_scene_spec(program: ScenarioProgram) -> mujoco.MjSpec:
     """Compile the union topology; activation remains a per-world model field."""
+    if "universal" in program.document.get("jump",{}):
+        from .terrain import terrain_spec
+        return terrain_spec(program.document["jump"]["universal"]["terrain_seed"],universal=True)
     if "terrain_seed" in program.document:
         from .terrain import terrain_spec
         return terrain_spec(program.document["terrain_seed"])

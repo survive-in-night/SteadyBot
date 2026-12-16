@@ -49,6 +49,21 @@ class PolicyLinear(nn.Linear):
     def forward(self, inputs):
         weight = self.weight
         rows = inputs.numel() // self.in_features
+        replay_value = None
+        # Narrow GQA and token projections cannot use _int_mm. Accumulate
+        # integer-valued products in FP32 before applying the output scales.
+        if (self.match_rollout and self.quantized and inputs.is_cuda and self.packed is None
+                and not (self.hardware and rows>=32 and rows%8==0)):
+            with torch.no_grad():
+                scale=weight.abs().amax(1,keepdim=True).clamp_min(1e-7)/127
+                w=(weight/scale).round().clamp(-127,127)
+                x=(inputs.float()/self.step).round().clamp(-128,127)
+                replay_value=F.linear(x,w)*(scale.flatten()*self.step)
+                if self.bias is not None:
+                    replay_value=replay_value+self.bias
+
+            if not torch.is_grad_enabled():
+                return replay_value
         if self.quantized:
             if self.packed is not None and self.precise_export:
                 # Accumulate integer-valued products before applying channel
@@ -68,17 +83,35 @@ class PolicyLinear(nn.Linear):
                 activations = (inputs / self.step).round().clamp(-128, 127).to(torch.int8)
                 matrix = activations.reshape(-1, self.in_features)
                 result = torch._int_mm(matrix, self.cached_weight.t()).float() * (self.cached_scale * self.step)
-                return result.view(*inputs.shape[:-1], self.out_features) + self.bias
+                result=result.view(*inputs.shape[:-1], self.out_features)
+                return result if self.bias is None else result + self.bias
             else:
                 scale = weight.detach().abs().amax(1, keepdim=True).clamp_min(1e-7) / 127
+                # PPO must score the same distribution that generated the action.
+                # Preserve the hardware INT8 forward path while differentiating
+                # through the BF16 fake-quantized matmul below.
+                if (self.match_rollout and self.hardware and inputs.is_cuda
+                        and torch.is_grad_enabled() and rows >= 32 and rows % 8 == 0):
+                    with torch.no_grad():
+                        q = (inputs.float()/self.step).round().clamp(-128,127).to(torch.int8)
+                        w = (weight/scale).round().clamp(-127,127).to(torch.int8)
+                        product = torch._int_mm(q.reshape(-1,self.in_features),w.t())
+                        replay_value = product.float() * (scale.flatten()*self.step)
+                        replay_value = replay_value.view(*inputs.shape[:-1],self.out_features)
+                        if self.bias is not None:
+                            replay_value = replay_value + self.bias
                 rounded = (weight.detach() / scale).round().clamp(-127, 127) * scale
                 # Straight-through estimator: forward uses rounded weights, backward updates FP32 parameters.
                 weight = weight + (rounded - weight.detach())
             inputs = torch.fake_quantize_per_tensor_affine(inputs.float(), self.step, 0, -128, 127)
         if self.mixed and inputs.is_cuda:
             with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-                return F.linear(inputs, weight, self.bias).float()
-        return F.linear(inputs, weight, self.bias)
+                output = F.linear(inputs, weight, self.bias).float()
+        else:
+            output = F.linear(inputs, weight, self.bias)
+        if replay_value is not None:
+            return replay_value + (output - output.detach())
+        return output
 
 
 def configure_precision(model, precision="fp32", quantization="none", inference_backend="torch", export=False, precise_export=False):
@@ -91,10 +124,11 @@ def configure_precision(model, precision="fp32", quantization="none", inference_
             continue
         # Preserve parameter identities because PPO already owns the optimizer.
         layer.__class__ = PolicyLinear
+        layer.match_rollout = hasattr(model,"scales") and hasattr(model,"passes")
         layer.mixed = precision == "bf16"
         layer.quantized = quantization == "int8"
         layer.hardware = inference_backend == "int8" and layer.in_features % 16 == 0 and layer.out_features % 16 == 0
-        layer.step = (32. if name == "embedding.0" else 6.) / 127
+        layer.step = (32. if name == "embedding.0" and not layer.match_rollout else 6.) / 127
         layer.precise_export = precise_export
         layer.packed = None
         layer.cached_version = None

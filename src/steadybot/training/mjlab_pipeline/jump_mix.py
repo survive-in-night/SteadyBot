@@ -170,7 +170,7 @@ class Exercises:
         self.goal_task[ids] = j.task[ids] >= REACH
         # The first observation must already point at the target.
         if hasattr(env, "scene"):
-            self.xy[ids] = env.scene.env_origins[ids, :2]
+            self.xy[ids] = (env.steadybot_episode_start_root_pos if "universal" in j.cfg else env.scene.env_origins)[ids, :2]
             self.target[ids] = self.xy[ids] + self.offset[ids]
             if orientations is None:
                 yaw = env.scene["robot"].data.heading_w[ids]
@@ -255,7 +255,7 @@ class Exercises:
         delta, velocity, self.route_phase = maneuver_route(j.age, self.route, 0.2)
         self.goal_velocity = velocity * follow[:, None]
         self.target = (
-            env.scene.env_origins[:, :2] + self.offset + delta * follow[:, None]
+            (env.steadybot_episode_start_root_pos if "universal" in j.cfg else env.scene.env_origins)[:, :2] + self.offset + delta * follow[:, None]
         )
         self.xy = env.sim.data.geom_xpos[:, j.wheels, :2].mean(1)
         error = self.target - self.xy
@@ -296,6 +296,12 @@ class Exercises:
         follow_reward = w["follow_near"] * torch.exp(
             -(self.distance / 0.5).square()
         ) + w["approach"] * along.clamp(-1, 1) * (~inside)
+        if u:=j.cfg.get("universal"):
+            near=self.distance<=.7
+            reach_reward+=u["hold"]*(self.hold>0)+u["brake"]*near*(.1-j.xy_speed).clamp(-1,.1)
+            reach_reward+=u["return_gain"]*self.entered*~inside*along.clamp(-1,1)
+            reach_reward-=u["circle"]*~inside*(j.xy_speed-along.abs()).relu()
+            follow_reward-=w["approach"]*along.clamp(0,1)*~inside*near
         self.finished = self.goal_task & (
             fall | (j.age >= self.end) | (reach & (self.hold >= 2 - 1e-5))
         )
@@ -331,6 +337,9 @@ class Exercises:
         reward, cost, quality, accurate = travel_score(
             cmd, velocity, self.last_along, w
         )
+        if "universal" in j.cfg:
+            mastery=max(0.,j.skills.rates[3])
+            reward=torch.where(self.goal_task & (self.distance<=.7),0.,reward+mastery*w["speed_match"]*quality)
         self.speed_hold = torch.where(
             accurate & moving & settled, self.speed_hold + dt, 0.0
         )

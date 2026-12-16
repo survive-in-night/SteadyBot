@@ -67,6 +67,9 @@ def drive(
                 kp *= push_gain[world]
             requested = (kp * gains[world, 0] * (goal - q)
                          - kd * gains[world, 1] * speed)
+        elif params[motor,3] > 0.0:
+            diagnostic[world,motor,1] = speed
+            requested = params[motor,3] * gains[world,1] * (goal-speed)
     envelope = wp.clamp(1.0 - wp.abs(speed) / speeds[0, motor], 0.0, 1.0)
     sag = wp.clamp(battery[world, 0] * wp.where(voltage > 0.0, voltage, 1.0) - sag_factor * wp.abs(requested) / maximum, 0.0, 1.2)
     limit = maximum * envelope * sag * strength[world, 0] * thermal[world, 0]
@@ -75,7 +78,7 @@ def drive(
         diagnostic[world, motor, 2] = requested
         diagnostic[world, motor, 3] = wp.where(wp.abs(requested) > limit, 1.0, 0.0)
     target = wp.clamp(requested, -limit, limit)
-    if motor == 3:
+    if motor == 3 or motor == 7:
         roll = position[world, joint]
         if target * roll > 0.0 and wp.abs(roll) > soft:
             target *= wp.clamp((hard - wp.abs(roll)) / wp.max(hard - soft, 1.e-6), 0.0, 1.0)

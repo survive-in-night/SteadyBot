@@ -27,7 +27,8 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False)
         cfg, load_scenario_program(checkpoint.parent / "scenario.json")
     )
     apply_overlay(cfg, agent, load_overlay(checkpoint.parent / "training.json"))
-    cfg.scene.num_envs = 128
+    universal="universal" in cfg.commands["motion"].scenario_program["jump"]
+    cfg.scene.num_envs = 9*128 if universal else 128
     cfg.seed = 742
     cfg.auto_reset = True
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
@@ -44,6 +45,9 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False)
                 "pose_levels", [1, 1]
             )
         policy = runner.get_inference_policy(device=env.device)
+        if universal:
+            from .universal import evaluate as evaluate_universal
+            return evaluate_universal(wrapper,policy,env,checkpoint,updates)
         # Auto-resets during either trial reuse inference-mode CUDA buffers.
         with torch.inference_mode():
             obs = wrapper.get_observations()

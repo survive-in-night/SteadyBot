@@ -1,0 +1,76 @@
+# Universal C 128
+
+Train a new dual-roll controller from scratch in an existing MJLab environment. Run from the repository root in PowerShell.
+
+```powershell
+$env:STEADYBOT_TRANSFORMER_CACHE = 'graph'
+$env:STEADYBOT_PHYSICS_PROFILE = 'optimized'
+$env:STEADYBOT_LIVE_PORT = '8082'
+python -m steadybot.entrypoints.train Mjlab-FollowPoint-Flat-SteadyBot `
+  --experiment universal_c `
+  --config modes/universal_c/training.json `
+  --scenario-config modes/universal_c/scenario.json `
+  --num-envs 16384 --max-iterations 10000 `
+  --live-viewer viser --live-fps 15
+```
+
+The registered task hosts the scenario. The JSON files select the robot, curriculum and policy. Open [Viser](http://localhost:8082). For a restart, add `--resume <checkpoint>` and specify the remaining update count. Keep the saved training and scenario files beside each checkpoint. Seven-motor checkpoints use the original mechanics and cannot initialize this controller.
+
+## Actor contract
+
+Each IMU reports local specific force in m/s² followed by angular rate in rad/s. Each drive contributes position in radians, measured angular velocity in rad/s and the previous normalized command after dead-zone compensation. Wheel position wraps at ±π. Home each roll independently at the lower endstop before interpreting encoder angles. The simulation assumes an ideal reference. Use measured lower-stop offsets on hardware.
+
+| Channels, zero based | Token |
+|---|---|
+| 0–5 | Body IMU |
+| 6–14, 15–23 | Left and right upper IMUs with hip drives |
+| 24–32, 33–41 | Left and right lower IMUs with knee drives |
+| 42–47 | Left and right wheels |
+| 48–53 | Left and right roll drives |
+| 54–59 | Ground velocity XY, radar confidence, command XYZ |
+
+The radar is a simulated interface. The proposed module still needs hardware validation. No GPS, target distance, contacts, phase, current or true velocity enters the actor. XY is bounded to the unit disk independently of Z. Z values 0, 0.2 and 0.5 request 151, 200 and 242 mm respectively. Above 0.5 a common crouch precedes a variable-height jump.
+
+```mermaid
+flowchart TD
+    Sensors[60 channels] --> Tokens[8 projections x 16 plus token IDs]
+    Tokens --> A[Block 1 spatial]
+    A --> B[Block 2 local temporal]
+    B --> C[Block 2 shared spatial]
+    C --> D[Block 3 temporal multi-scale]
+    D --> V[Velocity 128 to 64 to 32 to 3]
+    D --> P[Policy 131 to 128 to 128 to 8]
+    V -->|detached m/s| P
+    P --> M[Six position and two speed commands]
+```
+
+Temporal heads use the current sample plus 16 recent states in block 2. Block 3 uses 8 and 16 dense lags, 16 every fourth step and 16 every eighth step. Four preceding 32-sample means supplement each final head. The training cache is circular. ONNX takes chronological memory shaped [144,1,64] and a valid length. Initialize both to zero and feed back both outputs at 50 Hz. Reset them on every episode boundary. Outputs are left hip, knee, wheel, roll followed by the same four right drives. The ONNX wrapper returns rad and rad/s. The local MIT loop still runs outside the graph.
+
+### Export and wheel tuning
+
+```powershell
+python -m steadybot.entrypoints.export_policy Mjlab-FollowPoint-Flat-SteadyBot `
+  $checkpoint logs/universal.onnx --include-velocity
+```
+
+Set `$checkpoint` to a Universal C checkpoint. Export tests three CPU sequences against ONNX Runtime. This does not certify hardware precision or latency. The debug output includes the estimated body velocity in m/s.
+
+Wheel commands are limited to ±18 rad/s with Kp = 0. A simulated unloaded step from 0 to 18 rad/s and back with a fixed chassis gave the following indicative responses. The loop included the nominal drive lag, torque slew, sag, speed envelope and friction. The step is a diagnostic of wheel tracking and does not model ground contact.
+
+| Kd | Peak rad/s | Speed at 0.5 s | Minimum during braking |
+|---:|---:|---:|---:|
+| 0.08 | 17.77 | 15.32 | −2.22 |
+| 0.16 | 20.92 | 16.56 | −3.85 |
+| 0.24 | 22.43 | 17.02 | −4.71 |
+
+The middle gain trades tracking error against overshoot. This limit applies to the command. Actual wheel speed may overshoot. Retune on the measured drive before deployment.
+
+## Training and evaluation
+
+Each update collects 96 steps per world. PPO runs up to four epochs with the existing KL guard. The actor starts with a 0.1 gain on its last linear layer and zero output bias. This limits initial changes in the action distribution when a quantized weight crosses a rounding boundary. Exploration uses the configured Gaussian noise. Rollout and replay share integer-valued forward products and FP16 keys and values on CUDA. BF16 surrogate gradients train the quantized layers.
+
+The optimizer follows a cosine schedule from 1e-5 to 3e-6 over 10,000 updates. The independent critic receives simulator data. Velocity targets are aligned before the action. The auxiliary loss updates the encoder even though the actor uses detached predictions.
+
+Only flat standing is sampled until three consecutive 480-step windows reach 85% success. A five-second trial must survive and hold the pose continuously for at least one second. A 200-update ramp introduces the remaining skills. Below 70% standing success the full mixture allocates 30% to standing. Kinematic guidance applies only to crouch, extension and jumps. The assistance and imitation schedule ends 2,000 updates after unlocking. Evaluation disables guidance throughout.
+
+Use `evaluations/universal_<updates>.json` for first-trial metrics on 128 seeded starts per task. The initial evaluation runs before the first PPO update. Further evaluations run at 100, 250 and every 500 updates. Checkpoint filenames use zero-based iteration indices. Training parameters, motor gains, noise and terrain settings are experimental and require calibration before physical use.

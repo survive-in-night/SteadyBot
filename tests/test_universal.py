@@ -1,0 +1,172 @@
+from pathlib import Path
+import torch
+import pytest
+from tensordict import TensorDict
+from steadybot.training.mjlab_pipeline.universal_model import Universal, WIDTHS
+from steadybot.training.mjlab_pipeline.universal import Curriculum, pack
+from steadybot.training.mjlab_pipeline.jump import centered_spec
+from steadybot.training.mjlab_pipeline.config_overlay import load_overlay
+
+
+def model():
+    torch.manual_seed(42)
+    cfg = load_overlay(Path("modes/universal_c/training.json"))
+    return Universal(
+        TensorDict(dict(actor=torch.zeros(1, 60)), [1]),
+        {"actor": ["actor"]},
+        "actor",
+        8,
+        hidden_dims=(128, 128),
+        activation="tanh",
+        distribution_cfg={"class_name": "GaussianDistribution", "init_std": 0.2},
+        velocity_estimation=cfg["velocity_estimation"],
+    )
+
+
+def test_hardware():
+    import mujoco as mj
+
+    m = centered_spec(0.14, 0.2, True).compile()
+    assert m.nu == 8 and m.neq == 0 and centered_spec(0.14, 0.2).compile().neq == 1
+    assert sum(m.sensor_type == mj.mjtSensor.mjSENS_GYRO) == 5
+    assert sum(m.sensor_type == mj.mjtSensor.mjSENS_ACCELEROMETER) == 5
+    for side in ("left", "right"):
+        assert m.joint(side + "_wheel_joint").axis.tolist() == [0.0, 1.0, 0.0]
+    x = torch.arange(60.0).view(1, -1)
+    out = pack(
+        x[:, :30].view(1, 5, 6), x[:, 30:38], x[:, 38:46], x[:, 46:54], x[:, 54:57]
+    )
+    assert out.sort().values.tolist() == x[:, :57].tolist()
+    assert sum(WIDTHS) == 60
+
+
+def test_curriculum():
+    c = Curriculum([15, 10, 10, 15, 15, 5, 10, 10, 10])
+    assert c.mix()[0] == 100
+    for hit in [90, 82, 85, 85, 85]:
+        assert c.updates < 0
+        c.observe([hit] + [0] * 14, [100] + [0] * 14)
+    assert c.updates == 0
+    c.updates = 200
+    assert c.mix() == c.weights
+    c.observe([63] + [0] * 14, [100] + [0] * 14)
+    assert c.mix()[0] == pytest.approx(30)
+
+
+@torch.no_grad()
+def test_ring_and_causality():
+    a = model()
+    x = torch.randn(145, 2, 60)
+    dones = torch.zeros(145, 2, 1, dtype=torch.bool)
+    dones[37, 0] = True
+    state = a.empty_state(x, 2)
+    latent, _, _ = a.sequence(x, state[:-1], state[-1, :, 0], dones)
+    expected = a.mlp(a.actor_features(latent))
+    actual = []
+    for i, step in enumerate(x):
+        actual.append(a({"actor": step}))
+        a.reset(dones[i])
+    torch.testing.assert_close(torch.stack(actual), expected, rtol=0, atol=1e-5)
+    b = model()
+    b.reset(hidden_state=a.get_hidden_state())
+    torch.testing.assert_close(
+        a({"actor": x[0]}), b({"actor": x[0]}), atol=1e-5, rtol=0
+    )
+
+
+def test_gradient():
+    a = model()
+    x = torch.randn(9, 2, 60)
+    s = a.empty_state(x, 2)
+    latent, *_ = a.sequence(x, s[:-1], s[-1, :, 0], torch.zeros(9, 2, 1))
+    a.mlp(a.actor_features(latent)).sum().backward(retain_graph=True)
+    assert all(v.grad is None for v in a.velocity_head.parameters())
+    a.zero_grad()
+    a.velocity_prediction.sum().backward()
+    assert all(b.qkv.weight.grad.abs().sum() > 0 for b in a.blocks)
+    assert a.passes.grad.abs().sum(1).min() > 0
+
+
+def test_registered_profile():
+    from steadybot.training.mjlab_pipeline.registration import register_steadybot_tasks
+    from steadybot.training.mjlab_pipeline.env_cfg import apply_scenario_program
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    from steadybot.training.mjlab_pipeline.config_overlay import apply_overlay
+    from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+
+    register_steadybot_tasks()
+    name = "Mjlab-FollowPoint-Flat-SteadyBot"
+    env = load_env_cfg(name)
+    agent = load_rl_cfg(name)
+    apply_scenario_program(
+        env, load_scenario_program(Path("modes/universal_c/scenario.json"))
+    )
+    apply_overlay(env, agent, load_overlay(Path("modes/universal_c/training.json")))
+    assert list(env.observations["actor"].terms) == ["hardware", "travel_direction_xyz"]
+    assert agent.actor.class_name.endswith(":Universal")
+    assert len(env.actions["torque"].actuator_names) == 8
+    assert env.actions["torque"].push_kd is None
+
+
+def test_wheel_speed_and_roll_feedback():
+    from types import SimpleNamespace as NS
+    from steadybot.training.mjlab_pipeline.mit import initialize, request
+
+    cfg = load_overlay(Path("modes/universal_c/training.json"))
+    term = NS(
+        num_envs=1,
+        _target_ids=torch.arange(8),
+        _active_limits=torch.ones(1, 8),
+        cfg=NS(
+            mit_mode=cfg["actuator"]["mit_mode"],
+            push_kd=None,
+            wheel_velocity={"limit_rad_s": 18, "kd": 0.16},
+        ),
+        _entity=NS(data=NS(joint_pos=torch.zeros(1, 8))),
+    )
+    initialize(term)
+    command = torch.zeros(1, 8)
+    command[0, 2::4] = 0.5
+    command[0, 3::4] = torch.tensor([0.5, -0.5])
+    velocity = torch.zeros_like(command)
+    velocity[0, 2::4] = torch.tensor([8.0, 10.0])
+    effort = request(term, command, velocity)
+    torch.testing.assert_close(effort[0, 2::4], torch.tensor([0.16, -0.16]))
+    assert effort[0, 3] > 0 and effort[0, 7] < 0
+    assert (term.mit_params[2::4, 2] == 0).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA QAT parity")
+def test_unchanged_policy_replay():
+    from steadybot.training.mjlab_pipeline.precision import configure_precision
+
+    a = model().cuda()
+    a.cache_backend = "graph"
+    configure_precision(a, "bf16", "int8", "int8")
+    obs = torch.randn(96, 32, 60, device="cuda")
+    done = torch.rand(96, 32, 1, device="cuda") < 0.03
+    actions = []
+    with torch.inference_mode():
+        for i, x in enumerate(obs):
+            actions.append(a({"actor": x}))
+            a.reset(done[i])
+    state = a.empty_state(obs, 32)
+    z = a.sequence(obs, state[:-1], state[-1, :, 0], done)[0]
+    scored = a.mlp(a.actor_features(z))
+    kl = ((scored - torch.stack(actions)).square().sum(-1) / (0.15**2 * 2)).mean()
+    assert kl.item() < 0.001
+    scored.square().mean().backward()
+    assert a.blocks[1].out.weight.grad.abs().sum() > 0
+
+
+def test_reward_panels_are_independent_of_ppo_objectives():
+    from steadybot.training.mjlab_pipeline.jump import reward_keys
+    from steadybot.training.mjlab_pipeline.live_viewer import objective_columns
+
+    terms = list(reward_keys({"mix": {}}))
+    session = {"fields": {"hardware": {}}, "reward_terms": terms, "ppo_objectives": {}}
+    panels = objective_columns(session, None)
+    assert sorted(i for cols in panels.values() for i in cols) == list(
+        range(len(terms))
+    )
+    assert not session["ppo_objectives"]

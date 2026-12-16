@@ -53,7 +53,7 @@ class Imitation:
             )
         self.env = env
         self.cfg = cfg
-        self.teacher = deepcopy(algo.actor).eval().requires_grad_(False)
+        self.teacher = None if "universal" in env.jump.cfg else deepcopy(algo.actor).eval().requires_grad_(False)
         self.weights = algo.storage.actions.new_tensor(
             [cfg[k] for k in ("angles", "height", "movement")]
         )
@@ -63,6 +63,13 @@ class Imitation:
         self.updates = 0
 
     def start(self, actor, saved):
+        if self.teacher is None:
+            self.guide=self.env.jump.guide
+            self.updates=max(0,self.env.jump.skills.updates)
+            self.base_weights=self.weights.clone()
+            self.guide.fade=assistance(self.cfg,self.updates)
+            self.weights.copy_(self.base_weights*self.guide.fade)
+            return
         self.teacher.load_state_dict(saved["teacher"] if saved else actor.state_dict())
         self.teacher.reset()
         self.updates = saved["updates"] if saved else 0
@@ -70,11 +77,14 @@ class Imitation:
         self.guide.fade = assistance(self.cfg, self.updates)
 
     def state(self):
-        return {"updates": self.updates, "teacher": self.teacher.state_dict()}
+        return {"updates": self.updates, "teacher": self.teacher.state_dict() if self.teacher is not None else None}
 
     @torch.no_grad()
     def before_step(self, step, obs):
-        self.targets[step, :, 9:].copy_(self.teacher(obs)[..., :7].tanh())
+        if self.teacher is None:
+            self.targets[step,:,9:].zero_()
+        else:
+            self.targets[step, :, 9:].copy_(self.teacher(obs)[..., :7].tanh())
         self.targets[step, :, 4].copy_(
             self.env.action_manager.get_term("torque").dead_zone[:, 0]
         )
@@ -85,10 +95,18 @@ class Imitation:
         target[:, :4].copy_(self.guide.demo[:, :4])
         target[:, 5:9].copy_(self.guide.demo[:, 4:])
         target.masked_fill_(~valid[:, None], 0)
+        if self.teacher is None:
+            target[:,7].zero_()
+            return
         self.teacher.reset(done.reshape(-1).bool() | ~valid)
 
     def finish(self):
         used = self.guide.fade
+        if self.teacher is None:
+            if self.env.jump.skills.updates<0:
+                return used
+            self.env.jump.skills.updates+=1
+            self.weights.copy_(self.base_weights*assistance(self.cfg,self.updates+1))
         self.updates += 1
         self.guide.fade = assistance(self.cfg, self.updates)
         return used

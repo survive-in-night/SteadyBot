@@ -298,5 +298,9 @@ def apply_overlay(env_cfg, agent_cfg, overlay: dict[str, Any]) -> AdaptiveConfig
     if "velocity_estimation" in overlay or "sensor_profile" in overlay.get("observations",{}):
         from .velocity import configure
         configure(env_cfg, overlay)
+        if "universal" in (scenario_program or {}).get("jump",{}):
+            agent_cfg.actor.class_name="steadybot.training.mjlab_pipeline.universal_model:Universal"
+    if "universal" in (scenario_program or {}).get("jump",{}) and not agent_cfg.actor.class_name.endswith(":Universal"):
+        raise ValueError("Use the Universal C training profile with this scene")
     env_cfg.commands["motion"].policy_compute = overlay.get("compute", {})
     return adaptive

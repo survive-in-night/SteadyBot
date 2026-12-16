@@ -428,6 +428,18 @@ class LiveTrainingBridge:
             fields["velocity_pair"] = torch.where(sampled_done[:,None], 0., self.env.velocity_pair[ids])
         if hasattr(self.env, "jump"):
             jump = self.env.jump
+            if "universal" in jump.cfg:
+                fields["hardware"]=self.env.hardware[ids]
+                fields["land_region"]=self.env.land_region[ids]
+                fields["universal_stats"]=jump.age.new_tensor([jump.skills.updates,jump.skills.windows,
+                    *getattr(jump,"metrics",[0.,0.,0.,0.,1e-5]),torch.cuda.memory_reserved()/2**30])
+                att=getattr(getattr(self.env,"universal_actor",None),"attention",None)
+                if att is None:
+                    fields["spatial"]=jump.age.new_zeros(len(ids),2,8,8)
+                    fields["temporal"]=jump.age.new_zeros(len(ids),5,21)
+                else:
+                    fields["spatial"]=torch.stack([att[k][ids].mean(1) for k in (0,2)],1)
+                    fields["temporal"]=torch.stack([torch.nn.functional.pad(att[k][ids].mean((1,2)),(0,21-att[k].shape[-1])) for k in (1,3,4,5,6)],1)
             # One compact row per sampled world; global counts stay on device.
             stats = jump.total
             fields["jump_data"] = torch.stack((

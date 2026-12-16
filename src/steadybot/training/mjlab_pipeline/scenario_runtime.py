@@ -216,7 +216,7 @@ def randomize_scenario_worlds(
                     parameters[worlds, parameter_cursor:parameter_cursor + count] = size[:, 2].view(-1, repeat)[:, :count]
             parameter_cursor += repeat
 
-    if "terrain_seed" in program_document:
+    if ("terrain_seed" in program_document or "universal" in program_document.get("jump",{})):
         model.geom_pos[env_grid, geom_grid] = 0.
         if not hasattr(env, "land_sizes"):
             env.land_sizes = torch.as_tensor(env.sim.mj_model.geom_size, device=env.device, dtype=model.geom_size.dtype)
@@ -562,7 +562,7 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
         if floor is not None:
             geom = env._steadybot_reset_topology[3][f"dsl_{scenario['id']}_{floor}"]
             top = env.sim.model.geom_pos[selected, geom, 2] + env.sim.model.geom_size[selected, geom, 2]
-            floors.append((rows, torch.zeros_like(top) if 'terrain_seed' in program_document else top))
+            floors.append((rows, torch.zeros_like(top) if ("terrain_seed" in program_document or "universal" in program_document.get("jump",{})) else top))
     positions = defaults[:, :3] + pose[:, :3] + env.scene.env_origins[ids]
     angles = torch.deg2rad(pose[:, 3:])
     orientations = quat_mul(defaults[:, 3:7], quat_from_euler_xyz(*angles.unbind(-1)))
@@ -575,7 +575,7 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
         worlds = ids[rows]
         lowest = env.steadybot_wheel_kinematics.lowest_point(env.sim.data.qpos, worlds, orientations[rows])
         positions[rows, 2] = env.scene.env_origins[worlds, 2] + tops - lowest + pose[rows, 2]
-    if "terrain_seed" in program_document:
+    if ("terrain_seed" in program_document or "universal" in program_document.get("jump",{})):
         from .terrain import spawn
         spawn(env, ids, positions)
     asset.write_root_link_pose_to_sim(torch.cat((positions, orientations), dim=-1), env_ids=ids)

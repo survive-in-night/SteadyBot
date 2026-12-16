@@ -9,7 +9,7 @@ from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
 from mjlab.managers.event_manager import requires_model_fields
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
-from .robot import ACTIVE_ACTION_INDICES, ACTUATED_JOINT_NAMES, TORQUE_LIMITS_NM
+from .robot import ACTUATED_JOINT_NAMES, TORQUE_LIMITS_NM
 from .world_rng import uniform_batch
 
 
@@ -66,6 +66,7 @@ class SteadyBotTorqueActionCfg(ActionTermCfg):
     stribeck_speed_rad_s: float = 0.5
     backlash_rad: float = 0.002
     calibrated: bool = False
+    wheel_velocity: dict | None = None
     mit_mode: dict | None = None
     push_kd: float | None = None
     hip_roll_soft_limit_rad: float = 0.1396263402  # 8 deg
@@ -100,7 +101,7 @@ class SteadyBotTorqueAction(ActionTerm):
             dtype=torch.long,
         )
         self._active_indices = torch.tensor(
-            ACTIVE_ACTION_INDICES, device=self.device, dtype=torch.long
+            tuple(range(len(cfg.actuator_names))), device=self.device, dtype=torch.long
         )
         self._limits8 = torch.tensor(
             cfg.torque_limits_nm, device=self.device, dtype=torch.float32
@@ -112,7 +113,7 @@ class SteadyBotTorqueAction(ActionTerm):
         self._raw_actions = torch.zeros((self.num_envs, 8), device=self.device)
         self._applied_normalized = torch.zeros_like(self._raw_actions)
         self._applied_torque = torch.zeros(
-            (self.num_envs, len(ACTIVE_ACTION_INDICES)), device=self.device
+            (self.num_envs, len(cfg.actuator_names)), device=self.device
         )
         self._delivered_torque = torch.zeros_like(self._applied_torque)
         self._delay = torch.zeros(
@@ -133,7 +134,7 @@ class SteadyBotTorqueAction(ActionTerm):
             self.num_envs, device=self.device, dtype=torch.long
         )
         self._backlash_remaining = torch.zeros(
-            (self.num_envs, len(ACTIVE_ACTION_INDICES)), device=self.device
+            (self.num_envs, len(cfg.actuator_names)), device=self.device
         )
         self._previous_target_sign = torch.zeros_like(self._backlash_remaining)
 
@@ -157,7 +158,8 @@ class SteadyBotTorqueAction(ActionTerm):
         # deliberately inside the training action term (not just inference).
         action = torch.tanh(actions.to(self.device))
         action = action.clone()
-        action[:, 7] = 0.0
+        if not self.cfg.wheel_velocity:
+            action[:, 7] = 0.0
         magnitude = torch.abs(action)
         action = torch.sign(action) * torch.clamp(
             (magnitude - self.dead_zone) / (1.0 - self.dead_zone), min=0.0
@@ -226,13 +228,13 @@ class SteadyBotTorqueAction(ActionTerm):
             self.mit_diag[:, :, 2] = requested
             self.mit_diag[:, :, 3] = requested.abs() > limit
         target = torch.clamp(requested, min=-limit, max=limit)
-        roll = self._entity.data.joint_pos[:, self._target_ids[3]]
+        roll = self._entity.data.joint_pos[:, self._target_ids[3::4]]
         soft = self.cfg.hip_roll_soft_limit_rad
         hard = self.cfg.hip_roll_hard_limit_rad
         margin = max(hard - soft, 1e-6)
         outward_scale = torch.clamp((hard - torch.abs(roll)) / margin, 0.0, 1.0)
-        outward = torch.sign(target[:, 3]) == torch.sign(roll)
-        target[:, 3] = torch.where(outward & (torch.abs(roll) > soft), target[:, 3] * outward_scale, target[:, 3])
+        outward = torch.sign(target[:, 3::4]) == torch.sign(roll)
+        target[:, 3::4] = torch.where(outward & (torch.abs(roll) > soft), target[:, 3::4] * outward_scale, target[:, 3::4])
 
         target_sign = torch.sign(target)
         reversed_direction = (

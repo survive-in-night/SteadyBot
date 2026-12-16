@@ -253,6 +253,12 @@ class Guide:
         if self.demo is not None:
             assist = assist * self.fade
             scale = 1 - (1 - scale) * self.fade
+        if "universal" in j.cfg:
+            # A separate draw keeps the solo probability independent of heading.
+            solo=j.solo.gather(1,j.applied_slot[:,None]).squeeze(1)
+            allowed=(j.task==1)|(j.task==2)|(((j.task==4)|(j.task==5)) & ~solo)
+            assist=torch.where(allowed,assist,0.)
+            scale=torch.where(allowed,scale,1.)
         self.strength.copy_(assist if self.pose is not None else assist * (p > 0))
         hip = torch.acos(
             ((height - 0.025) / (2 * j.cfg["link_m"])).clamp(-1, 1)

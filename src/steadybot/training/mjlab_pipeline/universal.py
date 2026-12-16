@@ -1,0 +1,259 @@
+"""Universal C curriculum and hardware observation boundary."""
+
+import torch
+from .jump_residual import AssistedSkills
+from .velocity import body_velocity
+from . import mdp
+
+
+class Curriculum(AssistedSkills):
+    def __init__(self, weights):
+        super().__init__(weights)
+        self.windows = 0
+        self.updates = -1
+        self.recovery = False
+
+    def observe(self, hits, trials):
+        super().observe(hits, trials)
+        if trials[0]:
+            self.windows = self.windows + 1 if self.rates[0] >= 0.85 else 0
+            if self.updates < 0 and self.windows >= 3:
+                self.updates = 0
+            self.recovery = self.rates[0] < 0.7
+
+    def mix(self):
+        factor = min(1.0, max(0, self.updates) / 200)
+        if self.recovery:
+            factor *= 70 / 85
+        rest = [v * factor for v in self.weights[1:]]
+        return [100 - sum(rest), *rest]
+
+    def restore(self, state, heights_changed):
+        super().restore(state, heights_changed)
+        for key in ("windows", "updates", "recovery"):
+            setattr(self, key, state[key])
+
+
+def calibrate_roll(position, at_stop, stop_angle):
+    return position - at_stop + stop_angle
+
+
+def pack(imus, q, dq, previous, radar):
+    motors = torch.stack((q, dq, previous), -1)
+    return torch.cat(
+        [
+            imus[:, 0],
+            *(
+                torch.cat((imus[:, i + 1], motors[:, k]), 1)
+                for i, k in enumerate((0, 4, 1, 5))
+            ),
+            motors[:, 2::4].flatten(1),
+            motors[:, 3::4].flatten(1),
+            radar,
+        ],
+        1,
+    )
+
+
+class Instruments:
+    def __init__(self, env, c):
+        self.c = c
+        n = env.num_envs
+        self.index = torch.tensor(
+            [
+                int(env.sim.mj_model.sensor(f"robot/{side}_{link}_{tag}").adr[0]) + i
+                for link in ("upper", "lower")
+                for side in ("left", "right")
+                for tag in ("accelerometer", "gyro")
+                for i in range(3)
+            ],
+            device=env.device,
+        )
+        zero = torch.zeros(n, 5, 6, device=env.device)
+        self.bias = zero.clone()
+        self.mount = zero[:, :, :3].clone()
+        self.noise = zero.new_tensor([c["accel_noise"]] * 3 + [c["gyro_noise"]] * 3)
+        self.off = zero.new_zeros(n, dtype=torch.bool)
+        self.radar = zero.new_zeros(n, 3)
+        self.queue = [zero.new_zeros(n, 49) for _ in range(c["delay_steps"] + 1)]
+        self.tick = torch.zeros(n, device=env.device, dtype=torch.long)
+        self.last = zero.new_full((n,), -1, dtype=torch.long)
+
+    def read(self, env):
+        c = self.c
+        j = env.jump
+        raw = torch.cat(
+            (
+                mdp.imu_accel(env),
+                mdp.imu_gyro(env),
+                env.sim.data.sensordata.index_select(1, self.index),
+            ),
+            1,
+        ).view(-1, 5, 6)
+        reset = self.last != env.steadybot_episode_counters
+        self.tick = torch.where(reset, 0, self.tick + 1)
+        self.last.copy_(env.steadybot_episode_counters)
+        self.off = torch.where(reset, torch.rand_like(j.age) < c["radar_off"], self.off)
+        self.bias = torch.where(
+            reset[:, None, None],
+            torch.randn_like(raw) * c["bias"],
+            self.bias + torch.randn_like(raw) * c["drift"],
+        )
+        self.mount = torch.where(
+            reset[:, None, None],
+            torch.randn_like(self.mount) * c["mount_rad"],
+            self.mount,
+        )
+        imu = raw + torch.linalg.cross(
+            self.mount.repeat(1, 1, 2).reshape(-1, 3), raw.reshape(-1, 3)
+        ).view_as(raw)
+        imu = imu + (self.bias + torch.randn_like(raw)) * self.noise
+        q = env.scene["robot"].data.joint_pos[
+            :, env.action_manager.get_term("torque")._target_ids
+        ]
+        q = torch.atan2(q.sin(), q.cos())
+        # The simulated endstop is ideal. On hardware pass the measured pair
+        # of encoder angles latched during the lower-stop homing cycle.
+        stop = -torch.pi / 18
+        q[:, 3::4] = calibrate_roll(
+            q[:, 3::4], getattr(env, "roll_encoder_at_stop", stop), stop
+        )
+        quantum = c["encoder_quantum"]
+        q = (q / quantum).round() * quantum
+        dq = mdp.joint_velocities_8d(env)
+        dq = dq + torch.randn_like(dq) * c["velocity_noise"]
+        data = env.scene["robot"].data
+        confidence = ((-data.projected_gravity_b[:, 2] - 0.7) / 0.3).clamp(0, 1)
+        # No controller phase signal. Simulate loss of ground return with range and inclination.
+        clearance = torch.where(reset, 0.2, getattr(j, "actual", j.age * 0 + 0.2))
+        confidence = confidence * ((0.43 - clearance) / 0.18).clamp(0, 1)
+        valid = (
+            ~self.off & (torch.rand_like(j.age) > c["radar_drop"]) & (confidence > 0)
+        )
+        xy = body_velocity(data)[:, :2] + torch.randn_like(q[:, :2]) * (
+            c["radar_noise"] + 1 - confidence[:, None]
+        )
+        radar = torch.cat((xy, confidence[:, None]), 1) * valid[:, None]
+        self.radar = torch.where(
+            (reset | (self.tick % c["radar_period"] == 0))[:, None], radar, self.radar
+        )
+        new = torch.cat((imu.flatten(1), q, dq, self.radar), 1)
+        # A radar packet is atomic. Never mix a stale component and new confidence.
+        lost = torch.rand_like(new[:, :46]) < c["drop"]
+        new[:, :46] = torch.where(
+            lost & ~reset[:, None], self.queue[-1][:, :46], new[:, :46]
+        )
+        self.queue = self.queue[1:] + [new]
+        for old in self.queue[:-1]:
+            old.copy_(torch.where(reset[:, None], new, old))
+        imu, q, dq, radar = self.queue[0].split((30, 8, 8, 3), 1)
+        return pack(
+            imu.view(-1, 5, 6),
+            q,
+            dq,
+            env.action_manager.get_term("torque").raw_action,
+            radar,
+        )
+
+
+def sensors(env):
+    if not hasattr(env, "jump"):
+        return torch.zeros(env.num_envs, 57, device=env.device)
+    if not hasattr(env, "instruments"):
+        env.instruments = Instruments(env, env.jump.cfg["universal"]["sensors"])
+    env.hardware = env.instruments.read(env)
+    return env.hardware
+
+
+def ground(env, xy):
+    from .terrain import HALF, N, STEP
+
+    if not hasattr(env, "ground_grid"):
+        m = env.sim.mj_model
+        env.ground_grid = torch.tensor(
+            m.hfield_data.reshape(-1) * m.hfield_size[0, 2],
+            dtype=torch.float32,
+            device=env.device,
+        )
+    uv = (
+        (xy - env.scene.env_origins[:, :2].view(-1, *([1] * (xy.ndim - 2)), 2)) + HALF
+    ) / STEP
+    ij = uv.long().clamp(0, N - 2)
+    a, b = (uv - ij).clamp(0, 1).unbind(-1)
+    i = ij[..., 1] * N + ij[..., 0]
+    h = env.ground_grid
+    return (
+        h[i] * (1 - torch.maximum(a, b))
+        + h[i + N + 1] * torch.minimum(a, b)
+        + h[i + 1] * (a - b).relu()
+        + h[i + N] * (b - a).relu()
+    )
+
+
+@torch.inference_mode()
+def evaluate(wrapper, policy, env, checkpoint, updates):
+    """First trial only. Keep all nine cohorts in one GPU batch."""
+    import json
+
+    j = env.jump
+    j.skills.updates = 2000
+    j.guide.off = True
+    j.guide.fade = 0.0
+    j.evaluation = True
+    wrapper.seed(742)
+    env.steadybot_episode_counters.zero_()
+    obs, _ = wrapper.reset()
+    alive = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+    policy.reset(alive.clone())
+    skill = j.task.clone()
+    held, drive, jumped, landed, won, brake, turn = [
+        torch.zeros_like(alive) for _ in range(7)
+    ]
+    time, error, drift, peak, tilt = torch.zeros(5, env.num_envs, device=env.device)
+    for t in range(2252):
+        obs, _, done, _ = wrapper.step(policy(obs))
+        ended = done.flatten().bool()
+        policy.reset(ended)
+        won |= alive & j.mix.last_success
+        alive &= ~ended
+        time += alive
+        error += (j.actual - j.height).abs() * alive
+        drift += j.xy_speed * alive
+        tilt += j.tilt_cosine.clamp(-1, 1).acos() * alive
+        peak = torch.maximum(peak, j.peak * alive)
+        held |= alive & (j.held >= 0.999)
+        drive |= alive & (j.mix.speed_hold >= 0.999)
+        jumped |= alive & (j.flight > 0)
+        landed |= alive & (j.landings > 0)
+        brake |= alive & j.mix.brake & (j.held >= 0.999)
+        turn |= alive & ~j.mix.brake & (j.slot_age >= 6) & (j.mix.speed_hold >= 0.999)
+        if t == 249:
+            won |= alive & (((skill <= 2) & held) | ((skill == 3) & drive))
+            alive &= skill >= 4
+        if t == 499:
+            won |= alive & (
+                ((skill < 6) & jumped & landed) | ((skill == 6) & brake & turn)
+            )
+            alive &= skill >= 7
+        if t % 100 == 0 and not alive.any().item():
+            break
+    names = "stand crouch extend drive jump moving_jump maneuver reach follow".split()
+    metrics = dict(
+        success=won,
+        seconds=time * env.step_dt,
+        height_mae_m=error / time.clamp_min(1),
+        speed_m_s=drift / time.clamp_min(1),
+        tilt_rad=tilt / time.clamp_min(1),
+        peak_m=peak,
+        takeoff=jumped,
+        landing=landed,
+    )
+    report = {
+        k: dict(zip(names, v.float().reshape(9, 128).mean(1).tolist()))
+        for k, v in metrics.items()
+    }
+    out = checkpoint.parent / "evaluations"
+    out.mkdir(exist_ok=True)
+    (out / f"universal_{updates}.json").write_text(json.dumps(report, indent=2))
+    print(report)
+    return report

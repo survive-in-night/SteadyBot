@@ -33,6 +33,9 @@ def _with_mit_output(base, infos):
 
     cfg = infos["actuator_config"]
     rows = motor_rows(profile)
+    wheel=cfg.get("wheel_velocity")
+    if wheel:
+        rows.append(rows[3])
     limits = cfg["torque_limits_nm"]
 
     class MixedPolicy(torch.nn.Module):
@@ -41,7 +44,11 @@ def _with_mit_output(base, infos):
             self.base = base
             for index, key in enumerate(("negative", "positive")):
                 values = [abs(row[index]) if row[2] else limits[i] for i, row in enumerate(rows)]
-                self.register_buffer(key, torch.tensor(values + [0.], dtype=torch.float32))
+                if wheel:
+                    values[2]=values[6]=wheel["limit_rad_s"]
+                else:
+                    values.append(0.)
+                self.register_buffer(key, torch.tensor(values, dtype=torch.float32))
 
         def forward(self, observation, *memory):
             if infos.get("jump"):
@@ -54,7 +61,7 @@ def _with_mit_output(base, infos):
             command = action * torch.where(action < 0, self.negative, self.positive)
             return (command, *result[1:]) if memory else command
 
-    return MixedPolicy().eval(), "joint_position_rad_wheel_torque_nm"
+    return MixedPolicy().eval(), "joint_rad_wheel_rad_s" if wheel else "joint_position_rad_wheel_torque_nm"
 
 
 def _describe_mit(manifest, infos):
@@ -97,7 +104,7 @@ def export_rsl_checkpoint(
     saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
     if include_velocity and not (saved.get("infos") or {}).get("velocity_estimation",{}).get("enabled"):
         raise ValueError("Velocity output requires a trained velocity head")
-    if any(k in saved["actor_state_dict"] for k in ("blocks.0.relative_bias","blocks.0.gates.weight")):
+    if "ids" in saved["actor_state_dict"] or any(k in saved["actor_state_dict"] for k in ("blocks.0.relative_bias","blocks.0.gates.weight")):
         return export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quantization, include_velocity)
     infos = saved.get("infos") or {}
     if quantization == "int8":
@@ -214,7 +221,13 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
     terms = (*base_terms, ("previous_requested_action", 8), *extra_terms)
     info = saved["infos"]
     options = {}
-    if info.get("sensor_profile") or info.get("velocity_estimation"):
+    universal=bool((info.get("jump") or {}).get("universal"))
+    if universal:
+        from .universal_model import Universal,WIDTHS
+        actor_type=Universal
+        terms=list(zip(("body","left_hip","right_hip","left_knee","right_knee","wheels","rolls","radar_xyz"),WIDTHS))
+        options["velocity_estimation"]=info["velocity_estimation"]
+    elif info.get("sensor_profile") or info.get("velocity_estimation"):
         from .velocity import TERMS, settings
         if (info.get("sensor_profile") != "physical_v1" or info.get("velocity_schema") != 1
                 or actor_type is not SpatialPursuitTransformer or width != 64):
@@ -228,7 +241,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
     actor.load_state_dict(saved["actor_state_dict"])
     quantization = quantization or saved.get("infos", {}).get("compute", {}).get("quantization", "none")
     if quantization == "int8":
-        if actor_type is not SpatialPursuitTransformer:
+        if not universal and actor_type is not SpatialPursuitTransformer:
             raise ValueError("INT8 requires a spatial transformer")
         from .precision import configure_precision
         configure_precision(actor, quantization="int8", export=True,
@@ -244,6 +257,8 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         actor.velocity_head = None
     graph = (DeltaTorquePolicy(actor) if delta else StatefulTorquePolicy(actor, include_velocity)).eval()
     memory = torch.zeros(2,4,16,16) if delta else torch.zeros(2,16,1,actor.width)
+    if universal:
+        memory=torch.zeros(144,1,64)
     length = torch.zeros(1, dtype=torch.long)
     inputs = ["observation", "memory", "length"]
     outputs = ["normalized_torque", "next_memory", "next_length"]
@@ -297,7 +312,15 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         manifest.update(geometry=saved["infos"]["geometry"], jump=saved["infos"]["jump"],
                         travel_direction_xyz=dict(xy_max_norm=1., z_range=[0.,1.], neutral=.2,
                                                   jump_above=.5, independent_z=True))
-    if options:
+    if universal:
+        from .robot import OBSERVED_JOINT_NAMES
+        for key in ("jump_phase_state","jump_z_input","jump_kp","previous_applied_action","desired_velocity_rad_s"):
+            manifest.pop(key,None)
+        manifest.update(sensor_profile="universal_60",action_order=list(OBSERVED_JOINT_NAMES),
+            output_units=["rad","rad","rad/s","rad"]*2,control_period_s=.02,
+            velocity_estimation=info["velocity_estimation"],wheel=info["actuator_config"]["wheel_velocity"],
+            velocity_output="body_velocity_m_s" if include_velocity else None)
+    elif options:
         manifest.pop("previous_applied_action", None)
         manifest["jump_phase_state"].remove("com_vz_m_s")
         manifest.update(sensor_profile="physical_v1", velocity_estimation=info["velocity_estimation"],

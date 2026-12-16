@@ -30,10 +30,11 @@ def stance_angles(link_m, height):
     return hip, -2 * hip
 
 
-def centered_spec(link_m=0.1, normal_height=None):
+def centered_spec(link_m=0.1, normal_height=None, dual=False):
     from .robot import get_steadybot_spec
 
-    spec = get_steadybot_spec()
+    from .robot import universal_spec
+    spec = universal_spec() if dual else get_steadybot_spec()
     for side in ("left", "right"):
         spec.body(side + "_hip_roll_carrier").pos[2] = 0.05
         if link_m != 0.1:
@@ -58,6 +59,8 @@ def bound_xyz(xyz):
 
 
 def actor_command(env):
+    if not hasattr(env,"jump"):
+        return torch.zeros(env.num_envs,3,device=env.device)
     if hasattr(env, "velocity_sensors"):
         from .velocity import physical_command
         return physical_command(env)
@@ -66,6 +69,8 @@ def actor_command(env):
 
 def policy_command(j):
     """Hide the requested jump height until push-off, including the idle history."""
+    if "universal" in j.cfg:
+        return bound_xyz(j.xyz)
     common = j.cfg.get("common_preload_z")
     if common is None:
         return j.xyz
@@ -112,8 +117,18 @@ def configure(cfg, agent):
             )
         )
         torque.push_kd = params["push_kd"]
+    if "universal" in params:
+        from .robot import OBSERVED_JOINT_NAMES, XmlActuatorCfg
+        from dataclasses import replace
+        cfg.events.pop("common_hip_roll",None)
+        robot.articulation=replace(robot.articulation,actuators=(XmlActuatorCfg(target_names_expr=OBSERVED_JOINT_NAMES),))
+        torque.actuator_names=OBSERVED_JOINT_NAMES
+        torque.torque_limits_nm=(*torque.torque_limits_nm[:7],torque.torque_limits_nm[3])
+        torque.no_load_speed_rad_s=(speed,speed,85.,speed)*2
+        torque.push_kd=None
+        torque.wheel_velocity=params["universal"]["wheel"]
     robot.spec_fn = partial(
-        centered_spec, params.get("link_m", 0.1), params["heights_m"][1]
+        centered_spec, params.get("link_m", 0.1), params["heights_m"][1], dual="universal" in params
     )
     robot.init_state.pos = (0.0, 0.0, params["heights_m"][1])
     if params.get("link_m") == 0.14:
@@ -216,6 +231,8 @@ class Jump:
                 from .jump_residual import Guide, AssistedSkills
 
                 self.guide = Guide(self)
+                if "universal" in cfg:
+                    from .universal import Curriculum as AssistedSkills
                 self.skills = AssistedSkills(cfg["mix"]["percent"])
                 self.counts = zero.new_zeros(
                     (2, 15 if self.guide.pose is not None else 11)
@@ -261,6 +278,10 @@ class Jump:
                 1.0,
                 tuple(self.samples.shape[1:]),
             )
+        if "universal" in self.cfg:
+            if not hasattr(self,"solo"):
+                self.solo=torch.zeros_like(self.samples[:,:,0],dtype=torch.bool)
+            self.solo[ids]=uniform_batch(env,ids,env.steadybot_episode_counters[ids],8627,0.,1.,(self.samples.shape[1],))<self.cfg["imitation"]["solo"]
         for key in self.buffers:
             getattr(self, key)[ids] = 0
         self.support[ids] = False
@@ -283,7 +304,13 @@ class Jump:
                 self.level,
                 full_range="min_push_gain" in self.cfg,
             )
+            if getattr(self,"evaluation",False):
+                self.task[ids]=ids//128
+                cases=self.xyz.new_tensor([[0,0,.2],[0,0,0],[0,0,.5],[.5,0,.2],[0,0,.8],[.5,0,.8],[.5,0,.2],[0,0,.2],[0,0,.2]])
+                self.commanded[ids]=cases[self.task[ids]]
             self.mix.reset(self, env, ids, orientations)
+            if getattr(self,"evaluation",False):
+                self.mix.period[ids]=3.
         else:
             self.task[ids], self.commanded[ids] = self.draw(sample)
         self.xyz[ids] = self.commanded[ids]
@@ -351,7 +378,7 @@ class Jump:
                     getattr(self, key).masked_fill_(changed, 0.0)
             self.xyz.copy_(self.commanded)
             # Turn the drive command inward near the boundary of the 28 m half-floor.
-            x, y = (d.root_link_pos_w[:, :2] - env.scene.env_origins[:, :2]).unbind(1)
+            x, y = (d.root_link_pos_w[:, :2] - (env.steadybot_episode_start_root_pos if "universal" in self.cfg else env.scene.env_origins)[:, :2]).unbind(1)
             c, s = d.heading_w.cos(), d.heading_w.sin()
             # Keep the sampled bearing fixed in the world. A body-fixed lateral
             # target would rotate along with the robot and never become aligned.
@@ -393,6 +420,14 @@ class Jump:
             - 0.018 * axis
         )
         gap = bottom - env.scene.env_origins[:, 2:3]
+        if "universal" in self.cfg:
+            from .universal import ground
+            self.actual-=ground(env,d.root_link_pos_w[:,:2])
+            gap-=ground(env,sim.geom_xpos[:,self.wheels,:2])
+            at,angle,strength=env.push_schedule.unbind(1)
+            force=((self.age>=at)&(self.age<at+.12))*(.5+.5*strength)*self.cfg["universal"]["push_n"]
+            forces=torch.stack((force*angle.cos(),force*angle.sin(),force*0),1)[:,None]
+            env.scene["robot"].write_external_wrench_to_sim(forces,torch.zeros_like(forces),body_ids=[0])
         # Latch physical contact across solver flicker, never across a clear gap.
         self.support = torch.stack((self.left, self.right), 1) | (
             self.support & (gap <= 0.002)
@@ -538,6 +573,8 @@ class Jump:
         self.speed_avg.lerp_(self.xy_speed, alpha)
         spin, drift = motion_cost(self.xyz, self.yaw_avg, self.speed_avg)
         self.quiet = (self.yaw_avg.abs() <= 0.25) & (self.speed_avg <= 0.10)
+        if "universal" in self.cfg:
+            self.quiet=(self.yaw_rate.abs()<=.25)&(self.xy_speed<=.1)
         posture = ~want & (self.phase == 0)
         stationary = posture & (self.xyz[:, :2].norm(dim=1) <= 1e-5)
         self.tilt_cosine = -gravity[:, 2]
@@ -619,8 +656,8 @@ class Jump:
             )
             * credit
             - tracking.clamp_max(1) * want * (self.xyz[:, :2].norm(dim=1) > 0),
-            effort=-0.01 * torque.square().mean(1)
-            - 0.04 * (action - env.action_manager.prev_action).square().mean(1),
+            effort=-self.cfg.get("universal",{}).get("effort",.01) * torque.square().mean(1)
+            - self.cfg.get("universal",{}).get("action_rate",.04) * (action - env.action_manager.prev_action).square().mean(1),
             spin=-torch.where(stationary, w["stand_spin"], w["spin"]) * spin * ~flying,
             drift=-torch.where(stationary, w["stand_drift"], w["drift"])
             * drift
@@ -695,6 +732,8 @@ class Jump:
                 / dt
             )
             self.terms["takeoff"] -= skipped * w["miss"] / dt
+        if u:=self.cfg.get("universal"):
+            self.terms["effort"]-=u["joint_speed"]*d.joint_vel.square().mean(1)
         for key in self.keys[:-1]:
             self.terms[key] = self.terms[key].masked_fill(fall, 0.0)
         resolved = want & (landed | miss | skipped | fall)

@@ -1,0 +1,18 @@
+{
+  "extends": "../jump_mit/velocity_c.json",
+  "ppo": {
+    "max_iterations": 10000,
+    "learning_rate": 1e-05,
+    "schedule": "fixed",
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "update_epochs": 4,
+    "rollout_steps": 96,
+    "num_mini_batches": 64,
+    "clip_epsilon": 0.1,
+    "checkpoint_every": 25
+  },
+  "observations": {
+    "sensor_profile": "universal_60"
+  }
+}

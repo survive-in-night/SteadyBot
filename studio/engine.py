@@ -75,6 +75,7 @@ class World:
         apply_scenario_program(cfg, program)
         apply_overlay(cfg, agent, load_overlay(folder / "training.json"))
         self.jump = "jump" in program.document
+        self.universal = "universal" in program.document.get("jump",{})
         self.z = .2
         if not self.jump:
             cfg.scene.entities["robot"].spec_fn = profile.spec
@@ -93,6 +94,11 @@ class World:
         if self.jump and self.env.jump.guide is not None:
             # Demo reports the autonomous policy, like the exported graph.
             self.env.jump.guide.off = True
+        if self.universal:
+            self.env.jump.manual=True
+            if terrain:
+                self.env.jump.skills.updates=2000
+                self.wrapper.reset()
         self.policy = runner.get_inference_policy(device=device)
         self.obs = self.wrapper.get_observations()
         self.model = self.env.sim.mj_model

@@ -321,6 +321,14 @@ def objective_columns(session, session_path):
         program = json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.exists() else {}
     objectives = program.get("ppo_objectives", {})
     terms = session.get("reward_terms", [])
+    if "hardware" in session.get("fields",{}) and not objectives:
+        groups={
+            "Balance":("height","support","reach","wobble","level","height_error","height_progress","spin","drift"),
+            "Motion":("travel","target"),
+            "Jump":("preload","takeoff","apex","landing"),
+            "Effort and falls":("effort","failure"),
+        }
+        return {name:[terms.index(t) for t in keys if t in terms] for name,keys in groups.items()}
     return {
         name: [terms.index(term) for term in objectives[name]]
         for name in dict.fromkeys(program.get("ppo_passes", objectives))
@@ -789,14 +797,19 @@ class ViserLiveViewer:
             signals = (f"<p>Tilt {frame['tilt_deg'][selected]:.1f} deg | Height {frame['base_height'][selected]:.3f} m</p>"
                        f"<p>Requested {np.round(frame['requested_action'][selected],2)}<br>"
                        f"Applied {np.round(frame['applied_action'][selected],2)}</p>")
+        if "hardware" in frame:
+            from .universal_view import dashboard
+            signals+=dashboard(frame,selected)
         if "mit_diag" in frame:
             signals += "<p>MIT | goal / actual / error (deg) | requested / delivered (Nm)<br>"
-            for motor, name in enumerate(("L hip", "L knee", "L wheel", "Roll", "R hip", "R knee", "R wheel")):
+            for motor, name in enumerate(("L hip", "L knee", "L wheel", "L roll" if "hardware" in frame else "Roll", "R hip", "R knee", "R wheel","R roll")[:frame["mit_diag"].shape[1]]):
                 goal, actual, effort, saturated = frame["mit_diag"][selected, motor]
                 delivered = frame["mit_delivered"][selected, motor]
                 angles = "" if motor in (2, 6) else (
                     f"{math.degrees(goal):+.1f} / {math.degrees(actual):+.1f} / "
                     f"{math.degrees(goal - actual):+.1f} | ")
+                if motor in (2,6) and "hardware" in frame:
+                    angles=f"{goal:+.2f} / {actual:+.2f} rad/s | "
                 signals += f"{name} {angles}{effort:+.2f} / {delivered:+.2f} {'LIMIT' if saturated else ''}<br>"
             signals += "</p>"
         if "contact_points" in frame:
@@ -808,7 +821,7 @@ class ViserLiveViewer:
             pos = frame["body_xpos"][selected,self.base_id] - origins[selected]
             h = self.land.height(pos[:2])
             slope = np.linalg.norm(self.land.height(pos[:2] + np.eye(2)*.1) - h) / .1
-            signals += (f"<p>Map 256 x 256 m | zone {int(frame['land_region'][selected])+1}/4"
+            signals += (f"<p>Map 256 x 256 m | zone {int(frame['land_region'][selected])+1}/{5 if 'hardware' in frame else 4}"
                         f"<br>XY {pos[0]:.1f}, {pos[1]:.1f} m | slope {math.degrees(math.atan(slope)):.1f} deg"
                         f"<br>Height above ground {pos[2]-h:.3f} m</p>")
         if "fall" in frame and frame["fall"][selected]:
@@ -925,7 +938,7 @@ class ViserLiveViewer:
                             f"Bearing {angle:+.1f} deg | Match {match:.0%}</p>")
                 if frame["goal_active"][selected]:
                     signals+=f"<p>Target speed {target_speed:.2f} m/s | Hold {hold:.2f} s</p>"
-                signals+="<p>Worlds: "+" / ".join(f"{k} {v:.1%}" for k,v in zip(TASKS,frame["exercise_mix"]))+"</p>"
+                signals+="<p>Worlds: "+" / ".join(f"{k} {v:.1%}" for k,v in zip(TASKS,frame["exercise_mix"]) if v or "hardware" not in frame)+"</p>"
                 signals+="<p>Success: "+" / ".join(f"{k} {v:.1%}" for k,v in zip(EXTRA,frame["exercise_rates"]) if v>=0)+"</p>"
                 signals+="<p>Step: "+" / ".join(f"{k} {v:+.4f}" for k,v in zip(session["reward_terms"],frame["exercise_rewards"][selected]) if abs(v)>1e-6)+"</p>"
         if "body_roll_deg" in frame:

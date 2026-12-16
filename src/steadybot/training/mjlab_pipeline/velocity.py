@@ -52,7 +52,7 @@ def settings(overlay):
     if (
         not isinstance(raw, dict)
         or set(raw) - set(DEFAULTS)
-        or profile not in (None, "physical_v1")
+        or profile not in (None, "physical_v1","universal_60")
     ):
         raise ValueError("Invalid velocity_estimation or sensor profile")
     cfg = DEFAULTS | raw
@@ -105,6 +105,13 @@ def configure(env, overlay):
             "physical_v1 requires the residual XYZ Jump MIT observation layout"
         )
     motion.velocity_estimation = cfg
+    if (overlay["observations"]["sensor_profile"]=="universal_60") != ("universal" in program["jump"]):
+        raise ValueError("Universal C requires the universal_60 sensor profile and matching mechanics")
+    if "universal" in program["jump"]:
+        from .universal import sensors
+        from .jump import actor_command
+        actor.terms={"hardware":ObservationTermCfg(func=sensors),"travel_direction_xyz":ObservationTermCfg(func=actor_command)}
+        return
     actor.terms = {
         "physical_v1": ObservationTermCfg(func=physical_observation),
         "travel_direction_xyz": ObservationTermCfg(func=physical_command),

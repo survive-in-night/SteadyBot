@@ -41,11 +41,15 @@ def initialize(term):
         [True, True, False, False, True, True, False], dtype=torch.bool
     )
     term.mit_params = term._active_limits.new_tensor(motor_rows(term.cfg.mit_mode))
+    if wheel := getattr(term.cfg,"wheel_velocity",None):
+        term.mit_params=torch.cat((term.mit_params,term.mit_params[3:4]))
+        speed=wheel["limit_rad_s"]
+        term.mit_params[2::4,:4]=term.mit_params.new_tensor([-speed,speed,0.,wheel["kd"]])
     term.mit_gains = term._active_limits.new_ones((term.num_envs, 2))
     # Zero selects the original per-motor Kd, including legacy checkpoints.
     term.mit_push_gain = term._active_limits.new_ones(term.num_envs)
     term.mit_leg_kd = term._active_limits.new_zeros(term.num_envs)
-    term.mit_diag = term._active_limits.new_zeros((term.num_envs, 7, 4))
+    term.mit_diag = term._active_limits.new_zeros((term.num_envs, len(term.mit_params), 4))
 
 
 def request(term, commands, velocity):
@@ -59,6 +63,9 @@ def request(term, commands, velocity):
     effort = (kp * term.mit_gains[:, :1] * (desired - actual)
               - kd * term.mit_gains[:, 1:] * velocity)
     term.mit_diag[:, :, 0] = desired
+    if getattr(term.cfg,"wheel_velocity",None):
+        term.mit_diag[:,:,1]=torch.where(kp>0,actual,velocity)
+        return torch.where(kp>0,effort,kd*term.mit_gains[:,1:]*(desired-velocity))
     term.mit_diag[:, :, 1] = actual
     return torch.where(kp > 0, effort, commands * term._active_limits)
 

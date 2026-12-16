@@ -9,7 +9,7 @@ N = 2049
 STEP = 2 * HALF / (N - 1)
 
 
-def landscape(seed):
+def landscape(seed,universal=False):
     from scipy.ndimage import zoom
     rng = np.random.default_rng(seed)
     axis = np.linspace(-HALF, HALF, N, dtype=np.float32)
@@ -38,6 +38,12 @@ def landscape(seed):
     h = np.sign(h) * np.where(rise < shoulder, rise**2 / (2 * shoulder), rise - shoulder / 2)
     blend = np.clip(1 - np.abs(h) / .55, 0, 1)
     h += .16 * noise(3.75) * blend**2 * (3 - 2*blend)
+    if universal:
+        # Keep the transition band out of the launch pools. Negative x/y
+        # gives gentle hills, negative x/positive y a corrugated sector.
+        gentle=np.clip(-x/8,0,1)*np.clip(-y/8,0,1)
+        ripple=np.clip(-x/8,0,1)*np.clip(y/8,0,1)
+        h=h*(1-.65*gentle)+ripple*(.055*np.sin(6*x+2*y)+.02*noise(.625))
     for dy in range(-2, 3):
         for dx in range(-2, 3):
             h[j+dy, i+dx] = h[j, i]
@@ -61,9 +67,12 @@ MIX = ((.25, .40, .25, .10), (.20, .35, .30, .15),
        (.15, .25, .35, .25), (.10, .15, .35, .40))
 
 
-def terrain_spec(seed):
+def terrain_spec(seed,universal=False):
     import mujoco
-    h = landscape(seed)
+    h = landscape(seed,universal=True) if universal else landscape(seed)
+    if universal:
+        axis=np.abs(np.linspace(-HALF,HALF,N,dtype=np.float32))
+        h*=np.clip((np.maximum(axis,axis[:,None])-28)/20,0,1)
     spec = mujoco.MjSpec.from_string(f"""
     <mujoco model="steadybot_dsl_scene">
       <asset><hfield name="land" size="{HALF} {HALF} {h.max()} .2" nrow="{N}" ncol="{N}"/></asset>
@@ -72,6 +81,9 @@ def terrain_spec(seed):
               solref=".008 1" solimp=".92 .98 .002" friction="1 .004 .0001"/>
       </body></worldbody>
     </mujoco>""")
+    if universal:
+        spec.geoms[0].name="dsl_jump_floor"
+        spec.geoms[0].priority=2
     spec.hfields[0].userdata = h.ravel()
     return spec
 
@@ -79,6 +91,7 @@ def terrain_spec(seed):
 def spawn(env, ids, positions):
     # Pick a low-gradient wheel footprint in the region, leaving room for
     # the full 15 m radius in every direction. Use actual compiled heights.
+    u=getattr(env,"steadybot_scenario_program",{}).get("jump",{}).get("universal")
     if not hasattr(env, "land_starts"):
         from scipy.ndimage import maximum_filter, minimum_filter
         m = env.sim.mj_model
@@ -87,6 +100,8 @@ def spawn(env, ids, positions):
         lower = minimum_filter(h, 5)
         y, x = np.mgrid[-HALF:HALF:complex(N), -HALF:HALF:complex(N)]
         ok = (upper - lower < .012) & (abs(x) > 17) & (abs(y) > 17) & (abs(x) < 110) & (abs(y) < 110)
+        if u:
+            ok &= (np.maximum(abs(x),abs(y))>50)&(abs(x)<100)&(abs(y)<100)
         region = (x > 0).astype(int) + 2 * (y > 0)
         pools = [np.column_stack([a[ok & (region == k)] for a in (x, y, upper)]) for k in range(4)]
         if any(len(pool) == 0 for pool in pools):
@@ -101,10 +116,26 @@ def spawn(env, ids, positions):
     region = torch.bucketize(draws[:, 0].contiguous(), env.land_mix[level - 1])
     if not env.cfg.auto_reset:
         region = ids % 4
+    if u:
+        unlocked=getattr(getattr(getattr(env,"jump",None),"skills",None),"updates",-1)>=0
+        r=draws[:,0] if unlocked else draws[:,0]*0
+        region=torch.where(r<.60,0,torch.where(r<.80,3,2))
+        flat=(r<.35)|(r>=.9)
+        slippery=r>=.9
+        floor=env.sim.mj_model.geom("task_objects/dsl_jump_floor").id
+        friction=env.sim.model.geom_friction
+        friction[ids,floor,0]=torch.where(slippery,u["slip"],friction[ids,floor,0])
+        if not hasattr(env,"push_schedule"):
+            env.push_schedule=positions.new_zeros(env.num_envs,3)
+        env.push_schedule[ids]=torch.stack((torch.where((draws[:,1]<.2)&unlocked,2+8*draws[:,2],-1.),draws[:,3]*6.283,draws[:,4]),1)
     env.land_region[ids] = region
     counts = env.land_counts
     index = env.land_offsets[region] + (draws[:, 2] * counts[region]).long().minimum(counts[region]-1)
-    positions[:, :3] += env.land_starts[index]
+    start=env.land_starts[index]
+    if u:
+        start=torch.where(flat[:,None],torch.cat(((draws[:,3:]-.5)*16,torch.zeros_like(start[:,2:])),1),start)
+        env.land_region[ids]=torch.where(flat,slippery.long()*4,torch.where(r<.60,1,torch.where(r<.80,2,3)))
+    positions[:, :3] += start
     positions[:, :2] += (draws[:, 3:] - .5) * .06
     positions[:, 2] += .001
 

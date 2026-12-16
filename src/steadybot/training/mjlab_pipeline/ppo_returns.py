@@ -325,7 +325,7 @@ class SteadyBotPPO(PPO):
             if self.replay_graph is not None:
                 self.replay_graph.refresh_buffers(self)
             if initial_context is None:
-                initial_context = st.actions.new_zeros(32, st.num_envs, self.actor.width + 1)
+                initial_context = (self.actor.empty_state(st.actions,st.num_envs) if hasattr(self.actor,"empty_state") else st.actions.new_zeros(32, st.num_envs, self.actor.width + 1))
             context_at_start = initial_context
             def generator(batches, epochs):
                 return world_batches(st, context_at_start, batches, epochs)

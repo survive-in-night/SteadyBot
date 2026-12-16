@@ -56,6 +56,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         self.jump = (program or {}).get("jump")
         link_mm = round(1000 * (self.jump or {}).get("link_m", .1))
         self.jump_geometry = "center55" if link_mm == 100 else f"center55-{link_mm}"
+        if (self.jump or {}).get("universal"):
+            self.jump_geometry+="-dual"
+            self.alg.actor.diagnostics=log_dir is not None
+            if log_dir is not None:
+                env.unwrapped.universal_actor=self.alg.actor
         self.alg.staged_pursuit = bool(self.jump) or bool((program or {}).get("group_weights"))
         # Within a rollout this actor starts each new episode with zero valid
         # context. Only the initial context of each world is needed for replay.
@@ -130,6 +135,13 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 self.alg.learning_rate = rate
                 for group in self.alg.optimizer.param_groups:
                     group["lr"] = rate
+            if (self.jump or {}).get("universal"):
+                import math
+                phase=min(1., self.current_learning_iteration / max(1,self.jump["universal"]["lr_steps"]-1))
+                floor=self.jump["universal"]["lr_floor"]
+                self.alg.learning_rate=floor+(requested_lr-floor)*.5*(1+math.cos(math.pi*phase))
+                for group in self.alg.optimizer.param_groups:
+                    group["lr"]=self.alg.learning_rate
             result = original_update()
             if getattr(self.alg,"imitation",None) is not None:
                 result["assistance_multiplier"]=self.alg.imitation.finish()
@@ -142,6 +154,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
             if self.jump:
                 jump = self._steadybot_training_env.unwrapped.jump
+                if "universal" in self.jump:
+                    jump.metrics=[float(result.get(k,0)) for k in ("surrogate","value","velocity_loss","imitation_angles","learning_rate")]
                 from .jump_skills import SKILLS
                 result.update({f"skill_{k}":v for k,v in zip(SKILLS,jump.skills.rates) if v>=0})
                 if jump.mix is not None:
@@ -232,6 +246,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 if "min_push_gain" in self.jump:
                     self._jump_evaluations += tuple(range(1500, self.current_learning_iteration+num_learning_iterations, 500))
             self._final_iteration = self.current_learning_iteration + num_learning_iterations - 1
+            if (self.jump or {}).get("universal"):
+                self._jump_evaluations=(0,100,250,*range(500,10001,500))
             if self.jump and self.current_learning_iteration == 0 and self.logger.log_dir and (Path(self.logger.log_dir)/"provenance.json").is_file():
                 self.save(str(Path(self.logger.log_dir) / "initial.pt"))
             super().learn(num_learning_iterations, init_at_random_ep_len and not course)
@@ -282,7 +298,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             "episode_counters": getattr(self._steadybot_training_env, "steadybot_episode_counters", None),
         })
         if self.velocity_cfg:
-            checkpoint_infos.update(velocity_estimation=self.velocity_cfg,sensor_profile="physical_v1",
+            checkpoint_infos.update(velocity_estimation=self.velocity_cfg,sensor_profile="universal_60" if (self.jump or {}).get("universal") else "physical_v1",
                 velocity_statistics=self.alg.velocity.state(),velocity_schema=1)
         super().save(path, infos=checkpoint_infos)
         if getattr(self,"_evaluated_path",None) == path:
@@ -371,9 +387,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         saved = torch.load(path, map_location="cpu", weights_only=False)
         check_mode(saved, self.mit_mode)
         meta = saved.get("infos", {})
+        if (self.jump or {}).get("universal") and meta.get("geometry")!=self.jump_geometry:
+            raise ValueError("Universal C requires a matching dual-roll checkpoint")
         physical_transfer=bool(self.velocity_cfg and not meta.get("sensor_profile") and load_cfg=={"actor":True})
         if not physical_transfer and (meta.get("velocity_estimation")!=self.velocity_cfg
-            or (self.velocity_cfg and (meta.get("sensor_profile")!="physical_v1" or meta.get("velocity_schema")!=1))):
+            or (self.velocity_cfg and (meta.get("sensor_profile")!=("universal_60" if (self.jump or {}).get("universal") else "physical_v1") or meta.get("velocity_schema")!=1))):
             raise ValueError("Incompatible velocity profile or architecture")
         if physical_transfer and not meta.get("jump"):
             raise ValueError("Physical transfer requires a Jump MIT checkpoint")
