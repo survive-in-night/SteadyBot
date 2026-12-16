@@ -1,0 +1,4 @@
+{
+  "extends": "training.json",
+  "ppo": {"learning_rate": 0.000005}
+}

@@ -14,6 +14,22 @@ class Curriculum(AssistedSkills):
         self.updates = 0 if self.focus else -1
         self.recovery = False
         self.stand_eval = -1.0
+        self.reach_level = self.reach_streak = 0
+        self.reach_mastery = 0.0
+        self.reach_rate = -1.0
+
+    def observe_reach(self, course, trials, wins, advanced):
+        if trials < course["min_trials"]:
+            return False
+        self.reach_rate = wins / trials
+        # Partial progress supplies a speed signal before the first full holds.
+        self.reach_mastery = 0.75 * self.reach_mastery + 0.25 * advanced / trials
+        self.reach_streak = self.reach_streak + 1 if self.reach_rate >= course["success_rate"] else 0
+        if self.reach_streak >= course["windows"] and self.reach_level + 1 < len(course["levels"]):
+            self.reach_level += 1
+            self.reach_streak = 0
+            self.reach_rate = -1.0
+        return True
 
     # Noisy rollout scores remain in rates for monitoring only.
     def observe_stand(self, passed, trials):
@@ -45,6 +61,10 @@ class Curriculum(AssistedSkills):
         self.updates = state["updates"]
         if self.focus:
             self.updates = max(0, self.updates)
+            if self.focus == "reach_flat" and state.get("focus") == self.focus:
+                for key in ("reach_level", "reach_streak", "reach_mastery", "reach_rate"):
+                    if key in state:
+                        setattr(self, key, state[key])
             self.windows, self.stand_eval, self.recovery = 0, -1.0, False
             return
         # Never combine legacy exploratory windows with deterministic checks.

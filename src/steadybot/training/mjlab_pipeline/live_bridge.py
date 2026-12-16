@@ -452,6 +452,12 @@ class LiveTrainingBridge:
             if "universal" in jump.cfg:
                 if jump.skills.focus:
                     fields[jump.skills.focus] = jump.age.new_ones(1)
+                    if jump.mix.course:
+                        level = jump.skills.reach_level
+                        levels = jump.mix.course["levels"]
+                        fields["reach_course"] = jump.age.new_tensor([
+                            level + 1, len(levels), *levels[level],
+                            jump.skills.reach_mastery, jump.skills.reach_rate])
                 else:
                     fields["stand_eval"] = jump.age.new_tensor([jump.skills.stand_eval, jump.skills.rates[0]])
                 fields["hardware"]=self.env.hardware[ids]

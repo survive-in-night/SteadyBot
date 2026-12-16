@@ -85,7 +85,18 @@ The signed recovery reward measures decreases in absolute pitch sine and absolut
 
 ## Flat ReachPoint after balance
 
-Use `--scenario-config modes/universal_c/reach_flat.json` with the balance checkpoint to assign all worlds to stationary targets. Starts and headings are random. Targets stay fixed 1.5–15 m from the start until the robot stops within 0.35 m for two seconds, falls or reaches the 45-second timeout. The whole map is flat, with pushes and slippery patches disabled.
+Use `--scenario-config modes/universal_c/reach_flat.json --config modes/universal_c/reach_flat_training.json` with the balance checkpoint. All worlds train ReachPoint on flat ground without pushes or slippery patches. The wheel velocity controller uses Kd 0.35 and PPO uses a fixed learning rate of 0.000005.
+
+| Level | Start distance | Bearing relative to initial heading |
+|---|---|---|
+| 1 | 1–3 m | ±15° |
+| 2 | 1–5 m | ±60° |
+| 3 | 1–8 m | ±120° |
+| 4 | 1.5–15 m | ±180° |
+
+The target stays fixed until a stable two-second hold within 0.35 m, a fall or the 45-second timeout. Every 480 control steps the trainer checks for at least 128 completed attempts at the current level. Two consecutive qualifying windows with at least 50% success advance the course for new starts. Active attempts keep their targets and do not count toward the next level.
+
+Each new best approach earns up to three points per metre. Improving the best absolute bearing earns up to 0.8 points per radian outside 0.7 m. The speed bonus scales with the moving average of the fraction of attempts that close at least 30% of the initial gap to the zone without falling. Viser shows this average and the most recent qualifying hold rate. Checkpoints retain the level, streak and moving average.
 
 ## Jump and pursuit focus
 

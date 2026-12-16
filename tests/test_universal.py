@@ -348,3 +348,63 @@ def test_reach_flat_only():
     j = SimpleNamespace(cfg=cfg, task=task, age=torch.zeros(128), xyz=xyz, ticks=task)
     mix = Exercises(j)
     assert not mix.schedule(j, torch.ones_like(task), sample).any()
+
+
+def test_reach_course_progress_and_resume():
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    cfg = load_scenario_program(Path("modes/universal_c/reach_flat.json")).document["jump"]
+    course = cfg["universal"]["reach_course"]
+    training = load_overlay(Path("modes/universal_c/reach_flat_training.json"))
+    assert training["ppo"]["learning_rate"] == 5e-6
+    assert cfg["universal"]["wheel"]["kd"] == .35
+    c = Curriculum(cfg["mix"]["percent"], "reach_flat")
+    assert c.stand_eval == -1.0
+    assert not c.observe_reach(course, 127, 127, 127)
+    c.observe_reach(course, 128, 64, 128)
+    assert c.reach_level == 0 and c.reach_mastery == .25
+    c.observe_reach(course, 128, 63, 128)
+    assert c.reach_streak == 0
+    for level in range(1, 5):
+        c.observe_reach(course, 128, 64, 128)
+        c.observe_reach(course, 128, 64, 128)
+        assert c.reach_level == min(level, 3)
+    restored = Curriculum(c.weights, "reach_flat")
+    restored.restore(vars(c), False)
+    assert restored.reach_level == 3 and restored.reach_mastery == c.reach_mastery
+
+
+def test_reach_relative_spawn_and_turn(monkeypatch):
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline import jump_mix as jm
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    cfg = load_scenario_program(Path("modes/universal_c/reach_flat.json")).document["jump"]
+    c = Curriculum(cfg["mix"]["percent"], "reach_flat")
+    z = torch.zeros(2)
+    ids = torch.arange(2)
+    no = z.bool()
+    j = SimpleNamespace(cfg=cfg, ticks=ids, skills=c, age=z, task=ids*0+jm.REACH,
+                        xyz=torch.zeros(2,3), commanded=torch.zeros(2,3),
+                        w=cfg["weights"], xy_speed=z, quiet=~no)
+    env = SimpleNamespace(scene={}, steadybot_episode_counters=ids,
+                          steadybot_episode_start_root_pos=torch.zeros(2,3))
+    monkeypatch.setattr(jm, "uniform_batch", lambda *args: ids[:,None].float().expand(2,12))
+    m = jm.Exercises(j)
+    for k, (low, high, angle) in enumerate(m.course["levels"]):
+        c.reach_level = k
+        m.reset(j, env, ids, torch.tensor([[0.,0.,0.,1.]]*2))
+        torch.testing.assert_close(m.distance, torch.tensor([low,high]).float())
+        actual = torch.atan2(j.commanded[:,1], j.commanded[:,0]).rad2deg().abs()
+        torch.testing.assert_close(actual, torch.full_like(z, angle), atol=.001, rtol=0.)
+    m.end = z + 45
+    m.heading_error = z + 150
+    first = m.targets(j,.02,no,~no,z)
+    m.heading_error = z + 160
+    m.targets(j,.02,no,~no,z)
+    m.heading_error = z + 150
+    again = m.targets(j,.02,no,~no,z)
+    assert (first > again).all()
+    m.distance.fill_(.35)
+    m.hold.fill_(1.98)
+    m.targets(j,.02,no,~no,z)
+    assert m.last_success.all()
+    assert m.course_counts.tolist() == [2,2,2]

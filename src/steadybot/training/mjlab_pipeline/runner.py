@@ -162,6 +162,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     if jump.skills.stand_eval >= 0:
                         result["stand_eval"] = jump.skills.stand_eval
                     result["stand_windows"] = jump.skills.windows
+                    if jump.mix is not None and jump.mix.course:
+                        result.update(reach_level=jump.skills.reach_level + 1,
+                                      reach_mastery=jump.skills.reach_mastery,
+                                      reach_hold_rate=jump.skills.reach_rate)
                     jump.metrics=[float(result.get(k,0)) for k in ("surrogate","value","velocity_loss","imitation_angles","learning_rate")]
                 from .jump_skills import SKILLS
                 result.update({f"skill_{k}":v for k,v in zip(SKILLS,jump.skills.rates) if v>=0})

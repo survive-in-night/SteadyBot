@@ -289,6 +289,22 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
             if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat"):
                 raise ScenarioValidationError("Unknown Universal C focus")
+            if "reach_course" in u:
+                course = u["reach_course"]
+                def finite(v):
+                    return type(v) in (float, int) and math.isfinite(v)
+                if (u.get("focus") != "reach_flat" or not isinstance(course, dict)
+                        or not isinstance(course.get("levels"), list) or not course["levels"]
+                        or any(not isinstance(row, list) or len(row) != 3
+                               or not all(map(finite, row))
+                               or not (j["mix"]["radius_m"] < row[0] < row[1] <= 15
+                                       and 0 < row[2] <= 180) for row in course["levels"])
+                        or any(type(course.get(k)) is not int or course[k] < 1
+                               for k in ("min_trials", "windows"))
+                        or not finite(course.get("success_rate"))
+                        or not 0 < course["success_rate"] <= 1
+                        or not finite(course.get("turn_per_rad")) or course["turn_per_rad"] < 0):
+                    raise ScenarioValidationError("Invalid ReachPoint course")
             if "recovery" in u:
                 r = u["recovery"]
                 keys = {"cutoff_deg", "lookahead_s", "deadband", "span", "angle",

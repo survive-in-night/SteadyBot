@@ -116,6 +116,12 @@ def dashboard(frame, i):
     if "reach_flat" in frame:
         stage = f"ReachPoint · flat · update {int(updates)}"
         scores = "Stationary target · hold for 2 seconds"
+        if "reach_course" in frame:
+            n, total, low, high, angle, mastery, rate = frame["reach_course"]
+            stage = f"ReachPoint · flat · {int(n)}/{int(total)} · update {int(updates)}"
+            held = f"{rate:.1%}" if rate >= 0 else "pending"
+            scores = (f"New starts {low:g}–{high:g} m · ±{angle:g}° · "
+                      f"Approach EMA {mastery:.1%} · 2 s hold {held}")
     if "jump_follow" in frame:
         stage = f"Jump + FollowPoint · update {int(updates)}"
         scores = "Stand gate disabled"

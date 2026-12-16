@@ -125,6 +125,16 @@ class Exercises:
         self.brake = zero.bool()
         self.previous_brake = zero.bool()
         self.goal_velocity = self.offset.clone()
+        self.course = j.cfg.get("universal", {}).get("reach_course")
+        if self.course:
+            self.spawn_level = torch.zeros_like(j.ticks)
+            self.initial_radius = zero.clone()
+            self.best_bearing = zero.clone()
+            self.course_counts = zero.new_zeros(3)
+
+    def report_course(self, skills):
+        if self.course and skills.observe_reach(self.course, *self.course_counts.tolist()):
+            self.course_counts.zero_()
 
     def reset(self, j, env, ids, orientations=None):
         r = uniform_batch(
@@ -146,6 +156,21 @@ class Exercises:
         is_reach = j.task[ids] == REACH
         radius = torch.where(is_reach, 1.5 + 13.5 * r[:, 1], 0.2 + 0.4 * r[:, 1])
         theta = r[:, 2] * math.tau
+        if self.course:
+            # Use the new spawn quaternion, not the heading of the previous episode.
+            if orientations is None:
+                heading = env.scene["robot"].data.heading_w[ids]
+            else:
+                w, x, y, z = orientations.unbind(1)
+                heading = torch.atan2(2 * (w*z + x*y), 1 - 2 * (y*y + z*z))
+            level = j.skills.reach_level
+            low, high, angle = self.course["levels"][level]
+            radius = low + (high - low) * r[:, 1]
+            bearing = (2 * r[:, 2] - 1) * math.radians(angle)
+            theta = heading + bearing
+            self.initial_radius[ids] = radius
+            self.spawn_level[ids] = level
+            self.best_bearing[ids] = bearing.abs()
         self.offset[ids] = radius[:, None] * torch.stack((theta.cos(), theta.sin()), 1)
         # Same burst profile as Terrain FollowPoint. The two legs plus burst
         # and initial offset have a conservative path length under 24 m.
@@ -314,6 +339,17 @@ class Exercises:
             | (follow & inside & (self.near >= 0.7 * j.age))
         )
         self.last_success = self.finished & self.passed
+        if self.course:
+            # Pay only new best alignment outside braking range. Oscillating
+            # around the same heading cannot repeatedly collect this bonus.
+            bearing = torch.deg2rad(self.heading_error.abs())
+            gain = (self.best_bearing - bearing).clamp(0, 1.3 * dt)
+            self.best_bearing = torch.minimum(self.best_bearing, bearing)
+            reach_reward += self.course["turn_per_rad"] * gain / dt * (self.distance > 0.7)
+            # Old episodes keep their target when the level advances.
+            done = self.finished & (self.spawn_level == j.skills.reach_level)
+            advanced = self.initial_radius - self.best >= 0.3 * (self.initial_radius - self.cfg["radius_m"])
+            self.course_counts += torch.stack((done, done & self.passed, done & advanced & ~fall)).sum(1)
         return torch.where(reach, reach_reward, follow_reward * follow).masked_fill(
             fall, 0.0
         )
@@ -342,7 +378,7 @@ class Exercises:
             cmd, velocity, self.last_along, w
         )
         if "universal" in j.cfg:
-            mastery=max(0.,j.skills.rates[3])
+            mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])
             reward=torch.where(self.goal_task & (self.distance<=.7),0.,reward+mastery*w["speed_match"]*quality)
         self.speed_hold = torch.where(
             accurate & moving & settled, self.speed_hold + dt, 0.0

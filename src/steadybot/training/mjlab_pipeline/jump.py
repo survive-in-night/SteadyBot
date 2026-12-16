@@ -869,6 +869,8 @@ class Jump:
         if self.step % 480 == 0:
             hits, trials = self.counts.tolist()
             self.skills.observe(hits, trials)
+            if self.mix is not None:
+                self.mix.report_course(self.skills)
             self.dashboard.copy_(
                 self.xyz.new_tensor(
                     [self.level, *self.skills.rates, *self.skills.boost]
