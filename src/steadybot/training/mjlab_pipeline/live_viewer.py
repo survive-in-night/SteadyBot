@@ -437,10 +437,25 @@ def objective_columns(session, session_path):
     }
 
 
+def _body_scene(server, model, num_envs):
+    from mjviser import ViserMujocoScene
+
+    class BodyScene(ViserMujocoScene):
+        @staticmethod
+        def _geom_subgroup_fingerprint(mj_model, geom_ids, is_mocap):
+            # Keep batched instances across worlds, but never merge left and
+            # right links into one visibility toggle under the first body's name.
+            signature = ViserMujocoScene._geom_subgroup_fingerprint(
+                mj_model, geom_ids, is_mocap
+            )
+            return int(mj_model.geom_bodyid[geom_ids[0]]), signature
+
+    return BodyScene(server, model, num_envs)
+
+
 class ViserLiveViewer:
     def __init__(self, reader: LiveSnapshotReader, *, open_browser: bool) -> None:
         import viser
-        from mjviser import ViserMujocoScene
 
         self.reader = reader
         session = reader.session
@@ -467,7 +482,7 @@ class ViserLiveViewer:
         self.server = viser.ViserServer(
             port=int(os.getenv("STEADYBOT_LIVE_PORT", "0")) or 8080, label="STEADYBOT LIVE TRAINING"
         )
-        self.scene = ViserMujocoScene(
+        self.scene = _body_scene(
             self.server, self.model, len(session["sample_env_ids"])
         )
         extent = 60 if self.land is None else 512

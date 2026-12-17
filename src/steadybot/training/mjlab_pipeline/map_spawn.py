@@ -9,6 +9,10 @@ from .world_rng import uniform_batch
 EDGE = HALF - 1.0
 
 
+def inside_map(xy, offset):
+    return torch.where((xy + offset).abs() > EDGE, -offset, offset)
+
+
 def heights(grid, xy):
     # MuJoCo splits each cell along its lower-left to upper-right diagonal.
     uv = ((xy + HALF) / STEP).clamp(0, N - 1)
@@ -89,6 +93,20 @@ def spawn_map(env, ids, positions, orientations, cfg):
         candidates = uniform_batch(env, ids[pick], counters[pick], 1983, -112., 112., (512, 2))
         xy[pick] = approach(grid, candidates, unit[pick])
     base, yaw, joints = fit_stance(grid, xy, yaw)
+    course = cfg.get("reach_course", {})
+    if cfg["focus"] == "reach_terrain" and getattr(env, "ppo_updates", 0) < course.get("front_only_updates", 0):
+        # Fold the full-circle draw into the front hemisphere after edge reflection
+        # and terrain fitting. A half-turn preserves both wheel footprints if the
+        # left and right IK solutions are exchanged. Keep map_yaw for the target.
+        level = getattr(getattr(getattr(env, "jump", None), "skills", None),
+                        "reach_level", course.get("min_level", 1) - 1)
+        low, high, angle = course["levels"][level]
+        radius = low + (high - low) * samples[:, 1]
+        theta = env.map_yaw[ids] + (2 * samples[:, 2] - 1) * math.radians(angle)
+        offset = inside_map(xy, radius[:, None] * direction(theta))
+        reverse = (offset * direction(yaw)).sum(1) < 0
+        yaw = torch.where(reverse, yaw + math.pi, yaw)
+        joints = torch.where(reverse[:, None], joints.roll(3, 1), joints)
     positions[:, :2] = env.scene.env_origins[ids, :2] + xy
     positions[:, 2] = env.scene.env_origins[ids, 2] + base
     orientations.zero_()

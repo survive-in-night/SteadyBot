@@ -364,6 +364,8 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 if (u.get("focus") not in ("reach_flat", "reach_terrain") or not isinstance(course, dict)
                         or not isinstance(course.get("levels"), list) or not course["levels"]
                         or type(course.get("min_level", 1)) is not int
+                        or type(course.get("front_only_updates", 0)) is not int
+                        or course.get("front_only_updates", 0) < 0
                         or not 1 <= course.get("min_level", 1) <= len(course["levels"])
                         or any(not isinstance(row, list) or len(row) != 3
                                or not all(map(finite, row))

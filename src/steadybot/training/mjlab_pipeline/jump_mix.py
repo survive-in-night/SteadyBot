@@ -219,11 +219,11 @@ class Exercises:
         if hasattr(env, "scene"):
             self.xy[ids] = (env.steadybot_episode_start_root_pos if "universal" in j.cfg else env.scene.env_origins)[ids, :2]
             if hasattr(env, "map_yaw") and not getattr(env, "wheel_benchmark", False):
-                from .map_spawn import EDGE
+                from .map_spawn import inside_map
                 local = self.xy[ids] - env.scene.env_origins[ids, :2]
                 offset = self.offset[ids]
                 # Reflect offending components, preserving the sampled distance.
-                offset = torch.where((local + offset).abs() > EDGE, -offset, offset)
+                offset = inside_map(local, offset)
                 self.offset[ids] = offset
                 if self.course:
                     angle = torch.atan2(offset[:, 1], offset[:, 0]) - heading

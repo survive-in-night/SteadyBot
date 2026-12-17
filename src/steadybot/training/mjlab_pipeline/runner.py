@@ -138,11 +138,13 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if (self.jump or {}).get("universal"):
                 from .universal import cosine_lr
                 self.alg.learning_rate = cosine_lr(
-                    requested_lr, self.jump["universal"], self.current_learning_iteration
+                    requested_lr, self.jump["universal"], self._steadybot_training_env.unwrapped.ppo_updates
                 )
                 for group in self.alg.optimizer.param_groups:
                     group["lr"]=self.alg.learning_rate
             result = original_update()
+            if (self.jump or {}).get("universal"):
+                self._steadybot_training_env.unwrapped.ppo_updates += 1
             if getattr(self.alg,"imitation",None) is not None:
                 result["assistance_multiplier"]=self.alg.imitation.finish()
             if self.lr_decay:
@@ -243,6 +245,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
 
     def learn(self, num_learning_iterations: int,
               init_at_random_ep_len: bool = False) -> None:
+        # RSL-RL publishes the current iteration only after alg.update().
+        if (self.jump or {}).get("universal"):
+            self._steadybot_training_env.unwrapped.ppo_updates = self.current_learning_iteration
         if self.live_bridge is not None:
             self.live_bridge.update_training(
                 self.current_learning_iteration, "rollout"

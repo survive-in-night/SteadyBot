@@ -117,6 +117,8 @@ Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once 
 
 ## Mountain ReachPoint and mixed jumps
 
+For the first 500 PPO updates of mountain ReachPoint, new targets start within ±90° of the robot's actual heading. The simulator selects the forward-facing orientation of the fitted wheel axle after handling map edges. This preserves the sampled routes and starting distances of 1.5–15 m. Once 500 updates are complete, new episodes immediately use the full circle. Active targets stay fixed. Set `jump.universal.reach_course.front_only_updates` to zero to disable this warm-up.
+
 Run `python -m steadybot.entrypoints.universal_queue` from the repository root in the training environment with `psutil` installed. Keep the parent process running for both stages. It logs to `logs/universal_queue_*/`, checks the final ReachPoint checkpoint before releasing Viser on port 8082, then resumes Jump Mix on the same port. Both stages use 16,384 robots.
 
 Both profiles use wheel velocity control with Kp = 0, Kd = 0.90 and a 24 rad/s command limit. Jump Mix inherits the terrain drive settings. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The new 0.90 setting is a separate experiment.

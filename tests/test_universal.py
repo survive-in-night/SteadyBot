@@ -952,6 +952,7 @@ def verify_map_starts(model, cfg, n=4096):
              for joint in ("hip_roll", "hip", "knee")]
     scene = Scene(robot=NS(joint_names=names, write_joint_position_to_sim=write))
     env = NS(scene=scene, sim=NS(mj_model=model), device="cpu", num_envs=n,
+             ppo_updates=499,
              cfg=NS(seed=42), steadybot_episode_counters=ids * 0, steadybot_episode_start_root_pos=xyz)
     j = NS(cfg=cfg, ticks=ids, skills=NS(reach_level=3), age=z, task=ids*0+REACH,
            xyz=torch.zeros(n, 3), commanded=torch.zeros(n, 3))
@@ -960,6 +961,13 @@ def verify_map_starts(model, cfg, n=4096):
     quat[:, 0], quat[:, 3] = torch.cos(ids.float()), torch.sin(ids.float())
     spawn_map(env, ids, xyz, quat, cfg["universal"])
     mix.reset(j, env, ids, quat)
+    assert (j.commanded[:, 0] >= -1e-5).all()
+    assert (j.commanded[:, 1] > 0).float().mean().item() == pytest.approx(.5, abs=.06)
+    env.ppo_updates = 500
+    quat[:, 0], quat[:, 3] = torch.cos(ids.float()), torch.sin(ids.float())
+    spawn_map(env, ids, xyz, quat, cfg["universal"])
+    mix.reset(j, env, ids, quat)
+    assert (j.commanded[:, 0] < 0).float().mean().item() == pytest.approx(.5, abs=.08)
     assert (mix.target.abs() <= 127.001).all()
     dist = (mix.target - xyz[:, :2]).norm(dim=1)
     assert dist.min() >= 1.499 and dist.max() <= 15.001
