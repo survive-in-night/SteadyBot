@@ -156,6 +156,27 @@ def configure(cfg, agent):
     }
 
 
+def tilt_credit(cosine, enabled, curve):
+    """Piecewise linear in degrees. Snap the end points in cosine space for FP32."""
+    angle = torch.rad2deg(cosine.clamp(-1, 1).acos())
+    fraction = torch.ones_like(angle)
+    for (lo, start), (hi, end) in zip(curve, curve[1:]):
+        fraction = fraction + (end - start) * ((angle - lo) / (hi - lo)).clamp(0, 1)
+    blocked = enabled & (cosine <= math.cos(math.radians(curve[-1][0])))
+    active = enabled & (cosine < math.cos(math.radians(curve[0][0])))
+    return torch.where(active, fraction.clamp(0, 1), 1.).masked_fill(blocked, 0.), blocked
+
+
+def guard_ground_rewards(terms, blocked, improving):
+    """At the cutoff only actual recovery can offset the existing tilt costs."""
+    for name in ("height", "support", "reach", "height_progress", "travel", "target"):
+        value = terms[name]
+        terms[name] = torch.where(blocked, value.clamp_max(0), value)
+    terms["level"] = torch.where(blocked, terms["level"].clamp_max(-.05), terms["level"])
+    recovery = terms["recovery"]
+    terms["recovery"] = torch.where(blocked & ~improving, recovery.clamp_max(0), recovery)
+
+
 def forward_pitch_guard(gravity, omega, enabled, cfg):
     """Anticipate a growing nose-down lean while leaving recovery unpenalized by rate."""
     start = math.sin(math.radians(cfg["start_deg"]))
@@ -262,6 +283,10 @@ class Jump:
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
         self.forward_cfg = cfg.get("universal", {}).get("forward_pitch")
+        self.tilt_curve = cfg.get("universal", {}).get("tilt_credit")
+        if self.tilt_curve:
+            self.buffers.append("previous_up")
+            self.tilt_blocked = zero.bool()
         self.moving_cfg = cfg.get("universal", {}).get("moving_recovery")
         self.correcting = zero.bool()
         self.pitch_rate = torch.zeros_like(zero)
@@ -743,6 +768,12 @@ class Jump:
                 gravity, d.root_link_ang_vel_b, posture & ~fall, self.forward_cfg
             )
             self.pitch_cost = self.pitch_cost + self.forward_cost
+            if self.tilt_curve:
+                self.mix.tilt_credit, self.tilt_blocked = tilt_credit(
+                    self.tilt_cosine, posture & (old_phase == 0) & ~fall, self.tilt_curve
+                )
+                # Both limits apply to the same bonus, without multiplying them twice.
+                self.mix.motion_credit = torch.minimum(self.mix.motion_credit, self.mix.tilt_credit)
         self.roll_cost.masked_fill_(fall, 0.0)
         self.pitch_cost.masked_fill_(fall, 0.0)
         wobble = (self.vz.abs() / 0.3).square().clamp_max(1)
@@ -868,6 +899,10 @@ class Jump:
             self.terms["recovery"] = recovery
         if u:=self.cfg.get("universal"):
             self.terms["effort"]-=u["joint_speed"]*d.joint_vel.square().mean(1)
+        if self.tilt_curve:
+            improving = (self.tilt_cosine > self.previous_up) & both & (self.slot_age > dt)
+            guard_ground_rewards(self.terms, self.tilt_blocked, improving)
+            self.previous_up.copy_(self.tilt_cosine)
         for key in self.keys[:-1]:
             self.terms[key] = self.terms[key].masked_fill(fall, 0.0)
         resolved = want & (landed | miss | skipped | fall)

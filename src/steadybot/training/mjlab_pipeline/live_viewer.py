@@ -48,6 +48,21 @@ def _reach_label(frame):
     return ""
 
 
+def _tilt_status(frame, i):
+    if "tilt_guard" not in frame:
+        return ""
+    if "done" in frame and frame["done"][i]:
+        return "<p>Episode reset · awaiting first step</p>"
+    cosine, fraction, blocked, recovery = frame["tilt_guard"][i]
+    tilt = np.degrees(np.arccos(np.clip(cosine, -1, 1)))
+    step = frame["instant_reward"][i]
+    episode = frame["episode_reward"][i]
+    state = " · bonuses blocked" if blocked else ""
+    return (f"<p><b>Step reward {step:+.5f}</b><br>Episode total {episode:+.3f}<br>"
+            f"Tilt from horizontal {tilt:.1f}° | Tilt credit {fraction:.0%}{state}<br>"
+            f"Step before recovery {step - recovery:+.5f} | Recovery {recovery:+.5f}</p>")
+
+
 def _motion_recovery(frame, i):
     if "motion_recovery" not in frame or "mit_diag" not in frame:
         return ""
@@ -909,7 +924,7 @@ class ViserLiveViewer:
             f"snapshot copy: {float(frame.get('snapshot_copy_ms', [0])[0]):.1f} ms<br>"
             f"completed episode mean: {float(frame['completed_mean'][0]):.3f}"
         )
-        signals = _reach_conditions(frame, selected) + _motion_recovery(frame, selected)
+        signals = _tilt_status(frame, selected) + _reach_conditions(frame, selected) + _motion_recovery(frame, selected)
         if "pitch_guard" in frame:
             sine, penalty, fraction = frame["pitch_guard"][selected]
             pitch = np.degrees(np.arcsin(np.clip(sine, -1, 1)))
@@ -1112,7 +1127,8 @@ class ViserLiveViewer:
             signals += (f"<p>Surface speed m/s: target {np.round(frame['target_speed'][selected],2)}"
                         f" / measured {np.round(frame['body_speed'][selected],2)}</p>")
         self.score.content = (
-            f"<h3>env {int(frame['env_ids'][selected])}: score {selected_reward:.3f}</h3>"
+            (f"<h3>env {int(frame['env_ids'][selected])}</h3>" if "tilt_guard" in frame else
+             f"<h3>env {int(frame['env_ids'][selected])}: score {selected_reward:.3f}</h3>")
             + signals + charts
             + f"<table style='width:100%'>{term_rows}</table>"
             + (f"<h4>Custom PPO counters</h4><table style='width:100%'>{counter_rows}</table>"

@@ -107,6 +107,7 @@ class Exercises:
         zero = torch.zeros_like(j.age)
         self.cfg = j.cfg["mix"]
         self.motion_credit = torch.ones_like(zero)
+        self.tilt_credit = torch.ones_like(zero)
         self.radius = torch.full_like(zero, self.cfg["radius_m"])
         self.mountain_radius = j.cfg.get("universal", {}).get("mountain_reach_radius_m")
         self.route = zero.new_zeros((len(zero), 9))
@@ -338,13 +339,13 @@ class Exercises:
         self.stopped = torch.where((along < 0.05) & ~inside, self.stopped + dt, 0.0)
         w = j.w
         reach_reward = (
-            w["entry"] * entry - w["exit"] * exit_zone + w["approach"] * progress * self.motion_credit
+            w["entry"] * entry * self.tilt_credit - w["exit"] * exit_zone + w["approach"] * progress * self.motion_credit
         ) / dt
-        reach_reward += w["zone"] * inside - w["stall"] * (self.stopped > 1)
+        reach_reward += w["zone"] * inside * self.tilt_credit - w["stall"] * (self.stopped > 1)
         # Gate only positive approach credit. Retreat and exit costs stay intact.
         approach = along.clamp(-1, 1)
         approach = torch.where(approach > 0, approach * self.motion_credit, approach)
-        follow_reward = w["follow_near"] * torch.exp(
+        follow_reward = w["follow_near"] * self.tilt_credit * torch.exp(
             -(self.distance / 0.5).square()
         ) + w["approach"] * approach * (~inside)
         if u:=j.cfg.get("universal"):
@@ -362,13 +363,14 @@ class Exercises:
                     + ((j.tilt_cosine - 0.94) / 0.06).clamp(0, 1)
                 )
                 rate = rate + u["hold_quality"] * (margins / 5)
-            self.hold_bonus = rate * (reach & holding)
+            self.hold_bonus = rate * (reach & holding) * self.tilt_credit
             # Charge a lost streak once, in points rather than points/second.
             # Falls already have their own terminal cost. Episode reset clears hold.
             interrupted = reach & (previous_hold > 0) & ~holding & ~fall
             self.reset_cost = interrupted * (
                 u.get("hold_reset", 0) + u.get("hold_reset_per_s", 0) * previous_hold
             )
+            brake = torch.where(brake > 0, brake * self.tilt_credit, brake)
             reach_reward += self.hold_bonus - self.reset_cost / dt + u["brake"] * near * brake
             reach_reward+=u["return_gain"]*self.entered*~inside*approach
             reach_reward-=u["circle"]*~inside*(j.xy_speed-along.abs()).relu()
@@ -387,7 +389,7 @@ class Exercises:
             bearing = torch.deg2rad(self.heading_error.abs())
             gain = (self.best_bearing - bearing).clamp(0, 1.3 * dt)
             self.best_bearing = torch.minimum(self.best_bearing, bearing)
-            reach_reward += self.course["turn_per_rad"] * gain / dt * (self.distance > 0.7)
+            reach_reward += self.course["turn_per_rad"] * gain * self.tilt_credit / dt * (self.distance > 0.7)
             # Old episodes keep their target when the level advances.
             done = self.finished & (self.spawn_level == j.skills.reach_level)
             advanced = self.initial_radius - self.best >= 0.3 * (self.initial_radius - self.radius)
@@ -433,7 +435,7 @@ class Exercises:
         improvement = (self.last_error - err.abs()) * valid
         self.last_error = err.abs()
         # Total positive budget before events is six points per second.
-        standing = credit * stationary * h
+        standing = credit * stationary * h * self.tilt_credit
         drive = credit * moving * self.motion_credit
         j.terms["height"] = (
             w["height"] * standing * both

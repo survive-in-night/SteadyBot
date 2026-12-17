@@ -764,3 +764,58 @@ def test_pitch_pulse_exempts_braking_jumps_and_stand():
     moment = pitch_disturbance(state, heading, at, torch.ones_like(at))
     torch.testing.assert_close(moment[:2, 0], torch.tensor([[0., .45, 0.], [-.45, 0., 0.]]))
     assert not moment[2:].any()
+
+
+@pytest.mark.parametrize("profile", ["reach_terrain", "jump_mix"])
+def test_total_tilt_curve_and_recovery_exception(profile):
+    from steadybot.training.mjlab_pipeline.jump import tilt_credit, guard_ground_rewards
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path(f"modes/universal_c/{profile}.json")).document["jump"]
+    degrees = torch.tensor([0., 3., 5., 6.5, 8., 10., 12., 13.2, 22., 30.])
+    enabled = torch.arange(len(degrees)) != 9
+    fraction, blocked = tilt_credit(degrees.deg2rad().cos(), enabled, cfg["universal"]["tilt_credit"])
+    torch.testing.assert_close(fraction, torch.tensor([1., 1., .8, .6, .4, .15, 0., 0., 0., 1.]),
+                               atol=1e-5, rtol=0)
+    assert blocked.nonzero().flatten().tolist() == [6, 7, 8]
+    terms = {key: torch.full_like(degrees, 100.) for key in
+             ("height", "support", "reach", "height_progress", "travel", "target", "level", "recovery")}
+    terms["target"][7] = -4.
+    terms["effort"] = torch.full_like(degrees, -.01)
+    guard_ground_rewards(terms, blocked, torch.arange(len(degrees)) == 8)
+    total = sum(terms.values())
+    assert total[6] < 0 and total[7] < -4 and total[8] > 0
+    assert total[9] > 700 and terms["target"][7] == -4
+
+
+def test_tilt_viewer_separates_total_and_step():
+    from steadybot.training.mjlab_pipeline.live_viewer import _tilt_status
+    frame = dict(tilt_guard=[[.96, 0., True, -.01]], instant_reward=[-.025], episode_reward=[40.])
+    html = _tilt_status(frame, 0)
+    assert "Step reward -0.02500" in html and "Episode total +40.000" in html
+    assert "bonuses blocked" in html and "before recovery -0.01500" in html
+    assert "reset" in _tilt_status(dict(frame, done=[1]), 0)
+    assert _tilt_status({}, 0) == ""
+
+
+def test_tilt_limits_entry_and_braking_but_preserves_exit_cost():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.jump_mix import Exercises, REACH
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    z = torch.zeros(3)
+    j = SimpleNamespace(cfg=cfg, age=z, ticks=z.long(), xyz=torch.zeros(3, 3),
+                        task=torch.full((3,), REACH), w=cfg["weights"], xy_speed=z,
+                        yaw_rate=z, vz=z, tilt_cosine=z+1, quiet=~z.bool())
+    m = Exercises(j)
+    m.end = z + 45
+    m.goal_task.fill_(True)
+    m.tilt_credit = m.motion_credit = torch.tensor([1., .4, 0.])
+    inside = m.targets(j, .02, z.bool(), ~z.bool(), z)
+    assert inside[0] > 0
+    torch.testing.assert_close(inside, inside[0] * m.tilt_credit)
+    m.distance.fill_(1.)
+    outside = m.targets(j, .02, z.bool(), ~z.bool(), z)
+    assert outside[0] < 0
+    torch.testing.assert_close(outside, outside[0].expand(3))

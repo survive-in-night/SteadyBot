@@ -455,6 +455,15 @@ class LiveTrainingBridge:
                         jump.pitch_sine[ids], -jump.forward_cost[ids] * self.env.step_dt,
                         jump.mix.motion_credit[ids]
                     ), 1)
+                if jump.tilt_curve:
+                    # MuJoCo already shows the next episode on a reset frame.
+                    fields["episode_reward"] = self.episode_reward.clone()
+                    fields["reward_terms"] = self.episode_terms.clone()
+                    fields["instant_reward"] = instant_reward.masked_fill(sampled_done, 0.)
+                    fields["tilt_guard"] = torch.stack((
+                        jump.tilt_cosine[ids], jump.mix.tilt_credit[ids],
+                        jump.tilt_blocked[ids], jump.terms["recovery"][ids] * self.env.step_dt,
+                    ), 1)
                 if jump.moving_cfg:
                     u = jump.cfg["universal"]
                     fields["motion_recovery"] = torch.stack((

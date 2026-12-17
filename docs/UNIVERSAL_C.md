@@ -244,3 +244,19 @@ falls while preserving the baseline hold rate within two percentage points.
 The one-fall margin over 28 rad/s is small. Recovery means only cover completed
 recoveries and can include multiple events per trial. These data describe the
 simulated command range for this policy and do not establish a hardware rating.
+
+### Total tilt and step rewards
+
+Mountain ReachPoint and Jump Mix measure the tilt of the body up axis from
+world vertical, independent of heading and ground slope. The piecewise linear
+`jump.universal.tilt_credit` curve limits positive ground rewards to 100% up
+to 3°, 80% at 5°, 40% at 8°, 15% at 10° and zero from 12°. Travel and
+approach use the lower of this fraction and the predictive forward-pitch
+fraction. Entry, turning, proximity, positive braking and holding bonuses also
+respect total tilt. Exit, lost hold, retreat and fall costs keep their weights.
+
+At the cutoff, a grounded step has a negative subtotal before recovery.
+Positive recovery requires both wheels supported and decreasing total tilt.
+Jump commands and active jump phases are exempt. Viser shows the signed
+step reward, its subtotal before recovery, and the episode total separately.
+The charts continue to show accumulated reward per group.

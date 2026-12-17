@@ -293,6 +293,16 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 value = u.get(key, 0)
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ScenarioValidationError(f"Invalid ReachPoint reward {key}")
+            if "tilt_credit" in u:
+                curve = u["tilt_credit"]
+                if ("moving_recovery" not in u or not isinstance(curve, list) or len(curve) < 2
+                        or any(not isinstance(point, list) or len(point) != 2 or
+                               any(type(v) not in (int, float) or not math.isfinite(v) for v in point)
+                               for point in curve)
+                        or not 0 <= curve[0][0] < curve[-1][0] < 90
+                        or curve[0][1] != 1 or curve[-1][1] != 0
+                        or any(a >= b or x <= y for (a, x), (b, y) in zip(curve, curve[1:]))):
+                    raise ScenarioValidationError("Expected increasing tilt angles and decreasing credit from 1 to 0")
             if "moving_recovery" in u:
                 settings = u["moving_recovery"]
                 if (not isinstance(settings, dict) or set(settings) != {
