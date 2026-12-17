@@ -136,10 +136,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 for group in self.alg.optimizer.param_groups:
                     group["lr"] = rate
             if (self.jump or {}).get("universal"):
-                import math
-                phase=min(1., self.current_learning_iteration / max(1,self.jump["universal"]["lr_steps"]-1))
-                floor=self.jump["universal"]["lr_floor"]
-                self.alg.learning_rate=floor+(requested_lr-floor)*.5*(1+math.cos(math.pi*phase))
+                from .universal import cosine_lr
+                self.alg.learning_rate = cosine_lr(
+                    requested_lr, self.jump["universal"], self.current_learning_iteration
+                )
                 for group in self.alg.optimizer.param_groups:
                     group["lr"]=self.alg.learning_rate
             result = original_update()

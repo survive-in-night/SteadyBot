@@ -7,6 +7,18 @@ from .velocity import body_velocity
 from . import mdp
 
 
+def cosine_lr(initial, cfg, iteration):
+    """Use the absolute PPO iteration so checkpoint resumes retain the phase."""
+    local = iteration - cfg.get("lr_start_step", 0)
+    last = max(1, cfg["lr_steps"] - 1)
+    if local <= 0:
+        return initial
+    floor = cfg["lr_floor"]
+    if local >= last:
+        return floor
+    return floor + (initial - floor) * .5 * (1 + math.cos(math.pi * local / last))
+
+
 class Curriculum(AssistedSkills):
     def __init__(self, weights, focus=None, course=None):
         super().__init__(weights)

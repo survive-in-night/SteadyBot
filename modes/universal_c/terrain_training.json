@@ -1,5 +1,6 @@
 {
   "extends": "reach_flat_training.json",
+  "ppo": {"learning_rate": 0.000010},
   "actuator": {
     "max_slew_nm_s": 40.0,
     "mit_mode": {

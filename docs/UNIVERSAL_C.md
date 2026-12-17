@@ -117,9 +117,11 @@ Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once 
 
 ## Mountain ReachPoint and mixed jumps
 
-Both profiles use wheel velocity control with Kp = 0, Kd = 0.90 and a 24 rad/s command limit. Use `terrain_training.json` for both. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The new 0.90 setting is a separate experiment.
+Run `python -m steadybot.entrypoints.universal_queue` from the repository root in the training environment with `psutil` installed. Keep the parent process running for both stages. It logs to `logs/universal_queue_*/`, checks the final ReachPoint checkpoint before releasing Viser on port 8082, then resumes Jump Mix on the same port. Both stages use 16,384 robots.
 
-For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,626 updates through checkpoint 3625, then resume Jump Mix for 6,374 more. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
+Both profiles use wheel velocity control with Kp = 0, Kd = 0.90 and a 24 rad/s command limit. Jump Mix inherits the terrain drive settings. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The new 0.90 setting is a separate experiment.
+
+For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 1e-5 to 2e-6 over indices 0–3499 and from 2e-6 to 1e-6 over 3500–9999. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
 Mountain ReachPoint and Jump Mix use a speed matching weight of 4.0. The bonus rewards tracking the commanded velocity and stays disabled within 0.7 m of a target. Flat ReachPoint retains 3.25.
 
@@ -159,7 +161,7 @@ motion credit and the added cost, already included in the pitch penalty.
 
 ### Mixed stage
 
-For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json`. FollowPoint is part of this mix. Half the starts use the flat center. The rest sample the whole map, including the center. ReachPoint uses the matching surface radius. FollowPoint retains 0.25 m on both surfaces.
+For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json --config modes/universal_c/jump_mix_training.json`. FollowPoint is part of this mix. Half the starts use the flat center. The rest sample the whole map, including the center. ReachPoint uses the matching surface radius. FollowPoint retains 0.25 m on both surfaces.
 
 | Task | Starts |
 |---|---:|

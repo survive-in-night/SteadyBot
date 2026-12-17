@@ -255,8 +255,8 @@
       "hold_reset_per_s": 1.5,
       "brake": 0.55,
       "return_gain": 0.45,
-      "lr_steps": 10000,
-      "lr_floor": 3e-06,
+      "lr_steps": 3500,
+      "lr_floor": 2e-06,
       "action_rate": 0.04
     }
   },

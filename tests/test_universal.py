@@ -149,7 +149,7 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     assert kd == .65  # Historical sweep on model 2700.
     flat = load_overlay(Path("modes/universal_c/reach_flat_training.json"))
     terrain = load_overlay(Path("modes/universal_c/terrain_training.json"))
-    assert terrain["ppo"] == flat["ppo"]
+    assert terrain["ppo"] == {**flat["ppo"], "learning_rate": 1e-5}
     actuator = terrain["actuator"]
     assert actuator["max_slew_nm_s"] == slew
     mit = actuator["mit_mode"]
@@ -980,3 +980,23 @@ def verify_map_starts(model, cfg, n=4096):
     assert torch.equal(saved[0][1::2], xyz[1::2])
     assert (saved[0][::2, :2] != xyz[::2, :2]).any(1).all()
     return saved
+
+
+def test_whole_map_lr_across_resume_and_stage_boundary():
+    import json
+    from steadybot.training.mjlab_pipeline.universal import cosine_lr
+    root = Path("modes/universal_c")
+    rates = []
+    for profile, overlay, start, count in (
+        ("reach_terrain", "terrain_training", 0, 3500),
+        ("jump_mix", "jump_mix_training", 3500, 6500),
+    ):
+        cfg = json.loads((root / f"{profile}.json").read_text())["jump"]["universal"]
+        initial = load_overlay(root / f"{overlay}.json")["ppo"]["learning_rate"]
+        assert cfg.get("lr_start_step", 0) == start and cfg["lr_steps"] == count
+        rates.extend(cosine_lr(initial, cfg, i) for i in range(start, start + count))
+        assert cosine_lr(initial, cfg, start + count) == cfg["lr_floor"]
+    assert rates[0] == 1e-5 and rates[3499] == rates[3500] == 2e-6
+    assert rates[-1] == 1e-6 and all(a >= b for a, b in zip(rates, rates[1:]))
+    assert rates[1750] == pytest.approx(6e-6, abs=2e-9)
+    assert rates[6750] == pytest.approx(1.5e-6, abs=1e-9)
