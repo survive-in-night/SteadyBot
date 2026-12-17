@@ -107,6 +107,7 @@ class Exercises:
         zero = torch.zeros_like(j.age)
         self.cfg = j.cfg["mix"]
         self.height_mode = j.cfg.get("universal", {}).get("body_height_reward", "all")
+        self.balance_floor = j.cfg.get("universal", {}).get("drive_balance_floor", 0.)
         self.motion_credit = torch.ones_like(zero)
         self.tilt_credit = torch.ones_like(zero)
         self.radius = torch.full_like(zero, self.cfg["radius_m"])
@@ -186,7 +187,7 @@ class Exercises:
             low, high, angle = self.course["levels"][level]
             radius = low + (high - low) * r[:, 1]
             bearing = (2 * r[:, 2] - 1) * math.radians(angle)
-            theta = heading + bearing
+            theta = (env.map_yaw[ids] if hasattr(env, "map_yaw") and not getattr(env, "wheel_benchmark", False) else heading) + bearing
             self.initial_radius[ids] = radius
             self.spawn_level[ids] = level
             # A sampled +270 degrees is physically -90. Use the same shortest
@@ -217,6 +218,16 @@ class Exercises:
         # The first observation must already point at the target.
         if hasattr(env, "scene"):
             self.xy[ids] = (env.steadybot_episode_start_root_pos if "universal" in j.cfg else env.scene.env_origins)[ids, :2]
+            if hasattr(env, "map_yaw") and not getattr(env, "wheel_benchmark", False):
+                from .map_spawn import EDGE
+                local = self.xy[ids] - env.scene.env_origins[ids, :2]
+                offset = self.offset[ids]
+                # Reflect offending components, preserving the sampled distance.
+                offset = torch.where((local + offset).abs() > EDGE, -offset, offset)
+                self.offset[ids] = offset
+                if self.course:
+                    angle = torch.atan2(offset[:, 1], offset[:, 0]) - heading
+                    self.best_bearing[ids] = torch.atan2(angle.sin(), angle.cos()).abs()
             self.target[ids] = self.xy[ids] + self.offset[ids]
             if orientations is None:
                 yaw = env.scene["robot"].data.heading_w[ids]
@@ -307,6 +318,12 @@ class Exercises:
         self.target = (
             (env.steadybot_episode_start_root_pos if "universal" in j.cfg else env.scene.env_origins)[:, :2] + self.offset + delta * follow[:, None]
         )
+        if hasattr(env, "map_yaw") and not getattr(env, "wheel_benchmark", False) and not self.course:
+            from .map_spawn import EDGE
+            local = self.target - env.scene.env_origins[:, :2]
+            bounce = (local.abs() > EDGE) & follow[:, None]
+            self.target -= 2 * local.sign() * (local.abs() - EDGE).relu() * bounce
+            self.goal_velocity = torch.where(bounce, -self.goal_velocity, self.goal_velocity)
         self.xy = env.sim.data.geom_xpos[:, j.wheels, :2].mean(1)
         error = self.target - self.xy
         self.distance = error.norm(dim=1)
@@ -458,16 +475,20 @@ class Exercises:
         valid = (blend >= 1) & (j.slot_age >= 0.6 + dt) & stationary
         improvement = (self.last_error - err.abs()) * valid
         self.last_error = err.abs()
-        # Total positive budget before events is six points per second.
         standing = credit * stationary * h * self.tilt_credit
         drive = credit * moving * self.motion_credit
+        # A fresh policy needs a balance signal before it can match speed.
+        balance = quality * drive
+        if self.balance_floor:
+            balance = ((1 - self.balance_floor) * balance
+                       + self.balance_floor * drive * both * self.tilt_credit).masked_fill(fall, 0.)
         j.terms["height"] = (
             w["height"] * standing * both
-            + w["drive_height"] * h * quality * drive * both
+            + w["drive_height"] * h * balance * both
         )
         j.terms["level"] = (
             w["level"] * standing
-            + w["drive_balance"] * drive * quality
+            + w["drive_balance"] * balance
             - j.roll_cost
             - j.pitch_cost
         )
@@ -481,6 +502,8 @@ class Exercises:
             (velocity - cmd).square().sum(1).clamp_max(1) * (~posture) * (speed > 0)
         )
         j.terms["height_error"] = -w["height_error"] * (1 - h) * stationary
+        if self.balance_floor:
+            j.terms["height_error"] -= w["height_error"] * (1 - h) * moving * both * ~fall
         j.terms["height_progress"] = w["height_progress"] * improvement / dt
         if not j.manual:
             along = (velocity * cmd).sum(1) / speed.clamp_min(1e-6)

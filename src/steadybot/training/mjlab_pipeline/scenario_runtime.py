@@ -566,7 +566,12 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
     positions = defaults[:, :3] + pose[:, :3] + env.scene.env_origins[ids]
     angles = torch.deg2rad(pose[:, 3:])
     orientations = quat_mul(defaults[:, 3:7], quat_from_euler_xyz(*angles.unbind(-1)))
-    if floors:
+    universal = program_document.get("jump", {}).get("universal", {})
+    map_start = universal.get("map_spawn") and not getattr(env, "wheel_benchmark", False)
+    if map_start:
+        from .map_spawn import spawn_map
+        spawn_map(env, ids, positions, orientations, universal)
+    elif floors:
         from .grounded_spawn import WheelKinematics
         if not hasattr(env, "steadybot_wheel_kinematics"):
             env.steadybot_wheel_kinematics = WheelKinematics(env.sim.mj_model, env.device)
@@ -575,7 +580,7 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
         worlds = ids[rows]
         lowest = env.steadybot_wheel_kinematics.lowest_point(env.sim.data.qpos, worlds, orientations[rows])
         positions[rows, 2] = env.scene.env_origins[worlds, 2] + tops - lowest + pose[rows, 2]
-    if ("terrain_seed" in program_document or "universal" in program_document.get("jump",{})):
+    if not map_start and ("terrain_seed" in program_document or "universal" in program_document.get("jump",{})):
         from .terrain import spawn
         spawn(env, ids, positions)
     asset.write_root_link_pose_to_sim(torch.cat((positions, orientations), dim=-1), env_ids=ids)

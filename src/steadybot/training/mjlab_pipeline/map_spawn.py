@@ -1,0 +1,101 @@
+"""Continuous Universal C starts on the compiled MuJoCo heightfield."""
+import math
+
+import torch
+
+from .terrain import HALF, N, STEP
+from .world_rng import uniform_batch
+
+EDGE = HALF - 1.0
+
+
+def heights(grid, xy):
+    # MuJoCo splits each cell along its lower-left to upper-right diagonal.
+    uv = ((xy + HALF) / STEP).clamp(0, N - 1)
+    cell = uv.long().clamp_max(N - 2)
+    a, b = (uv - cell).unbind(-1)
+    i = cell[..., 1] * N + cell[..., 0]
+    return (grid[i] * (1 - torch.maximum(a, b)) + grid[i + N + 1] * torch.minimum(a, b)
+            + grid[i + 1] * (a - b).relu() + grid[i + N] * (b - a).relu())
+
+
+def direction(yaw):
+    return torch.stack((yaw.cos(), yaw.sin()), -1)
+
+
+def approach(grid, candidates, unit):
+    # Prefer a mild approach followed by a steep ascent along the actual route.
+    h = heights(grid, candidates)
+    foot = heights(grid, candidates + .4 * unit[:, None])
+    rise = heights(grid, candidates + 1.5 * unit[:, None]) - foot
+    eligible = ((foot - h).abs() < .09) & (rise >= .40)
+    first = eligible.int().argmax(1)
+    best = (rise - (foot - h).abs()).argmax(1)
+    index = torch.where(eligible.any(1), first, best)
+    return candidates[torch.arange(len(index), device=index.device), index]
+
+
+def fit_stance(grid, xy, yaw):
+    # Keep the trunk level. On a severe cross-slope choose a nearby heading
+    # with a reachable difference in leg lengths instead of clipping the IK.
+    angles = yaw[:, None] + torch.arange(5, device=xy.device) * (math.pi / 5)
+    # Wheel center is 94 mm to the hip plus a 38 mm lateral axle offset.
+    side = direction(angles + math.pi / 2)
+    dz = (heights(grid, xy[:, None] + .132 * side)
+          - heights(grid, xy[:, None] - .132 * side)).abs()
+    yaw = torch.where(dz[:, 0] <= .074, yaw, angles.gather(1, dz.argmin(1, keepdim=True))[:, 0])
+    forward = direction(yaw)
+    side = torch.stack((-forward[:, 1], forward[:, 0]), 1)
+    # Sample the lower arc and both rims of each 75 x 18 mm half-cylinder.
+    arc = torch.linspace(-.90, .90, 19, device=xy.device)
+    lateral = (torch.arange(3, device=xy.device) - 1) * .018
+    lateral = lateral + (.132 * (1 - 2 * torch.arange(2, device=xy.device)))[:, None]
+    points = (xy[:, None, None, None] + lateral[None, :, :, None, None] * side[:, None, None, None]
+              + (.075 * arc.sin())[None, None, None, :, None] * forward[:, None, None, None])
+    axle = (heights(grid, points) + .075 * arc.cos()).amax((2, 3)) + .0006
+    base = axle.mean(1) + .125
+    # Knee upper stop is +26 degrees and hip upper stop is +30 degrees.
+    base = torch.minimum(base, axle.amin(1) + .171)
+    length = base[:, None] + .05 - axle
+    hip = torch.acos((length / .28).clamp(-1, 1)) - math.radians(50)
+    joints = torch.stack((torch.zeros_like(hip), hip, -2 * hip), 2).flatten(1)
+    return base, yaw, joints
+
+
+def spawn_map(env, ids, positions, orientations, cfg):
+    if not hasattr(env, "map_yaw"):
+        env.map_yaw = positions.new_zeros(env.num_envs)
+        env.land_region = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+        env.push_schedule = positions.new_zeros(env.num_envs, 3)
+        robot = env.scene["robot"]
+        names = [f"{side}_{joint}_joint" for side in ("left", "right")
+                 for joint in ("hip_roll", "hip", "knee")]
+        env.map_joints = torch.tensor([robot.joint_names.index(name) for name in names], device=env.device)
+    if not hasattr(env, "ground_grid"):
+        m = env.sim.mj_model
+        env.ground_grid = positions.new_tensor(m.hfield_data.reshape(-1) * m.hfield_size[0, 2])
+    grid = env.ground_grid
+    counters = env.steadybot_episode_counters[ids]
+    r = uniform_batch(env, ids, counters, 1972, 0., 1., (8,))
+    yaw = 2 * torch.atan2(orientations[:, 3], orientations[:, 0])
+    env.map_yaw[ids] = yaw
+    xy = (2 * r[:, 3:5] - 1) * EDGE
+    if cfg["focus"] == "jump_mix":
+        xy = torch.where((r[:, :1] < .5), xy * (8 / EDGE), xy)
+    else:
+        samples = uniform_batch(env, ids, counters, 8621, 0., 1., (3,))
+        unit = direction(yaw + (2 * samples[:, 2] - 1) * math.pi)
+        pick = r[:, 0] < cfg["map_spawn"]["uphill_fraction"]
+        candidates = uniform_batch(env, ids[pick], counters[pick], 1983, -112., 112., (512, 2))
+        xy[pick] = approach(grid, candidates, unit[pick])
+    base, yaw, joints = fit_stance(grid, xy, yaw)
+    positions[:, :2] = env.scene.env_origins[ids, :2] + xy
+    positions[:, 2] = env.scene.env_origins[ids, 2] + base
+    orientations.zero_()
+    orientations[:, 0], orientations[:, 3] = (.5 * yaw).cos(), (.5 * yaw).sin()
+    env.scene["robot"].write_joint_position_to_sim(joints, joint_ids=env.map_joints, env_ids=ids)
+    env.land_region[ids] = (xy.abs().amax(1) > 28).long() * 2
+    probability = cfg.get("moving_recovery", {}).get("push_probability", .2)
+    env.push_schedule[ids] = torch.stack((
+        torch.where(r[:, 1] < probability, 2 + 8 * r[:, 2], -1.), r[:, 5] * math.tau, r[:, 6]
+    ), 1)

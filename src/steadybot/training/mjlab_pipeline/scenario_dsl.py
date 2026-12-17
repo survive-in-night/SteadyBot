@@ -289,6 +289,17 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
             if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat", "reach_terrain", "jump_mix"):
                 raise ScenarioValidationError("Unknown Universal C focus")
+            floor = u.get("drive_balance_floor", 0)
+            if type(floor) not in (int, float) or not 0 <= floor <= 1:
+                raise ScenarioValidationError("Invalid moving balance floor")
+            if "map_spawn" in u:
+                options = u["map_spawn"]
+                if (u.get("focus") not in ("reach_terrain", "jump_mix")
+                        or not isinstance(options, dict) or set(options) != {"uphill_fraction"}
+                        or type(options["uphill_fraction"]) not in (int, float)
+                        or not 0 <= options["uphill_fraction"] <= 1
+                        or (u["focus"] == "jump_mix" and options["uphill_fraction"] != 0)):
+                    raise ScenarioValidationError("Invalid whole-map spawn settings")
             for key in ("hold", "hold_quality", "hold_reset", "hold_reset_per_s"):
                 value = u.get(key, 0)
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:

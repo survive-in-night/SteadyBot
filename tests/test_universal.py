@@ -858,7 +858,7 @@ def test_tilt_limits_entry_and_braking_but_preserves_exit_cost():
 
 
 @pytest.mark.parametrize("profile", ["reach_flat", "reach_terrain", "jump_mix"])
-def test_height_independent_ground_motion(profile):
+def test_ground_motion_balance_by_profile(profile):
     from types import SimpleNamespace
     from steadybot.training.mjlab_pipeline.jump_mix import Exercises
     from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
@@ -877,6 +877,14 @@ def test_height_independent_ground_motion(profile):
         return torch.stack([j.terms[k] for k in ("travel", "level", "support")])
     normal = score(0.)
     low = score(.05)
+    if profile != "reach_flat":
+        assert m.height_mode == "all"
+        assert j.terms["height_error"][3] < 0
+        j.xyz[7, 0] = 1.
+        m.reward(j, SimpleNamespace(step_dt=.02), z, z+1, ~z.bool(), ~z.bool(),
+                 j.xyz[:, 0] == 0, z.bool(), ~z.bool(), torch.zeros(9, 2), z+1)
+        assert j.terms["level"][7] > 0 and j.terms["height"][7] > 0
+        return
     assert m.ignore_height.tolist() == [False]*3 + [True]*6
     torch.testing.assert_close(low[:, 3:], normal[:, 3:])
     assert (low[:, :3] < normal[:, :3]).any()
@@ -916,3 +924,59 @@ def test_reach_grace_pauses_without_credit_and_expires_once():
     j.vz[2] = .20
     m.targets(j, .02, z.bool(), j.vz == 0, z)
     assert m.hold[2] == 0 and m.reset_cost[2] > 0
+
+
+def test_full_map_starts_and_goals():
+    from steadybot.training.mjlab_pipeline.scenario_dsl import compile_scene_spec, load_scenario_program
+    program = load_scenario_program(Path("modes/universal_c/reach_terrain.json"))
+    verify_map_starts(compile_scene_spec(program).compile(), program.document["jump"])
+
+
+def verify_map_starts(model, cfg, n=4096):
+    from types import SimpleNamespace as NS
+    from steadybot.training.mjlab_pipeline.map_spawn import spawn_map, heights
+    from steadybot.training.mjlab_pipeline.jump_mix import Exercises, REACH
+    z = torch.zeros(n)
+    ids = torch.arange(n)
+    xyz = torch.zeros(n, 3)
+    quat = torch.zeros(n, 4)
+    joints = torch.zeros(n, 6)
+
+    def write(pos, joint_ids, env_ids):
+        joints[env_ids] = pos
+
+    class Scene(dict):
+        env_origins = torch.zeros(n, 3)
+
+    names = [f"{side}_{joint}_joint" for side in ("left", "right")
+             for joint in ("hip_roll", "hip", "knee")]
+    scene = Scene(robot=NS(joint_names=names, write_joint_position_to_sim=write))
+    env = NS(scene=scene, sim=NS(mj_model=model), device="cpu", num_envs=n,
+             cfg=NS(seed=42), steadybot_episode_counters=ids * 0, steadybot_episode_start_root_pos=xyz)
+    j = NS(cfg=cfg, ticks=ids, skills=NS(reach_level=3), age=z, task=ids*0+REACH,
+           xyz=torch.zeros(n, 3), commanded=torch.zeros(n, 3))
+    mix = Exercises(j)
+    torch.manual_seed(42)
+    quat[:, 0], quat[:, 3] = torch.cos(ids.float()), torch.sin(ids.float())
+    spawn_map(env, ids, xyz, quat, cfg["universal"])
+    mix.reset(j, env, ids, quat)
+    assert (mix.target.abs() <= 127.001).all()
+    dist = (mix.target - xyz[:, :2]).norm(dim=1)
+    assert dist.min() >= 1.499 and dist.max() <= 15.001
+    torch.testing.assert_close(dist, mix.distance, atol=2e-5, rtol=0.)
+    assert (joints[:, 1::3].abs() <= .349).all()
+    assert ((joints[:, 2::3] >= -1.08) & (joints[:, 2::3] <= .4537)).all()
+    assert (xyz[:, :2].abs().amax(0) > 125).all()
+    quadrants = (xyz[:, 0] > 0).long() + 2 * (xyz[:, 1] > 0).long()
+    assert (quadrants.bincount() > n * .19).all()
+    unit = mix.offset / dist[:, None]
+    h = lambda t: heights(env.ground_grid, xyz[:, :2] + t * unit)
+    climbs = ((h(1.5) - h(.4)) >= .399) & ((h(.4) - h(0)).abs() < .091)
+    print("quadrants", quadrants.bincount(), "approaches", climbs.sum(), "near edge", (xyz[:, :2].abs().amax(1)>112).sum())
+    assert climbs.float().mean() > .05
+    saved = xyz.clone(), quat.clone(), joints.clone()
+    env.steadybot_episode_counters[::2] += 1
+    spawn_map(env, ids[::2], xyz[::2], quat[::2], cfg["universal"])
+    assert torch.equal(saved[0][1::2], xyz[1::2])
+    assert (saved[0][::2, :2] != xyz[::2, :2]).any(1).all()
+    return saved

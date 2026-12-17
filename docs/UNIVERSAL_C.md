@@ -119,9 +119,26 @@ Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once 
 
 Both profiles use wheel velocity control with Kp = 0, Kd = 0.90 and a 24 rad/s command limit. Use `terrain_training.json` for both. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The new 0.90 setting is a separate experiment.
 
-After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
+For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,626 updates through checkpoint 3625, then resume Jump Mix for 6,374 more. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
 Mountain ReachPoint and Jump Mix use a speed matching weight of 4.0. The bonus rewards tracking the commanded velocity and stays disabled within 0.7 m of a target. Flat ReachPoint retains 3.25.
+
+### Whole-map resets
+
+The 256 m heightfield has a 1 m edge margin. ReachPoint samples 90% of
+starts uniformly across this square. For the other 10%, it looks for a
+gentle 0.4 m approach followed by a rise of at least 0.4 m over 1.1 m in
+the goal direction. If none of 512 candidates qualify, it picks the highest
+rise discounted by the initial change in height. Adjust
+`jump.universal.map_spawn.uphill_fraction` in the terrain profile.
+A target offset pointing beyond the margin reflects on the affected axis,
+preserving the 1.5–15 m distance. Moving targets bounce at the boundary.
+
+Each wheel samples the terrain under its cylindrical tread. The reset solves
+hip and knee angles independently while keeping the body level. On steep
+cross-slopes the reset can change the heading to reduce lateral height
+difference. The goal retains its world direction. The matched wheel benchmark
+keeps the original start pools for comparisons with earlier checkpoints.
 
 ### Slope alignment
 
@@ -142,7 +159,7 @@ motion credit and the added cost, already included in the pitch penalty.
 
 ### Mixed stage
 
-For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json`. FollowPoint is part of this mix. Each episode independently samples flat or mountainous ground with equal probability. ReachPoint uses the matching surface radius. FollowPoint retains 0.25 m on both surfaces.
+For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json`. FollowPoint is part of this mix. Half the starts use the flat center. The rest sample the whole map, including the center. ReachPoint uses the matching surface radius. FollowPoint retains 0.25 m on both surfaces.
 
 | Task | Starts |
 |---|---:|
@@ -274,11 +291,12 @@ The charts continue to show accumulated reward per group.
 
 ### Body height during travel
 
-Flat and mountain ReachPoint and Jump Mix use `jump.universal.body_height_reward`
-set to `posture`. Only stand, crouch and extension track body height for reward.
-Driving, braking, reaching and following keep their support and balance credit
-regardless of height. Jump preparation, apex and landing still use their own
-criteria, as does fall detection. Older profiles default to `all`.
+Terrain ReachPoint and Jump Mix track the 200 mm stance during ordinary
+driving. With `drive_balance_floor` set to 0.5, half of the upright balance
+and height signal is available on two wheels even before the policy matches
+the commanded speed. Tilt gates still apply. Grounded height error incurs
+a separate cost. Jump commands and flight retain their own criteria.
+Flat ReachPoint keeps the posture-only setting.
 
 ### Matched MIT controller trials
 

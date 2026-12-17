@@ -178,6 +178,7 @@
     },
     "universal": {
       "focus": "reach_terrain",
+      "map_spawn": {"uphill_fraction": 0.10},
       "reach_hold": {
         "grace_s": 0.10,
         "max_xy_speed_m_s": 0.20,
@@ -221,7 +222,8 @@
         "mount_rad": 0.015
       },
       "terrain_seed": 42,
-      "body_height_reward": "posture",
+      "body_height_reward": "all",
+      "drive_balance_floor": 0.5,
       "tilt_credit": [[3, 1.0], [5, 0.8], [8, 0.4], [10, 0.15], [12, 0.0]],
       "forward_pitch": {
         "start_deg": 3.0,
