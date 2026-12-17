@@ -193,7 +193,7 @@
       },
       "wheel": {
         "limit_rad_s": 24.0,
-        "kd": 0.75
+        "kd": 0.90
       },
       "recovery": {
         "cutoff_deg": 18.0,

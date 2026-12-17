@@ -117,7 +117,7 @@ Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once 
 
 ## Mountain ReachPoint and mixed jumps
 
-Both profiles use wheel velocity control with Kp = 0, Kd = 0.75 and a 24 rad/s command limit. Use `terrain_training.json` for both. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The new 0.75 setting is a separate experiment.
+Both profiles use wheel velocity control with Kp = 0, Kd = 0.90 and a 24 rad/s command limit. Use `terrain_training.json` for both. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The new 0.90 setting is a separate experiment.
 
 After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 

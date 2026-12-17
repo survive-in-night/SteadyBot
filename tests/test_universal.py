@@ -160,11 +160,11 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     for name in ("reach_terrain", "jump_mix"):
         import json
         scenario = json.loads(Path(f"modes/universal_c/{name}.json").read_text())
-        assert scenario["jump"]["universal"]["wheel"] == {"kd": .75, "limit_rad_s": 24.}
+        assert scenario["jump"]["universal"]["wheel"] == {"kd": .90, "limit_rad_s": 24.}
         assert scenario["jump"]["weights"]["speed_match"] == 4.0
 
 
-@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.75), ("jump_mix", 0.75)])
+@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.90), ("jump_mix", 0.90)])
 def test_wheel_speed_and_roll_feedback(profile, kd):
     from types import SimpleNamespace as NS
     from steadybot.training.mjlab_pipeline.mit import initialize, request
