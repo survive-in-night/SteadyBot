@@ -40,9 +40,17 @@ def _process_alive(pid: int) -> bool:
     return True
 
 
+def _reach_label(frame):
+    if "reach_terrain" in frame:
+        return "ReachPoint · mountains"
+    if "reach_flat" in frame:
+        return "ReachPoint · flat"
+    return ""
+
+
 def _reach_conditions(frame, i):
     """Use the trainer's hold clock, including when snapshots skip control steps."""
-    if "reach_flat" not in frame or "exercise_data" not in frame:
+    if not _reach_label(frame) or "exercise_data" not in frame:
         return ""
     if frame["done"][i] or not frame["episode_step"][i]:
         return "<p>ReachPoint · new episode</p>"
@@ -858,7 +866,7 @@ class ViserLiveViewer:
                 "<div style='padding:8px;margin-bottom:8px;background:#176b3a;"
                 "color:white;border-radius:6px'><b>LIVE · UPDATING</b></div>"
             )
-        training_label = "ReachPoint · flat" if "reach_flat" in frame else session["task_id"]
+        training_label = _reach_label(frame) or ("Jump mix" if "jump_mix" in frame else session["task_id"])
         self.stats.content = (
             state_notice
             +
@@ -971,7 +979,7 @@ class ViserLiveViewer:
                 status = "Turning toward target" if y * rate > 0 else "Turning away from target"
             signals += (f"<p>XYZ ({x:+.3f}, {y:+.3f}, {z:+.3f}) | Length {length:.3f}<br>"
                         f"Actual yaw {rate:+.2f} rad/s | <strong>{status}</strong></p>")
-        if "reach_flat" in frame and "exercise_rewards" in frame:
+        if _reach_label(frame) and "exercise_rewards" in frame:
             signals += "<p>Step: " + " / ".join(
                 f"{k} {v:+.4f}" for k, v in zip(session["reward_terms"], frame["exercise_rewards"][selected])
                 if abs(v) > 1e-6) + "</p>"
@@ -1021,7 +1029,7 @@ class ViserLiveViewer:
                 if "stand_eval" in frame:
                     rates = "PPO rollout · " + rates if rates else ""
                 recovery = ", ".join(f"{key} +{v:.0f} pp" for key,v in zip(SKILLS,j[30:35]) if v>0)
-                title = "ReachPoint · flat" if "reach_flat" in frame else f"Stage {int(j[22])}/5 | {task}"
+                title = _reach_label(frame) or f"Stage {int(j[22])}/5 | {task}"
                 signals += (f"<p><b>{title}</b><br>"
                             f"Height error {(j[4]-j[5])*1000:+.1f} mm | Impact {j[20]:.2f} m/s<br>"
                             f"Preload {j[21]:+.3f}<br>{rates or 'Measuring skills...'}<br>"

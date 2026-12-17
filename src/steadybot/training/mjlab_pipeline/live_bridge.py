@@ -452,7 +452,7 @@ class LiveTrainingBridge:
             if "universal" in jump.cfg:
                 if jump.skills.focus:
                     fields[jump.skills.focus] = jump.age.new_ones(1)
-                    if jump.skills.focus == "reach_flat":
+                    if jump.skills.focus in ("reach_flat", "reach_terrain", "jump_mix"):
                         fields["reach_limits"] = jump.age.new_tensor([
                             jump.mix.hold_speed, jump.mix.hold_yaw])
                         fields["reach_support"] = torch.stack((

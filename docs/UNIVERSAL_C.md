@@ -100,9 +100,22 @@ The target stays fixed until a stable two-second hold within 0.25 m at up to 0.2
 
 Each new best approach earns up to three points per metre. Improving the best absolute bearing earns up to 0.8 points per radian outside 0.7 m. The speed bonus scales with the moving average of the fraction of attempts that close at least 30% of the initial gap to the zone without falling. Viser shows this average and the most recent qualifying hold rate. Checkpoints retain the level, streak and moving average.
 
-## Jump and pursuit focus
+## Mountain ReachPoint and mixed jumps
 
-To move a Universal C run directly from balance training to jumps and moving targets, use `--scenario-config modes/universal_c/jump_follow.json` with the original training config and `--resume`. This profile skips the stand gate and task ramp. At episode start it samples 35% stationary jumps, 15% moving jumps and 50% FollowPoint. The live proportions depend on episode duration. Jump assistance still fades over 2,000 mixed updates. The original nine-task profile remains available in `scenario.json`.
+After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and the same `reach_flat_training.json` PPO settings. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. The stationary target, full-circle sampling, distance range, rewards and hold thresholds match flat ReachPoint.
+
+For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json`. FollowPoint is part of this mix. Each episode independently samples flat or mountainous ground with equal probability.
+
+| Task | Starts |
+|---|---:|
+| Stationary jump | 20% |
+| Moving jump | 5% |
+| Crouch | 15% |
+| ReachPoint | 20% |
+| FollowPoint | 20% |
+| Stand, extend, drive, maneuver | 5% each |
+
+Target episodes retain their task until reset. The assistance decay starts at the first mixed update and resumes from mixed checkpoints. Switch profiles explicitly at a checkpoint. The older `jump_follow.json` remains available for reproducing prior runs.
 
 ## Training and evaluation
 

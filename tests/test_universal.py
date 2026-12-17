@@ -527,3 +527,49 @@ def test_packed_temporal_scores(heads, length):
     logits = q @ k.transpose(-2, -1) * 0.5
     ref = logits.masked_fill(~valid[:, :, None, None, :], -1e9).softmax(-1)
     torch.testing.assert_close(_weights(q, k, valid), ref, atol=0, rtol=0)
+
+
+def test_mountain_reach_then_mixed_jumps():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline import terrain
+    from steadybot.training.mjlab_pipeline.jump_mix import Exercises, REACH, sample_task
+    from steadybot.training.mjlab_pipeline.scenario_dsl import compile_scene_spec, load_scenario_program
+
+    program = load_scenario_program(Path("modes/universal_c/reach_terrain.json"))
+    cfg = program.document["jump"]
+    spec = compile_scene_spec(program)
+    # Match the entity prefix added by the MJLab scene.
+    spec.geoms[0].name = "task_objects/dsl_jump_floor"
+    model = spec.compile()
+    assert model.hfield_size[0, 2] > 1
+    n = 1024
+    ids = torch.arange(n)
+    env = SimpleNamespace(
+        num_envs=n, device="cpu", cfg=SimpleNamespace(seed=42, auto_reset=True),
+        steadybot_episode_counters=ids * 0, steadybot_scenario_program=program.document,
+        sim=SimpleNamespace(mj_model=model, model=SimpleNamespace(
+            geom_friction=torch.ones(n, model.ngeom, 3))),
+    )
+    xyz = torch.zeros(n, 3)
+    terrain.spawn(env, ids, xyz)
+    assert (env.land_region == 2).all() and (xyz[:, :2] > 16).all()
+    assert xyz[:, 2].std() > .1
+    skills = Curriculum(cfg["mix"]["percent"], "reach_terrain", cfg["universal"]["reach_course"])
+    sample = torch.rand(n, 4)
+    task, cmd = sample_task(sample, skills.mix(), skills.level)
+    assert (task == REACH).all() and (cmd[:, 2] == .2).all()
+    j = SimpleNamespace(cfg=cfg, task=task, age=torch.zeros(n), xyz=cmd, ticks=task)
+    assert not Exercises(j).schedule(j, torch.ones_like(task), sample).any()
+    skills.updates = 2450
+    mixed = load_scenario_program(Path("modes/universal_c/jump_mix.json"))
+    env.steadybot_scenario_program = mixed.document
+    terrain.spawn(env, ids, xyz.zero_())
+    assert set(env.land_region.tolist()) == {0, 2}
+    cfg = mixed.document["jump"]
+    c = Curriculum(cfg["mix"]["percent"], cfg["universal"]["focus"])
+    c.restore(vars(skills), False)
+    assert c.updates == 0
+    assert c.mix() == [5, 15, 5, 5, 20, 5, 5, 20, 20]
+    c.updates = 150
+    c.restore(vars(c), False)
+    assert c.updates == 150

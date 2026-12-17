@@ -130,6 +130,12 @@ def spawn(env, ids, positions):
     if u:
         unlocked=getattr(getattr(getattr(env,"jump",None),"skills",None),"updates",-1)>=0
         r=draws[:,0] if unlocked else draws[:,0]*0
+        # Select the rugged (+X, +Y) pool even on the first reset, before
+        # curriculum state is restored. Mixed skills also use the flat center.
+        if u.get("focus") in ("reach_terrain", "jump_mix"):
+            r = torch.full_like(r, .70)
+            if u["focus"] == "jump_mix":
+                r = torch.where(draws[:, 0] < .5, 0., r)
         region=torch.where(r<.60,0,torch.where(r<.80,3,2))
         flat=(r<.35)|(r>=.9)
         slippery=r>=.9

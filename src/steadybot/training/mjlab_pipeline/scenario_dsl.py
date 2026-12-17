@@ -287,11 +287,11 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             u=j["universal"]
             if not isinstance(u,dict) or not isinstance(u.get("wheel"),dict) or not isinstance(u.get("sensors"),dict):
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
-            if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat"):
+            if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat", "reach_terrain", "jump_mix"):
                 raise ScenarioValidationError("Unknown Universal C focus")
             if "reach_hold" in u:
                 limits = u["reach_hold"]
-                if (u.get("focus") != "reach_flat" or not isinstance(limits, dict)
+                if (u.get("focus") not in ("reach_flat", "reach_terrain", "jump_mix") or not isinstance(limits, dict)
                         or set(limits) != {"max_xy_speed_m_s", "max_yaw_rate_rad_s"}
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                                for v in limits.values())):
@@ -300,7 +300,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 course = u["reach_course"]
                 def finite(v):
                     return type(v) in (float, int) and math.isfinite(v)
-                if (u.get("focus") != "reach_flat" or not isinstance(course, dict)
+                if (u.get("focus") not in ("reach_flat", "reach_terrain") or not isinstance(course, dict)
                         or not isinstance(course.get("levels"), list) or not course["levels"]
                         or type(course.get("min_level", 1)) is not int
                         or not 1 <= course.get("min_level", 1) <= len(course["levels"])
@@ -357,7 +357,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             focus = j.get("universal", {}).get("focus")
             if (not isinstance(parts,list) or len(parts)!=9 or
                 any(type(v) is not int or v<0 for v in parts) or sum(parts)!=100 or
-                (parts[7] != 100 if focus == "reach_flat" else
+                (parts[7] != 100 if focus in ("reach_flat", "reach_terrain") else
                  (parts[4] + parts[5] == 0 or parts[8] == 0 or parts[4]+parts[5]+parts[8] != 100)
                  if focus == "jump_follow" else
                  (parts[4]<(5 if "universal" in j else 30) or min(parts[:4]+parts[6:])<5) if j.get("residual")

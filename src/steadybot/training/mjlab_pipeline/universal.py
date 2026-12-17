@@ -63,7 +63,10 @@ class Curriculum(AssistedSkills):
         self.updates = state["updates"]
         if self.focus:
             self.updates = max(0, self.updates)
-            if self.focus == "reach_flat" and state.get("focus") == self.focus:
+            # Reach-only training must not exhaust the jump assistance budget.
+            if self.focus == "jump_mix" and state.get("focus") != self.focus:
+                self.updates = 0
+            if self.focus in ("reach_flat", "reach_terrain") and state.get("focus") == self.focus:
                 for key in ("reach_level", "reach_streak", "reach_mastery", "reach_rate"):
                     if key in state:
                         setattr(self, key, state[key])
