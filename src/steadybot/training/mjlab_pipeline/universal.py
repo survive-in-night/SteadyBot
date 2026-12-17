@@ -7,14 +7,16 @@ from . import mdp
 
 
 class Curriculum(AssistedSkills):
-    def __init__(self, weights, focus=None):
+    def __init__(self, weights, focus=None, course=None):
         super().__init__(weights)
         self.windows = 0
         self.focus = focus
         self.updates = 0 if self.focus else -1
         self.recovery = False
         self.stand_eval = -1.0
-        self.reach_level = self.reach_streak = 0
+        self.reach_floor = (course or {}).get("min_level", 1) - 1
+        self.reach_level = self.reach_floor
+        self.reach_streak = 0
         self.reach_mastery = 0.0
         self.reach_rate = -1.0
 
@@ -65,6 +67,12 @@ class Curriculum(AssistedSkills):
                 for key in ("reach_level", "reach_streak", "reach_mastery", "reach_rate"):
                     if key in state:
                         setattr(self, key, state[key])
+                # The active scenario sets the floor even when resuming an easier level.
+                if self.reach_level < self.reach_floor:
+                    self.reach_level = self.reach_floor
+                    self.reach_streak = 0
+                    self.reach_rate = -1.0
+                    self.extra[1] = -1.0
             self.windows, self.stand_eval, self.recovery = 0, -1.0, False
             return
         # Never combine legacy exploratory windows with deterministic checks.

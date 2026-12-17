@@ -176,7 +176,9 @@ class Exercises:
             theta = heading + bearing
             self.initial_radius[ids] = radius
             self.spawn_level[ids] = level
-            self.best_bearing[ids] = bearing.abs()
+            # A sampled +270 degrees is physically -90. Use the same shortest
+            # angle as the controller so wrapping cannot earn a turn bonus.
+            self.best_bearing[ids] = torch.atan2(bearing.sin(), bearing.cos()).abs()
         self.offset[ids] = radius[:, None] * torch.stack((theta.cos(), theta.sin()), 1)
         # Same burst profile as Terrain FollowPoint. The two legs plus burst
         # and initial offset have a conservative path length under 24 m.

@@ -302,10 +302,12 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                     return type(v) in (float, int) and math.isfinite(v)
                 if (u.get("focus") != "reach_flat" or not isinstance(course, dict)
                         or not isinstance(course.get("levels"), list) or not course["levels"]
+                        or type(course.get("min_level", 1)) is not int
+                        or not 1 <= course.get("min_level", 1) <= len(course["levels"])
                         or any(not isinstance(row, list) or len(row) != 3
                                or not all(map(finite, row))
                                or not (j["mix"]["radius_m"] < row[0] < row[1] <= 15
-                                       and 0 < row[2] <= 180) for row in course["levels"])
+                                       and 0 < row[2] <= 270) for row in course["levels"])
                         or any(type(course.get(k)) is not int or course[k] < 1
                                for k in ("min_trials", "windows"))
                         or not finite(course.get("success_rate"))

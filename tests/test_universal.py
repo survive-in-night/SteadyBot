@@ -357,6 +357,14 @@ def test_reach_course_progress_and_resume():
     training = load_overlay(Path("modes/universal_c/reach_flat_training.json"))
     assert training["ppo"]["learning_rate"] == 5e-6
     assert cfg["universal"]["wheel"]["kd"] == .35
+    assert cfg["weights"]["speed_match"] == 3.25
+    assert course["levels"][3] == [1.5, 15, 270]
+    direct = Curriculum(cfg["mix"]["percent"], "reach_flat", course)
+    assert direct.reach_level == 3
+    previous = Curriculum(direct.weights, "reach_flat")
+    previous.reach_level, previous.reach_rate, previous.reach_mastery = 1, .6, .9
+    direct.restore(vars(previous), False)
+    assert direct.reach_level == 3 and direct.reach_rate == -1 and direct.reach_mastery == .9
     c = Curriculum(cfg["mix"]["percent"], "reach_flat")
     assert c.stand_eval == -1.0
     assert not c.observe_reach(course, 127, 127, 127)
@@ -394,13 +402,15 @@ def test_reach_relative_spawn_and_turn(monkeypatch):
         m.reset(j, env, ids, torch.tensor([[0.,0.,0.,1.]]*2))
         torch.testing.assert_close(m.distance, torch.tensor([low,high]).float())
         actual = torch.atan2(j.commanded[:,1], j.commanded[:,0]).rad2deg().abs()
-        torch.testing.assert_close(actual, torch.full_like(z, angle), atol=.001, rtol=0.)
+        expected = min(angle, 360 - angle)
+        torch.testing.assert_close(actual, torch.full_like(z, expected), atol=.001, rtol=0.)
+        torch.testing.assert_close(m.best_bearing.rad2deg(), actual, atol=.001, rtol=0.)
     m.end = z + 45
-    m.heading_error = z + 150
+    m.heading_error = z + 80
     first = m.targets(j,.02,no,~no,z)
-    m.heading_error = z + 160
+    m.heading_error = z + 85
     m.targets(j,.02,no,~no,z)
-    m.heading_error = z + 150
+    m.heading_error = z + 80
     again = m.targets(j,.02,no,~no,z)
     assert (first > again).all()
     j.xy_speed = torch.full_like(z, .20)

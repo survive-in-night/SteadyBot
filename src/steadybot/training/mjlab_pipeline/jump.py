@@ -257,7 +257,8 @@ class Jump:
                 self.guide = Guide(self)
                 if "universal" in cfg:
                     from .universal import Curriculum
-                    self.skills = Curriculum(cfg["mix"]["percent"], cfg["universal"].get("focus"))
+                    self.skills = Curriculum(cfg["mix"]["percent"], cfg["universal"].get("focus"),
+                                             cfg["universal"].get("reach_course"))
                 else:
                     self.skills = AssistedSkills(cfg["mix"]["percent"])
                 self.counts = zero.new_zeros(
