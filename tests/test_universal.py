@@ -131,7 +131,7 @@ def test_registered_profile():
     assert env.actions["torque"].push_kd is None
 
 
-def test_terrain_controller_matches_selected_trial():
+def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     import csv
     from steadybot.training.mjlab_pipeline.mit import same_motor_hardware
     from steadybot.training.mjlab_pipeline.mit_eval import choose
@@ -146,6 +146,7 @@ def test_terrain_controller_matches_selected_trial():
         for row in rows
     ]
     kd, leg, damping, roll, slew = choose(reports)["params"]
+    assert kd == .65  # Historical sweep on model 2700.
     flat = load_overlay(Path("modes/universal_c/reach_flat_training.json"))
     terrain = load_overlay(Path("modes/universal_c/terrain_training.json"))
     assert terrain["ppo"] == flat["ppo"]
@@ -159,10 +160,11 @@ def test_terrain_controller_matches_selected_trial():
     for name in ("reach_terrain", "jump_mix"):
         import json
         scenario = json.loads(Path(f"modes/universal_c/{name}.json").read_text())
-        assert scenario["jump"]["universal"]["wheel"] == {"kd": kd, "limit_rad_s": 24.}
+        assert scenario["jump"]["universal"]["wheel"] == {"kd": .75, "limit_rad_s": 24.}
+        assert scenario["jump"]["weights"]["speed_match"] == 4.0
 
 
-@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.65), ("jump_mix", 0.65)])
+@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.75), ("jump_mix", 0.75)])
 def test_wheel_speed_and_roll_feedback(profile, kd):
     from types import SimpleNamespace as NS
     from steadybot.training.mjlab_pipeline.mit import initialize, request

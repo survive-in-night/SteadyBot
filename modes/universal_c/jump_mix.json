@@ -151,7 +151,7 @@
       "height_error": 1.0,
       "drive_height": 1.0,
       "drive_balance": 1.0,
-      "speed_match": 3.25,
+      "speed_match": 4.0,
       "direction": 1.5,
       "ignore": 2.0,
       "reverse": 2.0,
@@ -186,7 +186,7 @@
       },
       "wheel": {
         "limit_rad_s": 24.0,
-        "kd": 0.65
+        "kd": 0.75
       },
       "recovery": {
         "cutoff_deg": 18.0,
