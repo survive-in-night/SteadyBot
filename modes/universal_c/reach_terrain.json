@@ -178,6 +178,7 @@
     },
     "universal": {
       "geometry": "planar_v4",
+      "knee_max_deg": 100,
       "focus": "reach_terrain",
       "map_spawn": {"uphill_fraction": 0.10},
       "reach_hold": {

@@ -58,7 +58,7 @@ def fit_stance(grid, xy, yaw, half_track=.132):
               + (.075 * arc.sin())[None, None, None, :, None] * forward[:, None, None, None])
     axle = (heights(grid, points) + .075 * arc.cos()).amax((2, 3)) + .0006
     base = axle.mean(1) + .125
-    # Knee upper stop is +26 degrees and hip upper stop is +30 degrees.
+    # Keep starts within the original stance envelope even with full extension.
     base = torch.minimum(base, axle.amin(1) + .171)
     length = base[:, None] + .05 - axle
     hip = torch.acos((length / .28).clamp(-1, 1)) - math.radians(50)

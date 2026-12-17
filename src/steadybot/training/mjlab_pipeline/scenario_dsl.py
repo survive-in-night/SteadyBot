@@ -289,6 +289,8 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
             if u.get("geometry", "legacy") not in ("legacy", "offset_v2", "planar_v3", "planar_v4"):
                 raise ScenarioValidationError("Unknown Universal C geometry")
+            if u.get("knee_max_deg", 26) not in (26, 100):
+                raise ScenarioValidationError("Expected legacy or full knee extension")
             if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat", "reach_terrain", "jump_mix"):
                 raise ScenarioValidationError("Unknown Universal C focus")
             floor = u.get("drive_balance_floor", 0)

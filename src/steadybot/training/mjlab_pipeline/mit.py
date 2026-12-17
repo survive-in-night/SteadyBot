@@ -23,12 +23,12 @@ def validate_profile(profile):
         raise ValueError("Invalid MIT gain variation")
 
 
-def motor_rows(profile):
+def motor_rows(profile, knee_max_deg=26):
     validate_profile(profile)
     # Columns match the seven physical actuators. Position commands interpolate
     # either side of the zero pose, including asymmetric knee travel.
     rows = []
-    for name, low, high in (("hip", -20, 30), ("knee", -62, 26),
+    for name, low, high in (("hip", -20, 30), ("knee", -62, knee_max_deg),
                             ("wheel", 0, 0), ("roll", -10, 10)):
         cfg = profile[name]
         rows.append([math.radians(low), math.radians(high), cfg.get("kp", 0.),
@@ -40,7 +40,9 @@ def initialize(term):
     term._leg_mask = term._active_limits.new_tensor(
         [True, True, False, False, True, True, False], dtype=torch.bool
     )
-    term.mit_params = term._active_limits.new_tensor(motor_rows(term.cfg.mit_mode))
+    term.mit_params = term._active_limits.new_tensor(
+        motor_rows(term.cfg.mit_mode, getattr(term.cfg, "knee_max_deg", 26))
+    )
     if wheel := getattr(term.cfg,"wheel_velocity",None):
         term.mit_params=torch.cat((term.mit_params,term.mit_params[3:4]))
         speed=wheel["limit_rad_s"]

@@ -67,6 +67,7 @@ class SteadyBotTorqueActionCfg(ActionTermCfg):
     backlash_rad: float = 0.002
     calibrated: bool = False
     wheel_velocity: dict | None = None
+    knee_max_deg: float = 26.
     mit_mode: dict | None = None
     push_kd: float | None = None
     hip_roll_soft_limit_rad: float = 0.1396263402  # 8 deg

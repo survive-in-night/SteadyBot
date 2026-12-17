@@ -178,6 +178,7 @@
     },
     "universal": {
       "geometry": "planar_v4",
+      "knee_max_deg": 100,
       "focus": "jump_mix",
       "map_spawn": {"uphill_fraction": 0.0},
       "mountain_reach_radius_m": 0.35,

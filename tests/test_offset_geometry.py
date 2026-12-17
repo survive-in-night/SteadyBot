@@ -125,6 +125,26 @@ def test_offset_geometry():
     assert sweep(model) == 95319
 
 
+def test_full_extension():
+    from steadybot.training.mjlab_pipeline.jump import centered_spec
+
+    model = centered_spec(0.14, 0.2, True, "planar_v4", knee_max_deg=100).compile()
+    data = mj.MjData(model)
+    for side in ("left", "right"):
+        knee = model.joint(side + "_knee_joint")
+        np.testing.assert_allclose(np.rad2deg(knee.range), [-62, 100])
+        data.qpos[knee.qposadr[0]] = knee.range[1]
+    mj.mj_forward(model, data)
+    for side in ("left", "right"):
+        hip, knee, wheel = (
+            data.xanchor[model.joint(f"{side}_{joint}_joint").id]
+            for joint in ("hip", "knee", "wheel")
+        )
+        np.testing.assert_allclose(knee - hip, wheel - knee, atol=1e-8)
+        assert np.linalg.norm(wheel - hip) == pytest.approx(0.28)
+    assert sweep(model) == 21 * 51 * 163
+
+
 @pytest.mark.parametrize(
     "version,offset,min_gap",
     [

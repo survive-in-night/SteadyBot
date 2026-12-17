@@ -208,8 +208,9 @@ class Guide:
         self.off = False
         self.angles = j.xyz.new_zeros((len(j.age), 4))
         self.command = self.angles.clone()
+        knee_max = j.cfg.get("universal", {}).get("knee_max_deg", 26)
         self.bounds = (
-            j.age.new_tensor([[30.0, 26.0, 30.0, 26.0], [20.0, 62.0, 20.0, 62.0]])
+            j.age.new_tensor([[30.0, knee_max] * 2, [20.0, 62.0] * 2])
             * math.pi
             / 180
         )

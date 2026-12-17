@@ -58,6 +58,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         self.jump_geometry = "center55" if link_mm == 100 else f"center55-{link_mm}"
         if (self.jump or {}).get("universal"):
             self.jump_geometry+="-dual"
+            if self.jump["universal"].get("knee_max_deg", 26) == 100:
+                self.jump_geometry += "-full-knee"
             self.alg.actor.diagnostics=log_dir is not None
             if log_dir is not None:
                 env.unwrapped.universal_actor=self.alg.actor

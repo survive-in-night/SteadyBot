@@ -188,6 +188,7 @@
     },
     "universal": {
       "geometry": "planar_v4",
+      "knee_max_deg": 100,
       "wheel": {
         "limit_rad_s": 18.0,
         "kd": 0.24

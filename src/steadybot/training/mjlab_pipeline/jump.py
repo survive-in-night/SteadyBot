@@ -30,12 +30,14 @@ def stance_angles(link_m, height):
     return hip, -2 * hip
 
 
-def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy"):
+def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy", knee_max_deg=26):
     from .robot import get_steadybot_spec
 
     from .robot import universal_spec
     spec = universal_spec(geometry) if dual else get_steadybot_spec()
     for side in ("left", "right"):
+        # MJCF uses degrees. The lower link starts at -100° relative to the thigh.
+        spec.joint(side + "_knee_joint").range[1] = knee_max_deg
         spec.body(side + "_hip_roll_carrier").pos[2] = 0.05
         if dual and geometry == "offset_v2":
             spec.geom(side + "_knee_shaft").pos[2] = -link_m
@@ -130,9 +132,11 @@ def configure(cfg, agent):
         torque.no_load_speed_rad_s=(speed,speed,85.,speed)*2
         torque.push_kd=None
         torque.wheel_velocity=params["universal"]["wheel"]
+        torque.knee_max_deg = params["universal"].get("knee_max_deg", 26)
     robot.spec_fn = partial(
         centered_spec, params.get("link_m", 0.1), params["heights_m"][1], dual="universal" in params,
         geometry=params.get("universal", {}).get("geometry", "legacy"),
+        knee_max_deg=params.get("universal", {}).get("knee_max_deg", 26),
     )
     robot.init_state.pos = (0.0, 0.0, params["heights_m"][1])
     if params.get("link_m") == 0.14:

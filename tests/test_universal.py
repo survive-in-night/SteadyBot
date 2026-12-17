@@ -770,6 +770,20 @@ def test_recovery_viewer():
     assert "50%" in html and "Recovery/step +0.01000" in html and "Support L 1 R 1" in html
 
 
+@pytest.mark.parametrize("maximum", [26, 100])
+def test_export_knee_travel(maximum):
+    from steadybot.training.mjlab_pipeline.exporter import _with_mit_output
+    cfg = dict(load_overlay(Path("modes/universal_c/training.json"))["actuator"])
+    cfg.update(wheel_velocity={"limit_rad_s": 24, "kd": .9}, dead_zone=0.)
+    if maximum != 26:
+        cfg["knee_max_deg"] = maximum
+    mixed, _ = _with_mit_output(torch.nn.Identity(), {"actuator_config": cfg, "mit_mode": cfg["mit_mode"]})
+    x = torch.zeros(2, 8)
+    x[0, 1::4], x[1, 1::4] = -1., 1.
+    expected = torch.deg2rad(torch.tensor([[-62., -62.], [maximum, maximum]]))
+    torch.testing.assert_close(mixed(x)[:, 1::4], expected)
+
+
 @pytest.mark.parametrize("limit", [18., 24., 28.])
 def test_export_scales_wheels_once(limit):
     from steadybot.training.mjlab_pipeline.exporter import _with_mit_output

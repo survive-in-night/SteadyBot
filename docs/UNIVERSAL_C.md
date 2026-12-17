@@ -122,8 +122,8 @@ The visible and collision boxes both measure 220 × 180 × 180 mm.
 Measured from the sagittal plane, the hip, lower link and wheel center
 are at 124, 124 and 162 mm respectively. Terrain fitting uses a 324 mm track.
 Select `"planar_v3"` to replay the previous 326 mm track.
-Both 140 mm links share one plane. The original 38 mm wheel offset, joint
-limits, actuator gains and component masses are unchanged. The hip shafts
+Both 140 mm links share one plane. The original 38 mm wheel offset,
+actuator gains and component masses are unchanged. The hip shafts
 are visual connectors with no separate inertia or collision shapes.
 Minimum thigh clearance at 10° inward roll is about 0.855 mm. The adjacent
 thigh and shin capsules share a knee and are excluded from mutual contact.
@@ -136,6 +136,21 @@ ground. It does not model manufacturing tolerances or flex under load.
 For older checkpoints use the original saved scenario without the geometry
 field, or select `"legacy"` for the 264 mm track. Select `"offset_v2"` for
 the 424 mm track with staggered links.
+
+### Knee extension
+
+The Universal C profiles set `jump.universal.knee_max_deg` to 100. The
+knee command spans −62° to +100° around the 80° reference, giving an
+included angle of 18° to 180°. A straight leg spans 280 mm between hip
+and wheel axes. Hip travel remains −20° to +30° relative to the 50°
+reference, so a straight leg still points at least 30° from vertical.
+Stance heights and the crouch limit are unchanged. The endpoint is a
+kinematic limit. The policy and available motor torque determine how far
+the joint actually extends under load.
+
+Old scenarios without this field retain the +26° knee limit. Use the
+matching scenario and checkpoint for training or playback. Exported knee
+commands are in radians and the manifest reports the limits in degrees.
 
 ## Mountain ReachPoint and mixed jumps
 

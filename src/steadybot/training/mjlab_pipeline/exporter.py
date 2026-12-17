@@ -32,7 +32,7 @@ def _with_mit_output(base, infos):
     from .mit import motor_rows
 
     cfg = infos["actuator_config"]
-    rows = motor_rows(profile)
+    rows = motor_rows(profile, cfg.get("knee_max_deg", 26))
     wheel=cfg.get("wheel_velocity")
     if wheel:
         rows.append(rows[3])
@@ -323,6 +323,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
             output_units=["rad","rad","rad/s","rad"]*2,control_period_s=.02,
             velocity_estimation=info["velocity_estimation"],wheel=info["actuator_config"]["wheel_velocity"],
             wheel_command_indices=[2, 6], wheel_command_scaling="already_scaled_rad_s",
+            knee_limits_deg=[-62, info["actuator_config"].get("knee_max_deg", 26)],
             velocity_output="body_velocity_m_s" if include_velocity else None)
     elif options:
         manifest.pop("previous_applied_action", None)
