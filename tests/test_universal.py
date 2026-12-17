@@ -358,7 +358,7 @@ def test_reach_course_progress_and_resume():
     assert training["ppo"]["learning_rate"] == 5e-6
     assert cfg["universal"]["wheel"]["kd"] == .35
     assert cfg["weights"]["speed_match"] == 3.25
-    assert course["levels"][3] == [1.5, 15, 270]
+    assert course["levels"][3] == [1.5, 15, 180]
     direct = Curriculum(cfg["mix"]["percent"], "reach_flat", course)
     assert direct.reach_level == 3
     previous = Curriculum(direct.weights, "reach_flat")
@@ -379,6 +379,29 @@ def test_reach_course_progress_and_resume():
     restored = Curriculum(c.weights, "reach_flat")
     restored.restore(vars(c), False)
     assert restored.reach_level == 3 and restored.reach_mastery == c.reach_mastery
+
+
+def test_reach_full_circle_has_uniform_relative_bearings():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline import jump_mix as jm
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    cfg = load_scenario_program(Path("modes/universal_c/reach_flat.json")).document["jump"]
+    skills = Curriculum(cfg["mix"]["percent"], "reach_flat", cfg["universal"]["reach_course"])
+    n = 16384
+    ids = torch.arange(n)
+    zeros = torch.zeros(n)
+    j = SimpleNamespace(cfg=cfg, task=torch.full_like(ids, jm.REACH), skills=skills,
+                        age=zeros, ticks=ids, xyz=torch.zeros(n, 3), commanded=torch.zeros(n, 3))
+    env = SimpleNamespace(scene={}, cfg=SimpleNamespace(seed=42), device="cpu",
+                          steadybot_episode_counters=torch.ones_like(ids),
+                          steadybot_episode_start_root_pos=torch.zeros(n, 3))
+    mix = jm.Exercises(j)
+    half = torch.linspace(-torch.pi / 2, torch.pi / 2, n)
+    mix.reset(j, env, ids, torch.stack([half.cos(), zeros, zeros, half.sin()], 1))
+    angle = torch.atan2(j.commanded[:, 1], j.commanded[:, 0])
+    counts = torch.histc(angle, bins=8, min=-torch.pi, max=torch.pi)
+    assert ((counts - n / 8).abs() < 0.1 * n / 8).all()
+    assert 1.5 <= mix.distance.min() < 1.55 and 14.95 < mix.distance.max() <= 15
 
 
 def test_reach_relative_spawn_and_turn(monkeypatch):

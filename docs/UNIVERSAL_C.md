@@ -92,9 +92,9 @@ Use `--scenario-config modes/universal_c/reach_flat.json --config modes/universa
 | 1 | 1–3 m | ±15° |
 | 2 | 1–5 m | ±60° |
 | 3 | 1–8 m | ±120° |
-| 4 | 1.5–15 m | ±270° before wrapping |
+| 4 | 1.5–15 m | Full circle (±180°) |
 
-The current profile sets `reach_course.min_level` to 4, including on resume from an earlier level. Set it to 1 for the full progression from balance. Sampling uniformly over ±270° covers the rear half twice and the front half once. About two thirds of targets start behind the robot. Steering and turn credit use the shortest signed angle. The speed matching weight is 3.25 and the speed bonus remains disabled within 0.7 m.
+The current profile sets `reach_course.min_level` to 4, including on resume from an earlier level. Set it to 1 for the full progression from balance. Level 4 samples the bearing uniformly across a full circle relative to the robot's initial heading. Every direction is equally likely. The distance is sampled independently and uniformly from 1.5 to 15 m. Steering and turn credit use the shortest signed angle. The speed matching weight is 3.25 and the speed bonus remains disabled within 0.7 m.
 
 The target stays fixed until a stable two-second hold within 0.25 m at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate, a fall or the 45-second timeout. Every 480 control steps the trainer checks for at least 128 completed attempts at the current level. Two consecutive qualifying windows with at least 50% success advance the course for new starts. Active attempts keep their targets and do not count toward the next level.
 
