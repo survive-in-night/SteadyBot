@@ -339,7 +339,7 @@ def test_reach_flat_only():
     cfg = program.document["jump"]
     model = compile_scene_spec(program).compile()
     assert model.nhfield == 1 and np.all(model.hfield_data == 0)
-    assert cfg["universal"]["push_n"] == 0 and cfg["mix"]["radius_m"] == .35
+    assert cfg["universal"]["push_n"] == 0 and cfg["mix"]["radius_m"] == .25
     c = Curriculum(cfg["mix"]["percent"], cfg["universal"]["focus"])
     c.restore(vars(Curriculum([15, 10, 10, 15, 15, 5, 10, 10, 10])), False)
     sample = torch.rand(128, 4)
@@ -403,7 +403,14 @@ def test_reach_relative_spawn_and_turn(monkeypatch):
     m.heading_error = z + 150
     again = m.targets(j,.02,no,~no,z)
     assert (first > again).all()
-    m.distance.fill_(.35)
+    j.xy_speed = torch.full_like(z, .20)
+    j.quiet = m.quiet_motion(j.xy_speed, torch.tensor([.40, -.40]))
+    assert j.quiet.all()
+    assert not m.quiet_motion(torch.tensor([.201, .20]), torch.tensor([.40, -.401])).any()
+    m.distance.fill_(.251)
+    m.targets(j,.02,no,~no,z)
+    assert not m.hold.any()
+    m.distance.fill_(.25)
     m.hold.fill_(1.98)
     m.targets(j,.02,no,~no,z)
     assert m.last_success.all()

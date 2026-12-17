@@ -289,6 +289,13 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
             if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat"):
                 raise ScenarioValidationError("Unknown Universal C focus")
+            if "reach_hold" in u:
+                limits = u["reach_hold"]
+                if (u.get("focus") != "reach_flat" or not isinstance(limits, dict)
+                        or set(limits) != {"max_xy_speed_m_s", "max_yaw_rate_rad_s"}
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+                               for v in limits.values())):
+                    raise ScenarioValidationError("Invalid ReachPoint hold thresholds")
             if "reach_course" in u:
                 course = u["reach_course"]
                 def finite(v):

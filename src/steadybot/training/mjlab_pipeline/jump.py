@@ -600,7 +600,7 @@ class Jump:
         spin, drift = motion_cost(self.xyz, self.yaw_avg, self.speed_avg)
         self.quiet = (self.yaw_avg.abs() <= 0.25) & (self.speed_avg <= 0.10)
         if "universal" in self.cfg:
-            self.quiet=(self.yaw_rate.abs()<=.25)&(self.xy_speed<=.1)
+            self.quiet = self.mix.quiet_motion(self.xy_speed, self.yaw_rate)
         posture = ~want & (self.phase == 0)
         stationary = posture & (self.xyz[:, :2].norm(dim=1) <= 1e-5)
         self.tilt_cosine = -gravity[:, 2]

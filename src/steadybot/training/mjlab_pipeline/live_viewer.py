@@ -40,6 +40,53 @@ def _process_alive(pid: int) -> bool:
     return True
 
 
+def _reach_conditions(frame, i):
+    """Use the trainer's hold clock, including when snapshots skip control steps."""
+    if "reach_flat" not in frame or "exercise_data" not in frame:
+        return ""
+    if frame["done"][i] or not frame["episode_step"][i]:
+        return "<p>ReachPoint · new episode</p>"
+    j = frame["jump_data"][i]
+    left, _, speed, bearing, _, hold, _ = frame["exercise_data"][i]
+    distance, radius = frame["goal_error"][i], frame["hold_radius"][i]
+    speed_limit, yaw_limit = frame.get("reach_limits", (.10, .25))
+    speed_ok = speed <= np.float32(speed_limit)
+    support = bool(j[44] and j[45])
+    upright = j[43] > np.float32(.94)
+    vertical = abs(j[7]) < np.float32(.18)
+    # Older snapshots contain the exact combined quiet flag but only smoothed
+    # yaw. Do not present the smoothed value as an instantaneous measurement.
+    yaw_ok = bool(j[39]) if speed_ok else None
+    yaw_text, settle_s, stable = "", .3, None
+    if "reach_support" in frame:
+        yaw, stable, settle_s = frame["reach_support"][i]
+        yaw_ok = abs(yaw) <= np.float32(yaw_limit)
+        yaw_text = f"{abs(yaw):.3f} / "
+    checks = [
+        ("Distance", f"{distance:.3f} / {radius:.3f} m", distance <= radius),
+        ("XY speed", f"{speed:.3f} / {speed_limit:.3f} m/s", speed_ok),
+        ("Yaw rate", f"{yaw_text}≤ {yaw_limit:.3f} rad/s", yaw_ok),
+        ("Support", f"L {int(j[44])} · R {int(j[45])}", support),
+        ("Tilt", f"{math.degrees(math.acos(np.clip(j[43], -1, 1))):.1f}° &lt; 19.95°", upright),
+        ("Vertical speed", f"{abs(j[7]):.3f} &lt; 0.180 m/s", vertical),
+    ]
+    settled = stable >= settle_s - 1e-5 if stable is not None else (
+        True if hold > 0 else False if not (support and upright and vertical)
+        or (speed_ok and yaw_ok and distance <= radius) else None)
+    duration = f"{min(stable, settle_s):.2f} / " if stable is not None else ""
+    checks.append(("Stable support", f"{duration}{settle_s:.2f} s", settled))
+    rows = []
+    for label, value, ok in checks:
+        status = "N/A" if ok is None else "OK" if ok else "WAIT"
+        color = "#888" if ok is None else "#12965a" if ok else "#cc6400"
+        rows.append(f'{label} {value} · <b style="color:{color}">{status}</b>')
+    return (f"<h4>ReachPoint · Hold {hold:.2f} / 2.00 s</h4>"
+            f'<progress value="{hold:.4f}" max="2" style="width:100%"></progress>'
+            + "<br>".join(rows)
+            + f"<p>Remaining {left:.1f} s · Bearing {bearing:+.1f}°<br>"
+              f"XYZ ({j[0]:+.3f}, {j[1]:+.3f}, {j[2]:.2f}) · Step {j[46]:+.4f}</p>")
+
+
 def _hold_status(frame, selected):
     if "hold_speed" not in frame:
         return ""
@@ -830,9 +877,9 @@ class ViserLiveViewer:
             f"snapshot copy: {float(frame.get('snapshot_copy_ms', [0])[0]):.1f} ms<br>"
             f"completed episode mean: {float(frame['completed_mean'][0]):.3f}"
         )
-        signals = ""
+        signals = _reach_conditions(frame, selected)
         if "requested_action" in frame:
-            signals = (f"<p>Tilt {frame['tilt_deg'][selected]:.1f} deg | Height {frame['base_height'][selected]:.3f} m</p>"
+            signals += (f"<p>Tilt {frame['tilt_deg'][selected]:.1f} deg | Height {frame['base_height'][selected]:.3f} m</p>"
                        f"<p>Requested {np.round(frame['requested_action'][selected],2)}<br>"
                        f"Applied {np.round(frame['applied_action'][selected],2)}</p>")
         if "hardware" in frame:
@@ -924,7 +971,11 @@ class ViserLiveViewer:
                 status = "Turning toward target" if y * rate > 0 else "Turning away from target"
             signals += (f"<p>XYZ ({x:+.3f}, {y:+.3f}, {z:+.3f}) | Length {length:.3f}<br>"
                         f"Actual yaw {rate:+.2f} rad/s | <strong>{status}</strong></p>")
-        if "jump_data" in frame:
+        if "reach_flat" in frame and "exercise_rewards" in frame:
+            signals += "<p>Step: " + " / ".join(
+                f"{k} {v:+.4f}" for k, v in zip(session["reward_terms"], frame["exercise_rewards"][selected])
+                if abs(v) > 1e-6) + "</p>"
+        elif "jump_data" in frame:
             j = frame["jump_data"][selected]
             phase = ("Idle","Crouch","Thrust","Flight","Landing","Recovery")[int(j[6])]
             if "jump_guide" in frame:

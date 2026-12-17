@@ -13,6 +13,31 @@ from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
 from steadybot.training.mjlab_pipeline.scenario_runtime import phase_timeout
 
 
+def test_reach_conditions_use_selected_hold_and_instantaneous_checks():
+    from steadybot.training.mjlab_pipeline.live_viewer import _reach_conditions
+    j = np.zeros((2, 47))
+    j[1, 43:46] = 1
+    frame = dict(reach_flat=True, jump_data=j, exercise_data=np.zeros((2, 7)),
+                 done=[1, 0], episode_step=[0, 40], goal_error=[1, .34], hold_radius=[.35]*2)
+    assert "new episode" in _reach_conditions(frame, 0)
+    assert _reach_conditions(frame, 1).count("WAIT") == 1
+    j[1, 39] = 1
+    frame["exercise_data"][1, 5] = .28
+    text = _reach_conditions(frame, 1)
+    assert "0.28 / 2.00" in text and text.count("OK") == 7
+    frame["exercise_data"][1, 5] = 0
+    frame["reach_support"] = [[0, 0, .3], [-.3, .2, .3]]
+    assert _reach_conditions(frame, 1).count("WAIT") == 2
+    frame["reach_limits"] = [.2, .4]
+    frame["exercise_data"][1, 2] = .2
+    frame["reach_support"][1] = [-.4, .3, .3]
+    frame["hold_radius"][1] = .25
+    text = _reach_conditions(frame, 1)
+    assert text.count("WAIT") == 1 and "0.200 m/s" in text and "0.400 rad/s" in text
+    del frame["reach_flat"]
+    assert not _reach_conditions(frame, 1)
+
+
 def test_hold_status_shows_actual_blockers_and_handles_old_frames():
     from steadybot.training.mjlab_pipeline.live_viewer import _hold_status
     assert _hold_status({}, 0) == ""

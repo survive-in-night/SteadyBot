@@ -126,11 +126,17 @@ class Exercises:
         self.previous_brake = zero.bool()
         self.goal_velocity = self.offset.clone()
         self.course = j.cfg.get("universal", {}).get("reach_course")
+        limits = j.cfg.get("universal", {}).get("reach_hold", {})
+        self.hold_speed = limits.get("max_xy_speed_m_s", 0.10)
+        self.hold_yaw = limits.get("max_yaw_rate_rad_s", 0.25)
         if self.course:
             self.spawn_level = torch.zeros_like(j.ticks)
             self.initial_radius = zero.clone()
             self.best_bearing = zero.clone()
             self.course_counts = zero.new_zeros(3)
+
+    def quiet_motion(self, speed, yaw_rate):
+        return (speed <= self.hold_speed) & (yaw_rate.abs() <= self.hold_yaw)
 
     def report_course(self, skills):
         if self.course and skills.observe_reach(self.course, *self.course_counts.tolist()):
@@ -327,7 +333,8 @@ class Exercises:
         ) + w["approach"] * along.clamp(-1, 1) * (~inside)
         if u:=j.cfg.get("universal"):
             near=self.distance<=.7
-            reach_reward+=u["hold"]*(self.hold>0)+u["brake"]*near*(.1-j.xy_speed).clamp(-1,.1)
+            brake = (self.hold_speed - j.xy_speed).clamp(-1, .1)
+            reach_reward += u["hold"] * (self.hold > 0) + u["brake"] * near * brake
             reach_reward+=u["return_gain"]*self.entered*~inside*along.clamp(-1,1)
             reach_reward-=u["circle"]*~inside*(j.xy_speed-along.abs()).relu()
             follow_reward-=w["approach"]*along.clamp(0,1)*~inside*near

@@ -94,7 +94,7 @@ Use `--scenario-config modes/universal_c/reach_flat.json --config modes/universa
 | 3 | 1–8 m | ±120° |
 | 4 | 1.5–15 m | ±180° |
 
-The target stays fixed until a stable two-second hold within 0.35 m, a fall or the 45-second timeout. Every 480 control steps the trainer checks for at least 128 completed attempts at the current level. Two consecutive qualifying windows with at least 50% success advance the course for new starts. Active attempts keep their targets and do not count toward the next level.
+The target stays fixed until a stable two-second hold within 0.25 m at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate, a fall or the 45-second timeout. Every 480 control steps the trainer checks for at least 128 completed attempts at the current level. Two consecutive qualifying windows with at least 50% success advance the course for new starts. Active attempts keep their targets and do not count toward the next level.
 
 Each new best approach earns up to three points per metre. Improving the best absolute bearing earns up to 0.8 points per radian outside 0.7 m. The speed bonus scales with the moving average of the fraction of attempts that close at least 30% of the initial gap to the zone without falling. Viser shows this average and the most recent qualifying hold rate. Checkpoints retain the level, streak and moving average.
 
