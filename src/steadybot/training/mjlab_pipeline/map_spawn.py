@@ -92,10 +92,8 @@ def spawn_map(env, ids, positions, orientations, cfg):
         pick = r[:, 0] < cfg["map_spawn"]["uphill_fraction"]
         candidates = uniform_batch(env, ids[pick], counters[pick], 1983, -112., 112., (512, 2))
         xy[pick] = approach(grid, candidates, unit[pick])
-    from .robot import HALF_TRACK
-    base, yaw, joints = fit_stance(
-        grid, xy, yaw, HALF_TRACK if cfg.get("geometry") == "offset_v2" else .132
-    )
+    from .robot import HALF_TRACKS
+    base, yaw, joints = fit_stance(grid, xy, yaw, HALF_TRACKS[cfg.get("geometry", "legacy")])
     course = cfg.get("reach_course", {})
     if cfg["focus"] == "reach_terrain" and getattr(env, "ppo_updates", 0) < course.get("front_only_updates", 0):
         # Fold the full-circle draw into the front hemisphere after edge reflection

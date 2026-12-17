@@ -187,7 +187,7 @@
       "off_after": 2000
     },
     "universal": {
-      "geometry": "offset_v2",
+      "geometry": "planar_v4",
       "wheel": {
         "limit_rad_s": 18.0,
         "kd": 0.24

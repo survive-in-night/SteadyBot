@@ -287,7 +287,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             u=j["universal"]
             if not isinstance(u,dict) or not isinstance(u.get("wheel"),dict) or not isinstance(u.get("sensors"),dict):
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
-            if u.get("geometry", "legacy") not in ("legacy", "offset_v2"):
+            if u.get("geometry", "legacy") not in ("legacy", "offset_v2", "planar_v3", "planar_v4"):
                 raise ScenarioValidationError("Unknown Universal C geometry")
             if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat", "reach_terrain", "jump_mix"):
                 raise ScenarioValidationError("Unknown Universal C focus")

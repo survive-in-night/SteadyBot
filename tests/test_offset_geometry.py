@@ -5,6 +5,7 @@ from itertools import product
 
 import mujoco as mj
 import numpy as np
+import pytest
 
 
 def check_clearance(model, prefix=""):
@@ -121,4 +122,35 @@ def test_offset_geometry():
 
     model = centered_spec(0.14, 0.2, True, "offset_v2").compile()
     check_clearance(model)
+    assert sweep(model) == 95319
+
+
+@pytest.mark.parametrize(
+    "version,offset,min_gap",
+    [
+        ("planar_v3", 0.125, 0.0018),
+        ("planar_v4", 0.124, 0.00085),
+    ],
+)
+def test_planar_legs(version, offset, min_gap):
+    from steadybot.training.mjlab_pipeline.jump import centered_spec
+    from steadybot.training.mjlab_pipeline.robot import HALF_TRACKS
+
+    model = centered_spec(0.14, 0.2, True, version).compile()
+    assert HALF_TRACKS[version] == pytest.approx(offset + 0.038)
+    data = mj.MjData(model)
+    mj.mj_forward(model, data)
+    for side, sign in (("left", 1), ("right", -1)):
+        for name in ("upper_link_geom", "lower_link_geom", "knee_pivot_visual"):
+            assert abs(data.geom(side + "_" + name).xpos[1] - sign * offset) < 1e-8
+        assert (
+            abs(data.geom(side + "_wheel_geom").xpos[1] - sign * HALF_TRACKS[version])
+            < 1e-8
+        )
+        # Both capsules stay in one plane. Project the box corner onto the
+        # rolled lateral axis about the actual pivot for the full ±10° range.
+        roll = max(abs(model.joint(side + "_hip_roll_joint").range))
+        shell = model.geom("base_collision")
+        gap = (offset - shell.size[1]) * math.cos(roll) - shell.size[2] * math.sin(roll)
+        assert gap - model.geom(side + "_upper_link_geom").size[0] > min_gap
     assert sweep(model) == 95319

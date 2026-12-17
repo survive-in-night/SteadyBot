@@ -177,7 +177,7 @@
       "off_after": 2000
     },
     "universal": {
-      "geometry": "offset_v2",
+      "geometry": "planar_v4",
       "focus": "reach_flat",
       "body_height_reward": "posture",
       "reach_hold": {

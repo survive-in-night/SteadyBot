@@ -38,7 +38,6 @@ def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy")
     for side in ("left", "right"):
         spec.body(side + "_hip_roll_carrier").pos[2] = 0.05
         if dual and geometry == "offset_v2":
-            spec.geom(side + "_hip_shaft").pos[2] = .05
             spec.geom(side + "_knee_shaft").pos[2] = -link_m
         if link_m != 0.1:
             for part in ("upper", "lower"):

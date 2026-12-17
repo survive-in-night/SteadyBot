@@ -117,21 +117,25 @@ Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once 
 
 ## Leg clearance and track width
 
-The Universal C scenarios select `jump.universal.geometry = "offset_v2"`.
+The Universal C scenarios select `jump.universal.geometry = "planar_v4"`.
 The visible and collision boxes both measure 220 × 180 × 180 mm.
 Measured from the sagittal plane, the hip, lower link and wheel center
-are at 130, 170 and 212 mm respectively. The 424 mm track is used for
-terrain fitting. Each link remains 140 mm long. The joint limits, actuator
-gains and component masses are unchanged. The wheel mass moves with its hub.
-The new bearing shafts are visual connectors with no separate inertia or
-collision shapes. Their mating surfaces intentionally meet the pivots.
+are at 124, 124 and 162 mm respectively. Terrain fitting uses a 324 mm track.
+Select `"planar_v3"` to replay the previous 326 mm track.
+Both 140 mm links share one plane. The original 38 mm wheel offset, joint
+limits, actuator gains and component masses are unchanged. The hip shafts
+are visual connectors with no separate inertia or collision shapes.
+Minimum thigh clearance at 10° inward roll is about 0.855 mm. The adjacent
+thigh and shin capsules share a knee and are excluded from mutual contact.
+Their overlap increases in deep flexion, so check the physical joint in CAD.
 
 Run `python -m pytest tests/test_offset_geometry.py` to check the swept
 clearances and scan the assembled robot at one-degree intervals.
 The test covers self-contact within nominal joint limits, excluding the
 ground. It does not model manufacturing tolerances or flex under load.
 For older checkpoints use the original saved scenario without the geometry
-field, or select `"legacy"` for the 264 mm track.
+field, or select `"legacy"` for the 264 mm track. Select `"offset_v2"` for
+the 424 mm track with staggered links.
 
 ## Mountain ReachPoint and mixed jumps
 
