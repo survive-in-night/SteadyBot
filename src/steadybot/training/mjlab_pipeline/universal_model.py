@@ -28,6 +28,9 @@ class RMS(nn.Module):
             from .universal_cuda import FusedRMS
 
             return FusedRMS.apply(x, self.weight)
+        if getattr(self, "export_precision", False):
+            a = x.double()
+            return (a / (a.square().mean(-1, True) + 1e-6).sqrt() * self.weight.double()).float()
         return x * torch.rsqrt(x.float().square().mean(-1, True) + 1e-6) * self.weight
 
 
@@ -66,7 +69,10 @@ class Block(nn.Module):
                 return PassBoundary.apply(x, delta, embedding, following.norm.weight)
         else:
             a, b = pair.chunk(2, -1)
-            delta = self.down(F.silu(a) * b)
+            if getattr(self, "export_precision", False):
+                delta = self.down((a.double() * b.double() / (1 + (-a.double()).exp())).float())
+            else:
+                delta = self.down(F.silu(a) * b)
         x = x + delta
         if following is None:
             return x

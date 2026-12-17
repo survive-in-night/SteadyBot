@@ -48,6 +48,25 @@ def _reach_label(frame):
     return ""
 
 
+def _motion_recovery(frame, i):
+    if "motion_recovery" not in frame or "mit_diag" not in frame:
+        return ""
+    rate, reward, correction, left, right, limit, horizon = frame["motion_recovery"][i]
+    sine = frame["pitch_guard"][i, 0]
+    predicted = np.degrees(np.arcsin(np.clip(sine + horizon * max(rate, 0), -1, 1)))
+    angular = np.degrees(rate / np.sqrt(max(1 - sine**2, 1e-6)))
+    lines = [
+        f"Pitch rate {angular:+.1f}°/s | Risk at +{horizon:.2f} s {predicted:+.1f}°",
+        f"Support L {int(left)} R {int(right)} | Corrective torque {'yes' if correction else 'no'}",
+        f"Recovery/step {reward:+.5f} | Wheel limit {limit:g} rad/s",
+    ]
+    for side, index in (("L", 2), ("R", 6)):
+        goal, actual, _, saturated = frame["mit_diag"][i, index]
+        lines.append(f"{side} cmd {goal:+.2f} ({abs(goal)/limit:.0%}) | actual {actual:+.2f} rad/s"
+                     + (" · torque limited" if saturated else ""))
+    return "<p>" + "<br>".join(lines) + "</p>"
+
+
 def _reach_conditions(frame, i):
     """Use the trainer's hold clock, including when snapshots skip control steps."""
     mixed_reach = "jump_mix" in frame and int(frame["jump_data"][i, 18]) == 7
@@ -890,7 +909,7 @@ class ViserLiveViewer:
             f"snapshot copy: {float(frame.get('snapshot_copy_ms', [0])[0]):.1f} ms<br>"
             f"completed episode mean: {float(frame['completed_mean'][0]):.3f}"
         )
-        signals = _reach_conditions(frame, selected)
+        signals = _reach_conditions(frame, selected) + _motion_recovery(frame, selected)
         if "pitch_guard" in frame:
             sine, penalty, fraction = frame["pitch_guard"][selected]
             pitch = np.degrees(np.arcsin(np.clip(sine, -1, 1)))

@@ -293,6 +293,15 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 value = u.get(key, 0)
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ScenarioValidationError(f"Invalid ReachPoint reward {key}")
+            if "moving_recovery" in u:
+                settings = u["moving_recovery"]
+                if (not isinstance(settings, dict) or set(settings) != {
+                        "weight", "push_probability", "push_torque_nm", "push_duration_s"}
+                        or not {"forward_pitch", "recovery"} <= u.keys()
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
+                               for v in settings.values())
+                        or settings["push_probability"] > 1 or not 0 < settings["push_duration_s"] <= 1):
+                    raise ScenarioValidationError("Invalid moving recovery settings")
             if "forward_pitch" in u:
                 pitch = u["forward_pitch"]
                 if (not isinstance(pitch, dict)

@@ -171,6 +171,37 @@ def forward_pitch_guard(gravity, omega, enabled, cfg):
     return cfg["max_cost"] * risk.square(), 1 - risk.square() * (3 - 2 * risk)
 
 
+def ground_motion(task, posture):
+    from .jump_mix import DRIVE, MANEUVER, REACH, FOLLOW
+    return posture & ((task == DRIVE) | (task == MANEUVER) | (task == REACH) | (task == FOLLOW))
+
+
+def pitch_disturbance(j, heading, at, strength):
+    """Apply a world-space moment about the robot's lateral axis."""
+    cfg = j.moving_cfg
+    active = (at >= 0) & (j.age >= at) & (j.age < at + cfg["push_duration_s"])
+    active &= ground_motion(j.task, j.phase == 0) & (j.xyz[:, 2] <= .5)
+    active &= (j.xyz[:, :2].norm(dim=1) > 0) & (~j.mix.goal_task | (j.mix.distance > .7))
+    moment = active * (.5 + .5 * strength) * cfg["push_torque_nm"]
+    return torch.stack((-moment * heading.sin(), moment * heading.cos(), moment * 0), 1)[:, None]
+
+
+def moving_recovery(cfg, pitch, rate, prev_pitch, prev_rate, torque, valid, both, dt):
+    """Pay decreases in the same risk charged on entry, never a bonus for rocking."""
+    def risk(angle, derivative):
+        excess = (angle.abs() - cfg["deadband"]).relu()
+        # Smoothly suppress gyro noise at level, but retain early warning on approach.
+        growth = (angle.sign() * derivative).clamp(0, 3)
+        return excess + cfg["lookahead_s"] * growth * (excess / cfg["span"]).clamp_max(1)
+
+    delta = risk(prev_pitch, prev_rate) - risk(pitch, rate)
+    correcting = (prev_pitch * torque > 0) & both & valid
+    # Discount unsupported / unassisted improvements only. Deterioration costs
+    # the full amount, so a closed excursion cannot earn positive net credit.
+    gain = delta.relu() * both * (1 - cfg["wheel_share"] * ~correcting)
+    return (gain + delta.clamp_max(0)) * valid / dt, correcting
+
+
 def balance_recovery(cfg, pitch, rate, prev_pitch, prev_rate, wheel_torque, valid, both, dt):
     """Signed change in pitch risk. Inputs are sin(pitch) and local gyro Y."""
     # A common wheel torque toward the lean can catch the body. Opposite
@@ -231,6 +262,9 @@ class Jump:
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
         self.forward_cfg = cfg.get("universal", {}).get("forward_pitch")
+        self.moving_cfg = cfg.get("universal", {}).get("moving_recovery")
+        self.correcting = zero.bool()
+        self.pitch_rate = torch.zeros_like(zero)
         self.forward_cost = torch.zeros_like(zero)
         self.pitch_sine = torch.zeros_like(zero)
         self.slope_cfg = cfg.get("universal", {}).get("slope_alignment")
@@ -241,6 +275,8 @@ class Jump:
         self.recovery = cfg.get("universal", {}).get("recovery")
         if self.recovery:
             self.buffers.extend(["prev_pitch", "prev_rate"])
+            if self.moving_cfg:
+                self.motion_risk = dict(self.recovery, lookahead_s=self.forward_cfg["lookahead_s"])
             self.recovery_cos = math.cos(math.radians(self.recovery["cutoff_deg"]))
         for key in self.buffers:
             setattr(self, key, torch.zeros_like(zero))
@@ -477,7 +513,10 @@ class Jump:
             at,angle,strength=env.push_schedule.unbind(1)
             force=((self.age>=at)&(self.age<at+.12))*(.5+.5*strength)*self.cfg["universal"]["push_n"]
             forces=torch.stack((force*angle.cos(),force*angle.sin(),force*0),1)[:,None]
-            env.scene["robot"].write_external_wrench_to_sim(forces,torch.zeros_like(forces),body_ids=[0])
+            impulse = torch.zeros_like(forces)
+            if self.moving_cfg and not self.manual and not getattr(self, "evaluation", False) and not getattr(env, "wheel_benchmark", False):
+                impulse = pitch_disturbance(self, d.heading_w, at, strength)
+            env.scene["robot"].write_external_wrench_to_sim(forces, impulse, body_ids=[0])
         # Latch physical contact across solver flicker, never across a clear gap.
         self.support = torch.stack((self.left, self.right), 1) | (
             self.support & (gap <= 0.002)
@@ -664,6 +703,18 @@ class Jump:
                 (torque[:, 2] + torque[:, 6]) * 0.5,
                 stand & (self.slot_age > dt) & ~fall, both, dt,
             )
+            if self.moving_cfg:
+                # Derivative of sin(pitch) in body coordinates, including yaw on a bank.
+                omega = d.root_link_ang_vel_b
+                self.pitch_rate = omega[:, 2] * gravity[:, 1] - omega[:, 1] * gravity[:, 2]
+                moving = ground_motion(self.task, posture)
+                change, self.correcting = moving_recovery(
+                    self.motion_risk, pitch, self.pitch_rate, self.prev_pitch, self.prev_rate,
+                    (torque[:, 2] + torque[:, 6]) * .5,
+                    moving & (self.slot_age > dt) & ~fall, both, dt,
+                )
+                recovery = recovery + self.moving_cfg["weight"] * change
+                rate = torch.where(moving, self.pitch_rate, rate)
             self.prev_pitch.copy_(pitch)
             self.prev_rate.copy_(rate)
             drift = drift * factor

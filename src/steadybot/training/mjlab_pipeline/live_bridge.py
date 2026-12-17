@@ -455,6 +455,14 @@ class LiveTrainingBridge:
                         jump.pitch_sine[ids], -jump.forward_cost[ids] * self.env.step_dt,
                         jump.mix.motion_credit[ids]
                     ), 1)
+                if jump.moving_cfg:
+                    u = jump.cfg["universal"]
+                    fields["motion_recovery"] = torch.stack((
+                        jump.pitch_rate[ids], jump.terms["recovery"][ids] * self.env.step_dt,
+                        jump.correcting[ids], *jump.support[ids].unbind(1),
+                        torch.full_like(jump.age[ids], u["wheel"]["limit_rad_s"]),
+                        torch.full_like(jump.age[ids], jump.forward_cfg["lookahead_s"]),
+                    ), 1)
                 if jump.slope_cfg:
                     fields["slope_alignment"] = torch.stack((
                         jump.slope_cos[ids], jump.tilt_cosine[ids], -jump.slope_cost[ids] * self.env.step_dt

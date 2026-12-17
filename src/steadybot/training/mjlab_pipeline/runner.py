@@ -190,7 +190,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             def log_jump(*args, **kwargs):
                 value = jump_log(*args, **kwargs)
                 it = self.current_learning_iteration
-                if self.logger.log_dir and it+1 in self._jump_evaluations:
+                # Keep the first updated controller for the wheel comparison as
+                # well as the usual periodic checkpoints.
+                if self.logger.log_dir and (it+1 in self._jump_evaluations or
+                                            it == getattr(self, "_wheel_first_update", None)):
                     self.log_checkpoint_for_comparison(it)
                 return value
 
@@ -257,6 +260,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 if "min_push_gain" in self.jump:
                     self._jump_evaluations += tuple(range(1500, self.current_learning_iteration+num_learning_iterations, 500))
             self._final_iteration = self.current_learning_iteration + num_learning_iterations - 1
+            if (os.getenv("STEADYBOT_WHEEL_BASELINE")
+                    and (self.jump or {}).get("universal", {}).get("focus") == "reach_terrain"):
+                self._wheel_first_update = self.current_learning_iteration
             if (self.jump or {}).get("universal"):
                 self._jump_evaluations=(0,100,250,*range(500,10001,500))
             if self.jump and self.current_learning_iteration == 0 and self.logger.log_dir and (Path(self.logger.log_dir)/"provenance.json").is_file():
@@ -277,6 +283,37 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
 
     def log_checkpoint_for_comparison(self, iteration):
         self.save(str(Path(self.logger.log_dir) / f"model_{iteration}.pt"))
+
+    def _check_wheels(self, checkpoint, baseline):
+        """Compare a saved policy without disturbing rollout buffers or training RNG."""
+        output = checkpoint.parent / "evaluations"
+        output.mkdir(exist_ok=True)
+        log = output / f"wheels_{checkpoint.stem}.log"
+        report = log.with_suffix(".json")
+        if self.live_bridge:
+            self.live_bridge.set_evaluating(True)
+        try:
+            limit = self.jump["universal"]["wheel"]["limit_rad_s"]
+            with log.open("w") as stream:
+                subprocess.run(
+                    [sys.executable, "-m", "steadybot.training.mjlab_pipeline.wheel_eval",
+                     str(checkpoint), str(report), str(limit)],
+                    env={k: v for k, v in os.environ.items()
+                         if not k.startswith("STEADYBOT_LIVE") and k != "STEADYBOT_INITIALIZE_ACTOR"},
+                    stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=600,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            before = json.loads(Path(baseline).read_text())[0]
+            after = json.loads(report.read_text())[0]
+            if before["starts"] != after["starts"] or before["limit"] != after["limit"]:
+                raise ValueError("Unmatched wheel trials")
+            print(f"[Wheel eval] {checkpoint.stem} " + ", ".join(
+                f"{key} {before[key]} -> {after[key]}" for key in ("falls", "holds", "mean_peak_deg", "recovery_s")
+            ), flush=True)
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+            print(f"[Wheel eval] {exc}, see {log}", flush=True)
+        finally:
+            if self.live_bridge:
+                self.live_bridge.set_evaluating(False)
 
     def _check_stand(self, skills):
         # Use a separate simulator so evaluation cannot overwrite PPO history,
@@ -365,6 +402,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         shutil.copyfile(checkpoint, temporary)
         os.replace(temporary, latest)
         iteration = self.current_learning_iteration
+        baseline = os.getenv("STEADYBOT_WHEEL_BASELINE")
+        if (baseline and str(iteration) == os.getenv("STEADYBOT_WHEEL_CHECKPOINT")
+                and (self.jump or {}).get("universal", {}).get("focus") == "reach_terrain"
+                and getattr(self, "_wheel_eval", None) != iteration):
+            self._wheel_eval = iteration
+            self._check_wheels(checkpoint, baseline)
         # rsl_rl numbers updates from zero. Evaluate actual update counts.
         updates = 0 if checkpoint.name == "initial.pt" else iteration + 1
         if (self.jump and os.getenv("STEADYBOT_SKIP_JUMP_EVAL") != "1" and (updates in getattr(self,"_jump_evaluations",(0,100,250,500)) or iteration == getattr(self, "_final_iteration", -1))

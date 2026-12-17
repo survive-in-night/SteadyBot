@@ -10,7 +10,7 @@ import torch
 
 
 @torch.no_grad()
-def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False):
+def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, wheel_limits=None):
     import mjlab.tasks  # noqa: F401 - register the task before loading it
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
@@ -28,7 +28,7 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
     )
     apply_overlay(cfg, agent, load_overlay(checkpoint.parent / "training.json"))
     universal="universal" in cfg.commands["motion"].scenario_program["jump"]
-    cfg.scene.num_envs = 9*128 if universal and not stand_probe else 128
+    cfg.scene.num_envs = 9*128 if universal and not stand_probe and not wheel_limits else 128
     cfg.seed = 742
     cfg.auto_reset = True
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
@@ -45,6 +45,9 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
                 "pose_levels", [1, 1]
             )
         policy = runner.get_inference_policy(device=env.device)
+        if wheel_limits:
+            from .wheel_eval import compare
+            return compare(wrapper, policy, env, wheel_limits)
         if stand_probe:
             from .universal import evaluate_stand
             return evaluate_stand(wrapper, policy, env)

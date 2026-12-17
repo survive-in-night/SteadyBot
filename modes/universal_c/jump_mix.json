@@ -184,7 +184,7 @@
         "max_yaw_rate_rad_s": 0.40
       },
       "wheel": {
-        "limit_rad_s": 18.0,
+        "limit_rad_s": 24.0,
         "kd": 0.45
       },
       "recovery": {
@@ -228,6 +228,12 @@
       },
       "slip": 0.21,
       "push_n": 0.0,
+      "moving_recovery": {
+        "weight": 1.5,
+        "push_probability": 0.1,
+        "push_torque_nm": 0.45,
+        "push_duration_s": 0.12
+      },
       "effort": 0.01,
       "joint_speed": 0.0003,
       "circle": 0.55,

@@ -159,7 +159,7 @@ def test_wheel_speed_and_roll_feedback(profile, kd):
     command[0, 2::4] = 0.5
     command[0, 3::4] = torch.tensor([0.5, -0.5])
     velocity = torch.zeros_like(command)
-    velocity[0, 2::4] = torch.tensor([8.0, 10.0])
+    velocity[0, 2::4] = .5 * wheel["limit_rad_s"] + torch.tensor([-1., 1.])
     effort = request(term, command, velocity)
     torch.testing.assert_close(effort[0, 2::4], torch.tensor([kd, -kd]))
     assert effort[0, 3] > 0 and effort[0, 7] < 0
@@ -697,3 +697,70 @@ def test_forward_pitch_guard_distinguishes_growth_from_recovery():
     assert credit[0] == credit[1] == credit[7] == 1
     assert 0 < cost[2] == cost[3] < cost[4] < cost[5] == cost[6] == 5
     assert 1 > credit[2] == credit[3] > credit[4] > credit[5] == credit[6] == 0
+
+
+def test_ground_recovery():
+    from steadybot.training.mjlab_pipeline.jump import ground_motion, moving_recovery
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]["universal"]
+    valid = ground_motion(torch.arange(9), torch.ones(9, dtype=torch.bool))
+    assert valid.nonzero().flatten().tolist() == [3, 6, 7, 8]
+    assert not ground_motion(torch.arange(9), torch.zeros_like(valid)).any()
+    # Restoring at constant angle with decreasing forward angular velocity.
+    angle = torch.full((5,), .15)
+    rate = torch.ones(5)
+    torque = torch.tensor([1., -1., 1., 1., 1.])
+    enabled = torch.tensor([True, True, True, False, True])
+    both = torch.tensor([True, True, False, True, True])
+    recover, correcting = moving_recovery(cfg["recovery"], angle, rate*0, angle, rate,
+                                            torque, enabled, both, .02)
+    worsen, _ = moving_recovery(cfg["recovery"], angle, rate, angle, rate*0,
+                                 torque, enabled, both, .02)
+    assert recover[0] > recover[1] > 0
+    assert recover[2] == recover[3] == 0
+    assert (recover + worsen <= 0).all()
+    assert correcting.tolist() == [True, False, False, False, True]
+
+
+def test_recovery_viewer():
+    from steadybot.training.mjlab_pipeline.live_viewer import _motion_recovery
+    import numpy as np
+    assert not _motion_recovery({}, 0)
+    diag = np.zeros((1, 8, 4))
+    diag[0, 2, 0] = 12.
+    html = _motion_recovery(dict(mit_diag=diag, pitch_guard=np.zeros((1, 3)),
+                            motion_recovery=np.array([[.2, .01, 1, 1, 1, 24., .1]])), 0)
+    assert "50%" in html and "Recovery/step +0.01000" in html and "Support L 1 R 1" in html
+
+
+@pytest.mark.parametrize("limit", [18., 24., 28.])
+def test_export_scales_wheels_once(limit):
+    from steadybot.training.mjlab_pipeline.exporter import _with_mit_output
+    cfg = dict(load_overlay(Path("modes/universal_c/training.json"))["actuator"])
+    cfg.update(wheel_velocity={"limit_rad_s": limit, "kd": .45}, dead_zone=0.)
+    mixed, units = _with_mit_output(torch.nn.Identity(), {"actuator_config": cfg, "mit_mode": cfg["mit_mode"]})
+    x = torch.zeros(1, 8)
+    x[0, 2::4] = torch.tensor([1., -.5])
+    assert units == "joint_rad_wheel_rad_s"
+    torch.testing.assert_close(mixed(x)[0, 2::4], x[0, 2::4] * limit)
+
+
+def test_pitch_pulse_exempts_braking_jumps_and_stand():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.jump import pitch_disturbance
+
+    state = SimpleNamespace(
+        age=torch.full((8,), 3.05), phase=torch.zeros(8),
+        task=torch.tensor([7, 8, 7, 4, 5, 0, 3, 6]),
+        xyz=torch.tensor([[.4, 0, .2]]).repeat(8, 1),
+        moving_cfg=dict(push_torque_nm=.45, push_duration_s=.12),
+        mix=SimpleNamespace(goal_task=torch.arange(8) < 3,
+                            distance=torch.tensor([1., 1., .35, 0., 0., 0., 0., 0.])),
+    )
+    at = torch.tensor([3., 3., 3., 3., 3., 3., -1., 2.])
+    heading = torch.zeros(8)
+    heading[1] = torch.pi / 2
+    moment = pitch_disturbance(state, heading, at, torch.ones_like(at))
+    torch.testing.assert_close(moment[:2, 0], torch.tensor([[0., .45, 0.], [-.45, 0., 0.]]))
+    assert not moment[2:].any()

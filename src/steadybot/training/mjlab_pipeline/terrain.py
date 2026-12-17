@@ -136,6 +136,9 @@ def spawn(env, ids, positions):
             r = torch.full_like(r, .70)
             if u["focus"] == "jump_mix":
                 r = torch.where(draws[:, 0] < .5, 0., r)
+        if getattr(env, "wheel_benchmark", False):
+            # Fixed 32 flat and 96 mountain trials, independent of the curriculum.
+            r = torch.where(ids < 32, 0., .70)
         region=torch.where(r<.60,0,torch.where(r<.80,3,2))
         flat=(r<.35)|(r>=.9)
         slippery=r>=.9
@@ -144,7 +147,11 @@ def spawn(env, ids, positions):
         friction[ids,floor,0]=torch.where(slippery,u["slip"],friction[ids,floor,0])
         if not hasattr(env,"push_schedule"):
             env.push_schedule=positions.new_zeros(env.num_envs,3)
-        env.push_schedule[ids]=torch.stack((torch.where((draws[:,1]<.2)&unlocked,2+8*draws[:,2],-1.),draws[:,3]*6.283,draws[:,4]),1)
+        probability = u.get("moving_recovery", {}).get("push_probability", .2)
+        scheduled = (draws[:, 1] < probability) & unlocked
+        env.push_schedule[ids] = torch.stack((
+            torch.where(scheduled, 2 + 8 * draws[:, 2], -1.), draws[:, 3] * 6.283, draws[:, 4]
+        ), 1)
     env.land_region[ids] = region
     counts = env.land_counts
     index = env.land_offsets[region] + (draws[:, 2] * counts[region]).long().minimum(counts[region]-1)

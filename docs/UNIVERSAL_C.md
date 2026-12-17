@@ -63,7 +63,7 @@ python -m steadybot.entrypoints.export_policy Mjlab-FollowPoint-Flat-SteadyBot `
 
 Set `$checkpoint` to a Universal C checkpoint. Export tests three CPU sequences against ONNX Runtime. This does not certify hardware precision or latency. The debug output includes the estimated body velocity in m/s.
 
-Wheel commands are limited to ±18 rad/s with Kp = 0. A simulated unloaded step from 0 to 18 rad/s and back with a fixed chassis gave the following indicative responses. The loop included the nominal drive lag, torque slew, sag, speed envelope and friction. The step is a diagnostic of wheel tracking and does not model ground contact.
+The original Stand profile limits wheel commands to ±18 rad/s with Kp = 0. A simulated unloaded step from 0 to 18 rad/s and back with a fixed chassis gave the following indicative responses. The loop included the nominal drive lag, torque slew, sag, speed envelope and friction. The step is a diagnostic of wheel tracking and does not model ground contact.
 
 | Kd | Peak rad/s | Speed at 0.5 s | Minimum during braking |
 |---:|---:|---:|---:|
@@ -75,7 +75,7 @@ Wheel commands are limited to ±18 rad/s with Kp = 0. A simulated unloaded step 
 | 0.32 | 23.20 | 17.25 | −5.41 |
 | 0.40 | 23.75 | 17.40 | −5.61 |
 
-Universal C uses Kd 0.24. In a separate 120 ms MuJoCo replay from 128 leaning states with fixed setpoints, mean absolute wheel speed error fell from 0.66 rad/s at 0.16 to 0.57 at 0.20 and 0.51 at 0.24. Higher gains improved short-term tracking but increased braking overshoot. This test does not measure learned balance. This limit applies to the command. Actual wheel speed may overshoot. Retune on the measured drive before deployment.
+The original Stand profile uses Kd 0.24. In a separate 120 ms MuJoCo replay from 128 leaning states with fixed setpoints, mean absolute wheel speed error fell from 0.66 rad/s at 0.16 to 0.57 at 0.20 and 0.51 at 0.24. Higher gains improved short-term tracking but increased braking overshoot. This test does not measure learned balance. This limit applies to the command. Actual wheel speed may overshoot. Retune on the measured drive before deployment.
 
 ### Standing recovery
 
@@ -108,7 +108,7 @@ Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once 
 
 ## Mountain ReachPoint and mixed jumps
 
-Both profiles use wheel velocity control with Kp = 0, Kd = 0.45 and an 18 rad/s speed limit. The leg gains are unchanged.
+Both profiles use wheel velocity control with Kp = 0, Kd = 0.45 and a 24 rad/s command limit. The leg gains are unchanged.
 
 After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and the same `reach_flat_training.json` PPO settings. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
@@ -191,3 +191,56 @@ to switch back to the original Triton kernels without converting checkpoints.
 ```powershell
 python tests/benchmark_universal_cuda.py path/to/model_2100.pt --st
 ```
+
+### Moving balance and wheel trials
+
+Mountain ReachPoint and grounded Jump Mix driving use
+`jump.universal.moving_recovery`. Risk combines pitch beyond the deadband
+with up to 100 ms of predicted outward motion. The signed change rewards
+reductions only with support from both wheels. Corrective torque earns full
+credit, other improvements earn partial credit and rising risk costs the
+full amount. A closed rocking cycle cannot produce a net bonus.
+
+Ten percent of episodes schedule a forward pitch disturbance between 2 and
+10 seconds. The 120 ms pulse peaks at 0.45 Nm and is suppressed during jumps,
+stationary commands, target braking within 0.7 m and evaluation. Viser shows
+command use relative to the speed limit, torque saturation, support,
+pitch rate, predicted risk angle and the recovery reward per step.
+
+Run the matched evaluation from the repository root with a mountain checkpoint.
+
+```powershell
+python -m steadybot.training.mjlab_pipeline.wheel_eval $checkpoint wheels.json 18 24 28
+```
+
+Seed 742 fixes 32 flat and 96 mountain starts. Each trial ends at its first
+reset or 45 seconds. The report hashes poses, velocities and goals. Recovery
+time measures excursions above 12 degrees forward until pitch drops below
+5 degrees with both wheels supported. Rolling mismatch estimates slip from
+wheel-center displacement and encoder speed. It also includes suspension and
+sampling effects. ONNX outputs at indices 2 and 6 are already scaled in rad/s.
+Do not multiply by the wheel command limit a second time.
+
+To repeat a single matched comparison at a scheduled checkpoint, set
+`STEADYBOT_WHEEL_CHECKPOINT` to its iteration and `STEADYBOT_WHEEL_BASELINE`
+to a single-limit report for the same speed. The probe runs in a separate
+process between updates and writes its results under `evaluations/`.
+
+#### Matched sweep at model 2675
+
+The frozen policy was evaluated before retraining with moving recovery.
+All three runs used Kd 0.45, the same checkpoint and the same SHA-256 digest
+of initial poses, velocities and targets
+(`497f28d80c39f2115bbb40159c75bbb66e437df3fec706229eaeb2975996a356`).
+
+| Limit (rad/s) | Falls / 128 | Holds / 128 | Mean peak pitch | Max pitch | Recovery time (count) | XY speed | Torque saturation | Rolling mismatch |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 18 | 58 | 62 | 23.71° | 55.53° | 1.98 s (22) | 0.412 m/s | 0.26% | 0.023 m/s |
+| 24 | 51 | 66 | 19.63° | 56.00° | 2.82 s (21) | 0.393 m/s | 0.62% | 0.030 m/s |
+| 28 | 52 | 63 | 17.61° | 56.15° | 1.85 s (40) | 0.381 m/s | 1.09% | 0.038 m/s |
+
+All falls occurred among the 96 mountain starts. The 24 rad/s limit minimized
+falls while preserving the baseline hold rate within two percentage points.
+The one-fall margin over 28 rad/s is small. Recovery means only cover completed
+recoveries and can include multiple events per trial. These data describe the
+simulated command range for this policy and do not establish a hardware rating.

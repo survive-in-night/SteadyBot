@@ -36,17 +36,17 @@ def _with_mit_output(base, infos):
     wheel=cfg.get("wheel_velocity")
     if wheel:
         rows.append(rows[3])
-    limits = cfg["torque_limits_nm"]
 
     class MixedPolicy(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.base = base
             for index, key in enumerate(("negative", "positive")):
-                values = [abs(row[index]) if row[2] else limits[i] for i, row in enumerate(rows)]
-                if wheel:
-                    values[2]=values[6]=wheel["limit_rad_s"]
-                else:
+                # Velocity outputs use the checkpoint command range on both wheels.
+                values = [abs(row[index]) if row[2] else (
+                    wheel["limit_rad_s"] if wheel else cfg["torque_limits_nm"][i]
+                ) for i, row in enumerate(rows)]
+                if not wheel:
                     values.append(0.)
                 self.register_buffer(key, torch.tensor(values, dtype=torch.float32))
 
@@ -250,6 +250,9 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         from .precision import ExportTanh
         for block in actor.blocks:
             block.export_precision = True
+        if universal:
+            for block in actor.blocks:
+                block.norm.export_precision = block.ff[0].export_precision = True
         for layer in actor.mlp:
             if isinstance(layer, torch.nn.Tanh):
                 layer.__class__ = ExportTanh
@@ -319,6 +322,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         manifest.update(sensor_profile="universal_60",action_order=list(OBSERVED_JOINT_NAMES),
             output_units=["rad","rad","rad/s","rad"]*2,control_period_s=.02,
             velocity_estimation=info["velocity_estimation"],wheel=info["actuator_config"]["wheel_velocity"],
+            wheel_command_indices=[2, 6], wheel_command_scaling="already_scaled_rad_s",
             velocity_output="body_velocity_m_s" if include_velocity else None)
     elif options:
         manifest.pop("previous_applied_action", None)
