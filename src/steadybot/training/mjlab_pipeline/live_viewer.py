@@ -891,6 +891,11 @@ class ViserLiveViewer:
             f"completed episode mean: {float(frame['completed_mean'][0]):.3f}"
         )
         signals = _reach_conditions(frame, selected)
+        if "pitch_guard" in frame:
+            sine, penalty, fraction = frame["pitch_guard"][selected]
+            pitch = np.degrees(np.arcsin(np.clip(sine, -1, 1)))
+            signals += (f"<p>Pitch (+ forward) {pitch:+.1f}° | Motion credit {fraction:.0%}<br>"
+                        f"Forward penalty/step {penalty:+.5f} (included in pitch)</p>")
         if "slope_alignment" in frame:
             slope, tilt, penalty = frame["slope_alignment"][selected]
             angle, error = np.degrees(np.arccos(np.clip([slope, tilt], -1, 1)))

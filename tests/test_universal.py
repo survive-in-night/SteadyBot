@@ -680,3 +680,20 @@ def test_slope_penalty_keeps_the_body_horizontal():
     grades = torch.deg2rad(torch.tensor([5., 10., 30.])).cos()
     costs = slope_level_cost(tilt[1].expand(3), grades, enabled, cfg)
     assert 0 < costs[0] < costs[1] == costs[2]
+
+
+def test_forward_pitch_guard_distinguishes_growth_from_recovery():
+    from steadybot.training.mjlab_pipeline.jump import forward_pitch_guard
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]["universal"]["forward_pitch"]
+    angles = torch.deg2rad(torch.tensor([-25., 4., 10., 10., 10., 20., 45., 45.]))
+    zero = torch.zeros_like(angles)
+    gravity = torch.stack((angles.sin(), zero, -angles.cos()), 1)
+    omega = torch.zeros_like(gravity)
+    omega[:, 1] = torch.tensor([0., 2., -1., 0., 1., 0., -3., 1.])
+    cost, credit = forward_pitch_guard(gravity, omega, torch.arange(8) != 7, cfg)
+    assert cost[0] == cost[1] == cost[7] == 0
+    assert credit[0] == credit[1] == credit[7] == 1
+    assert 0 < cost[2] == cost[3] < cost[4] < cost[5] == cost[6] == 5
+    assert 1 > credit[2] == credit[3] > credit[4] > credit[5] == credit[6] == 0

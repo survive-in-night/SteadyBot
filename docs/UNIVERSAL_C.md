@@ -118,6 +118,17 @@ Mountain ReachPoint and Jump Mix use four height samples 0.15 m from the wheel m
 
 The extra penalty in the level reward has a 3° deadband and reaches full weight on slopes of 10° or more. At full weight its rate is `min(3, 24 × max(0, cos(3°) − cos(body tilt from horizontal)))` points per second. It is disabled on flat ground, during jump commands and without wheel support. Tune `jump.universal.slope_alignment` in each profile. Viser shows slope, body tilt from horizontal and the extra penalty per control step.
 
+### Forward pitch during ground tasks
+
+Mountain ReachPoint and Jump Mix use `jump.universal.forward_pitch` to discourage
+accelerating into a fall. The extra cost starts above 5° nose-down from horizontal.
+The risk estimate blends in up to 0.1 s of increasing pitch, using the derivative
+of body-frame gravity. Recovering robots pay only for their current lean.
+At full risk (20° or earlier during a growing lean), the extra cost reaches
+5 points/s and the positive drive and approach terms fade to zero.
+Jump commands and flight are exempt. Viser displays signed pitch, remaining
+motion credit and the added cost, already included in the pitch penalty.
+
 ### Mixed stage
 
 For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json`. FollowPoint is part of this mix. Each episode independently samples flat or mountainous ground with equal probability. ReachPoint uses the matching surface radius. FollowPoint retains 0.25 m on both surfaces.

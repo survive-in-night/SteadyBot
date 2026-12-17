@@ -220,6 +220,12 @@
         "mount_rad": 0.015
       },
       "terrain_seed": 42,
+      "forward_pitch": {
+        "start_deg": 5.0,
+        "limit_deg": 20.0,
+        "lookahead_s": 0.1,
+        "max_cost": 5.0
+      },
       "slope_alignment": {
         "probe_m": 0.15,
         "deadband_deg": 3.0,

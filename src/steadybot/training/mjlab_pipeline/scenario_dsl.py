@@ -293,6 +293,15 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 value = u.get(key, 0)
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ScenarioValidationError(f"Invalid ReachPoint reward {key}")
+            if "forward_pitch" in u:
+                pitch = u["forward_pitch"]
+                if (not isinstance(pitch, dict)
+                        or set(pitch) != {"start_deg", "limit_deg", "lookahead_s", "max_cost"}
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
+                               for v in pitch.values())
+                        or not pitch["start_deg"] < pitch["limit_deg"] < 90
+                        or pitch["lookahead_s"] > 1):
+                    raise ScenarioValidationError("Invalid forward pitch penalty")
             if "slope_alignment" in u:
                 slope = u["slope_alignment"]
                 if (not isinstance(slope, dict)

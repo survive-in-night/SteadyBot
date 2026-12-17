@@ -450,6 +450,11 @@ class LiveTrainingBridge:
         if hasattr(self.env, "jump"):
             jump = self.env.jump
             if "universal" in jump.cfg:
+                if jump.forward_cfg:
+                    fields["pitch_guard"] = torch.stack((
+                        jump.pitch_sine[ids], -jump.forward_cost[ids] * self.env.step_dt,
+                        jump.mix.motion_credit[ids]
+                    ), 1)
                 if jump.slope_cfg:
                     fields["slope_alignment"] = torch.stack((
                         jump.slope_cos[ids], jump.tilt_cosine[ids], -jump.slope_cost[ids] * self.env.step_dt

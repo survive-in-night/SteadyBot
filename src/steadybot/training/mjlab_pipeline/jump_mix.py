@@ -106,6 +106,7 @@ class Exercises:
     def __init__(self, j):
         zero = torch.zeros_like(j.age)
         self.cfg = j.cfg["mix"]
+        self.motion_credit = torch.ones_like(zero)
         self.radius = torch.full_like(zero, self.cfg["radius_m"])
         self.mountain_radius = j.cfg.get("universal", {}).get("mountain_reach_radius_m")
         self.route = zero.new_zeros((len(zero), 9))
@@ -337,12 +338,15 @@ class Exercises:
         self.stopped = torch.where((along < 0.05) & ~inside, self.stopped + dt, 0.0)
         w = j.w
         reach_reward = (
-            w["entry"] * entry - w["exit"] * exit_zone + w["approach"] * progress
+            w["entry"] * entry - w["exit"] * exit_zone + w["approach"] * progress * self.motion_credit
         ) / dt
         reach_reward += w["zone"] * inside - w["stall"] * (self.stopped > 1)
+        # Gate only positive approach credit. Retreat and exit costs stay intact.
+        approach = along.clamp(-1, 1)
+        approach = torch.where(approach > 0, approach * self.motion_credit, approach)
         follow_reward = w["follow_near"] * torch.exp(
             -(self.distance / 0.5).square()
-        ) + w["approach"] * along.clamp(-1, 1) * (~inside)
+        ) + w["approach"] * approach * (~inside)
         if u:=j.cfg.get("universal"):
             near=self.distance<=.7
             brake = (self.hold_speed - j.xy_speed).clamp(-1, .1)
@@ -366,9 +370,9 @@ class Exercises:
                 u.get("hold_reset", 0) + u.get("hold_reset_per_s", 0) * previous_hold
             )
             reach_reward += self.hold_bonus - self.reset_cost / dt + u["brake"] * near * brake
-            reach_reward+=u["return_gain"]*self.entered*~inside*along.clamp(-1,1)
+            reach_reward+=u["return_gain"]*self.entered*~inside*approach
             reach_reward-=u["circle"]*~inside*(j.xy_speed-along.abs()).relu()
-            follow_reward-=w["approach"]*along.clamp(0,1)*~inside*near
+            follow_reward-=w["approach"]*approach.relu()*~inside*near
         self.finished = self.goal_task & (
             fall | (j.age >= self.end) | (reach & (self.hold >= 2 - 1e-5))
         )
@@ -430,7 +434,7 @@ class Exercises:
         self.last_error = err.abs()
         # Total positive budget before events is six points per second.
         standing = credit * stationary * h
-        drive = credit * moving
+        drive = credit * moving * self.motion_credit
         j.terms["height"] = (
             w["height"] * standing * both
             + w["drive_height"] * h * quality * drive * both

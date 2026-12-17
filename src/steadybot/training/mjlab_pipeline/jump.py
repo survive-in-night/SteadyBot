@@ -156,6 +156,21 @@ def configure(cfg, agent):
     }
 
 
+def forward_pitch_guard(gravity, omega, enabled, cfg):
+    """Anticipate a growing nose-down lean while leaving recovery unpenalized by rate."""
+    start = math.sin(math.radians(cfg["start_deg"]))
+    limit = math.sin(math.radians(cfg["limit_deg"]))
+    # The body-frame gravity derivative is -omega cross gravity.
+    pitch = gravity[:, 0]
+    growing = (omega[:, 2] * gravity[:, 1] - omega[:, 1] * gravity[:, 2]).relu()
+    predicted = pitch + cfg["lookahead_s"] * growing
+    # Fade prediction in just above the deadband to allow short balancing moves.
+    excess = ((pitch - start) / (limit - start)).clamp(0, 1)
+    risk = ((predicted - start) / (limit - start)).clamp(0, 1)
+    risk = (excess + (risk - excess) * (4 * excess).clamp_max(1)) * enabled
+    return cfg["max_cost"] * risk.square(), 1 - risk.square() * (3 - 2 * risk)
+
+
 def balance_recovery(cfg, pitch, rate, prev_pitch, prev_rate, wheel_torque, valid, both, dt):
     """Signed change in pitch risk. Inputs are sin(pitch) and local gyro Y."""
     # A common wheel torque toward the lean can catch the body. Opposite
@@ -215,6 +230,9 @@ class Jump:
         self.keys = reward_keys(cfg)
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
+        self.forward_cfg = cfg.get("universal", {}).get("forward_pitch")
+        self.forward_cost = torch.zeros_like(zero)
+        self.pitch_sine = torch.zeros_like(zero)
         self.slope_cfg = cfg.get("universal", {}).get("slope_alignment")
         if self.slope_cfg:
             self.slope_offsets = zero.new_tensor([[1, 0], [0, 1], [-1, 0], [0, -1]]) * self.slope_cfg["probe_m"]
@@ -668,6 +686,12 @@ class Jump:
         self.pitch_cost = (
             torch.where(stationary, w["stand_pitch"], 2.0) * gravity[:, 0].square()
         )
+        if self.forward_cfg:
+            self.pitch_sine = gravity[:, 0]
+            self.forward_cost, self.mix.motion_credit = forward_pitch_guard(
+                gravity, d.root_link_ang_vel_b, posture & ~fall, self.forward_cfg
+            )
+            self.pitch_cost = self.pitch_cost + self.forward_cost
         self.roll_cost.masked_fill_(fall, 0.0)
         self.pitch_cost.masked_fill_(fall, 0.0)
         wobble = (self.vz.abs() / 0.3).square().clamp_max(1)
