@@ -215,6 +215,11 @@ class Jump:
         self.keys = reward_keys(cfg)
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
+        self.slope_cfg = cfg.get("universal", {}).get("slope_alignment")
+        if self.slope_cfg:
+            self.slope_offsets = zero.new_tensor([[1, 0], [0, 1], [-1, 0], [0, -1]]) * self.slope_cfg["probe_m"]
+            self.slope_cos = torch.ones_like(zero)
+            self.slope_cost = torch.zeros_like(zero)
         self.recovery = cfg.get("universal", {}).get("recovery")
         if self.recovery:
             self.buffers.extend(["prev_pitch", "prev_rate"])
@@ -721,6 +726,16 @@ class Jump:
                 velocity,
                 blend,
             )
+        if self.slope_cfg:
+            from .universal import slope_cosine, slope_level_cost
+
+            self.slope_cos = slope_cosine(
+                env, sim.geom_xpos[:, self.wheels, :2].mean(1), self.slope_offsets
+            )
+            self.slope_cost = slope_level_cost(
+                self.tilt_cosine, self.slope_cos, self.support.any(1) & posture & ~fall, self.slope_cfg
+            )
+            self.terms["level"] = self.terms["level"] - self.slope_cost
         if g is not None:
             # Progress is paid once per attempt. Flight credit is bounded by
             # time and withheld until both wheels have cleared the floor.

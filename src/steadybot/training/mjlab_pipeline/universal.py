@@ -1,5 +1,6 @@
 """Universal C curriculum and hardware observation boundary."""
 
+import math
 import torch
 from .jump_residual import AssistedSkills
 from .velocity import body_velocity
@@ -238,6 +239,22 @@ def ground(env, xy):
         + h[i + 1] * (a - b).relu()
         + h[i + N] * (b - a).relu()
     )
+
+
+def slope_cosine(env, center, offsets):
+    """Estimate steepness from the wheel footprint, independent of body yaw."""
+    heights = ground(env, center[:, None, :] + offsets)
+    gradient = (heights[:, :2] - heights[:, 2:]) / (2 * offsets[0, 0])
+    return torch.rsqrt(1 + gradient.square().sum(1))
+
+
+def slope_level_cost(tilt_cos, slope_cos, enabled, cfg):
+    """Gravity defines level. Terrain steepness only scales the penalty."""
+    full = 1 - math.cos(math.radians(cfg["full_slope_deg"]))
+    strength = ((1 - slope_cos) / full).clamp(0, 1)
+    limit = math.cos(math.radians(cfg["deadband_deg"]))
+    cost = 2 * cfg["weight"] * (limit - tilt_cos).relu()
+    return cost.clamp_max(cfg["cap"]) * strength * enabled
 
 
 @torch.inference_mode()

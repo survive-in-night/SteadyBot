@@ -653,3 +653,30 @@ def test_reach_hold_quality_and_single_interruption():
     assert ((second[0] - first[0]) * .02).item() == pytest.approx(1.6)
     assert second[0].item() == pytest.approx(cfg["weights"]["zone"] + .1*cfg["universal"]["brake"])
     assert ((second[2] - first[2]) * .02).item() == pytest.approx(1.6 + cfg["weights"]["exit"])
+
+
+def test_slope_penalty_keeps_the_body_horizontal():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    from steadybot.training.mjlab_pipeline.terrain import N, STEP
+    from steadybot.training.mjlab_pipeline.universal import slope_cosine, slope_level_cost
+
+    cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]["universal"]["slope_alignment"]
+    offsets = torch.tensor([[1., 0], [0, 1], [-1, 0], [0, -1]]) * cfg["probe_m"]
+    angle = torch.deg2rad(torch.tensor(30.))
+    plane = (torch.arange(N) - N // 2) * STEP * angle.tan()
+    origins = torch.tensor([[0., 0, 0], [10., -7, 0], [-4., 4, 0]])
+    env = SimpleNamespace(ground_grid=plane.repeat(N), scene=SimpleNamespace(env_origins=origins))
+    slope = slope_cosine(env, origins[:, :2], offsets)
+    torch.testing.assert_close(slope, angle.cos().expand(3), atol=2e-5, rtol=0)
+    enabled = torch.ones(3, dtype=torch.bool)
+    # A horizontal chassis is best even on a 30-degree incline.
+    tilt = torch.deg2rad(torch.tensor([0., 10., 30.])).cos()
+    cost = slope_level_cost(tilt, slope, enabled, cfg)
+    assert 0 == cost[0] < cost[1] < cost[2] == cfg["cap"]
+    assert not slope_level_cost(tilt, slope, ~enabled, cfg).any()
+    assert not slope_level_cost(tilt, torch.ones_like(slope), enabled, cfg).any()
+    assert not slope_level_cost(torch.full_like(tilt, .999), slope, enabled, cfg).any()
+    grades = torch.deg2rad(torch.tensor([5., 10., 30.])).cos()
+    costs = slope_level_cost(tilt[1].expand(3), grades, enabled, cfg)
+    assert 0 < costs[0] < costs[1] == costs[2]

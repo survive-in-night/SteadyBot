@@ -112,6 +112,14 @@ Both profiles use wheel velocity control with Kp = 0, Kd = 0.45 and an 18 rad/s 
 
 After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and the same `reach_flat_training.json` PPO settings. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
+### Slope alignment
+
+Mountain ReachPoint and Jump Mix use four height samples 0.15 m from the wheel midpoint to estimate the local ground plane. Gravity defines the horizontal reference for roll, pitch, hold checks and falls on every surface. The slope only scales the additional penalty for tilting away from horizontal. The actor receives no additional terrain inputs.
+
+The extra penalty in the level reward has a 3° deadband and reaches full weight on slopes of 10° or more. At full weight its rate is `min(3, 24 × max(0, cos(3°) − cos(body tilt from horizontal)))` points per second. It is disabled on flat ground, during jump commands and without wheel support. Tune `jump.universal.slope_alignment` in each profile. Viser shows slope, body tilt from horizontal and the extra penalty per control step.
+
+### Mixed stage
+
 For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json`. FollowPoint is part of this mix. Each episode independently samples flat or mountainous ground with equal probability. ReachPoint uses the matching surface radius. FollowPoint retains 0.25 m on both surfaces.
 
 | Task | Starts |

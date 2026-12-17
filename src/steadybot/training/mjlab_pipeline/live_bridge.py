@@ -450,6 +450,10 @@ class LiveTrainingBridge:
         if hasattr(self.env, "jump"):
             jump = self.env.jump
             if "universal" in jump.cfg:
+                if jump.slope_cfg:
+                    fields["slope_alignment"] = torch.stack((
+                        jump.slope_cos[ids], jump.tilt_cosine[ids], -jump.slope_cost[ids] * self.env.step_dt
+                    ), 1)
                 if jump.skills.focus:
                     fields[jump.skills.focus] = jump.age.new_ones(1)
                     if jump.skills.focus in ("reach_flat", "reach_terrain", "jump_mix"):

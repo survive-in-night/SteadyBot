@@ -293,6 +293,16 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 value = u.get(key, 0)
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ScenarioValidationError(f"Invalid ReachPoint reward {key}")
+            if "slope_alignment" in u:
+                slope = u["slope_alignment"]
+                if (not isinstance(slope, dict)
+                        or set(slope) != {"probe_m", "deadband_deg", "full_slope_deg", "weight", "cap"}
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
+                               for v in slope.values())
+                        or not 0 < slope["probe_m"] <= 1
+                        or not 0 < slope["full_slope_deg"] < 90
+                        or slope["deadband_deg"] >= 90):
+                    raise ScenarioValidationError("Invalid slope alignment settings")
             if "mountain_reach_radius_m" in u:
                 radius = u["mountain_reach_radius_m"]
                 if u.get("focus") != "jump_mix" or type(radius) not in (int, float) or not 0 < radius < 1.5:

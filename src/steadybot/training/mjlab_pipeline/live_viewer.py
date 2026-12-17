@@ -76,7 +76,7 @@ def _reach_conditions(frame, i):
         ("XY speed", f"{speed:.3f} / {speed_limit:.3f} m/s", speed_ok),
         ("Yaw rate", f"{yaw_text}≤ {yaw_limit:.3f} rad/s", yaw_ok),
         ("Support", f"L {int(j[44])} · R {int(j[45])}", support),
-        ("Tilt", f"{math.degrees(math.acos(np.clip(j[43], -1, 1))):.1f}° &lt; 19.95°", upright),
+        ("Tilt from horizontal", f"{math.degrees(math.acos(np.clip(j[43], -1, 1))):.1f}° &lt; 19.95°", upright),
         ("Vertical speed", f"{abs(j[7]):.3f} &lt; 0.180 m/s", vertical),
     ]
     settled = stable >= settle_s - 1e-5 if stable is not None else (
@@ -891,6 +891,11 @@ class ViserLiveViewer:
             f"completed episode mean: {float(frame['completed_mean'][0]):.3f}"
         )
         signals = _reach_conditions(frame, selected)
+        if "slope_alignment" in frame:
+            slope, tilt, penalty = frame["slope_alignment"][selected]
+            angle, error = np.degrees(np.arccos(np.clip([slope, tilt], -1, 1)))
+            signals += (f"<p>Ground slope {angle:.1f}° | Tilt from horizontal {error:.1f}°<br>"
+                        f"Slope penalty/step {penalty:+.5f}</p>")
         if "requested_action" in frame:
             signals += (f"<p>Tilt {frame['tilt_deg'][selected]:.1f} deg | Height {frame['base_height'][selected]:.3f} m</p>"
                        f"<p>Requested {np.round(frame['requested_action'][selected],2)}<br>"
