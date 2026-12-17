@@ -178,6 +178,7 @@
     },
     "universal": {
       "focus": "reach_flat",
+      "body_height_reward": "posture",
       "reach_hold": {
         "max_xy_speed_m_s": 0.20,
         "max_yaw_rate_rad_s": 0.40

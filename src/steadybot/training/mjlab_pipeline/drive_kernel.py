@@ -43,6 +43,7 @@ def drive(
     normalized: wp.array2d(dtype=float),
     voltage: float, params: wp.array2d(dtype=float), gains: wp.array2d(dtype=float),
     diagnostic: wp.array3d(dtype=float), leg_kd: wp.array(dtype=float), push_gain: wp.array(dtype=float),
+    trials: wp.array2d(dtype=float),
 ):
     world, motor = wp.tid()
     # Joint order in MuJoCo and command slots in the eight-output policy can differ.
@@ -53,23 +54,34 @@ def drive(
     maximum = limits[0, motor]
     command = commands[index, world, slot]
     requested = command * maximum
+    slew_rate = slew
     # Zero voltage denotes the original direct-torque path, with no MIT buffers.
     if voltage > 0.0:
         q = position[world, joint]
         goal = command * wp.where(command < 0.0, -params[motor, 0], params[motor, 1])
         diagnostic[world, motor, 0] = goal
         diagnostic[world, motor, 1] = q
-        if params[motor, 2] > 0.0:
-            kp = params[motor, 2]
-            kd = params[motor, 3]
+        kp = params[motor, 2]
+        kd = params[motor, 3]
+        # Only the matched evaluation supplies per-world overrides.
+        if trials.shape[0] > 0:
+            slew_rate = trials[world, 4]
+            if motor == 2 or motor == 6:
+                kd = trials[world, 0]
+            elif motor == 3 or motor == 7:
+                kp = trials[world, 3]
+            else:
+                kp = trials[world, 1]
+                kd = trials[world, 2]
+        if kp > 0.0:
             if motor != 3 and leg_kd[world] > 0.0:
                 kd = leg_kd[world]
                 kp *= push_gain[world]
             requested = (kp * gains[world, 0] * (goal - q)
                          - kd * gains[world, 1] * speed)
-        elif params[motor,3] > 0.0:
+        elif kd > 0.0:
             diagnostic[world,motor,1] = speed
-            requested = params[motor,3] * gains[world,1] * (goal-speed)
+            requested = kd * gains[world,1] * (goal-speed)
     envelope = wp.clamp(1.0 - wp.abs(speed) / speeds[0, motor], 0.0, 1.0)
     sag = wp.clamp(battery[world, 0] * wp.where(voltage > 0.0, voltage, 1.0) - sag_factor * wp.abs(requested) / maximum, 0.0, 1.2)
     limit = maximum * envelope * sag * strength[world, 0] * thermal[world, 0]
@@ -94,7 +106,7 @@ def drive(
         target = 0.0
     alpha = 1.0 - wp.exp((-dt / response_time) / response[world, 0])
     torque = applied[world, motor]
-    torque += wp.clamp(alpha * (target - torque), -slew * dt, slew * dt)
+    torque += wp.clamp(alpha * (target - torque), -slew_rate * dt, slew_rate * dt)
     if voltage > 0.0:
         torque = wp.clamp(torque, -limit, limit)
     applied[world, motor] = torque
@@ -124,6 +136,7 @@ def apply_drive(term):
         cfg.backlash_rad, term._env.physics_dt, cfg.response_time_s, cfg.max_slew_nm_s,
         cfg.coulomb_friction_nm, cfg.stribeck_friction_nm, cfg.stribeck_speed_rad_s,
         cfg.viscous_friction_nm_s_rad, *arrays[10:],
-        cfg.mit_mode["voltage_v"] / 24. if cfg.mit_mode else 0., *term._mit_arrays],
+        cfg.mit_mode["voltage_v"] / 24. if cfg.mit_mode else 0., *term._mit_arrays,
+        getattr(term, 'mit_trials', None)],
         stream=wp.stream_from_torch(torch.cuda.current_stream(term.device)))
     term._entity.set_joint_effort_target(term._delivered_torque, joint_ids=term._target_ids)

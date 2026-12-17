@@ -108,9 +108,9 @@ Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once 
 
 ## Mountain ReachPoint and mixed jumps
 
-Both profiles use wheel velocity control with Kp = 0, Kd = 0.45 and a 24 rad/s command limit. The leg gains are unchanged.
+Both profiles use wheel velocity control with Kp = 0, Kd = 0.65 and a 24 rad/s command limit. Use `terrain_training.json` for both. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s.
 
-After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and the same `reach_flat_training.json` PPO settings. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
+After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
 ### Slope alignment
 
@@ -121,11 +121,11 @@ The extra penalty in the level reward has a 3° deadband and reaches full weight
 ### Forward pitch during ground tasks
 
 Mountain ReachPoint and Jump Mix use `jump.universal.forward_pitch` to discourage
-accelerating into a fall. The extra cost starts above 5° nose-down from horizontal.
+accelerating into a fall. The extra cost starts above 3° nose-down from horizontal.
 The risk estimate blends in up to 0.1 s of increasing pitch, using the derivative
 of body-frame gravity. Recovering robots pay only for their current lean.
-At full risk (20° or earlier during a growing lean), the extra cost reaches
-5 points/s and the positive drive and approach terms fade to zero.
+At full risk (16° or earlier during a growing lean), the extra cost reaches
+7.5 points/s and the positive drive and approach terms fade to zero.
 Jump commands and flight are exempt. Viser displays signed pitch, remaining
 motion credit and the added cost, already included in the pitch penalty.
 
@@ -260,3 +260,54 @@ Positive recovery requires both wheels supported and decreasing total tilt.
 Jump commands and active jump phases are exempt. Viser shows the signed
 step reward, its subtotal before recovery, and the episode total separately.
 The charts continue to show accumulated reward per group.
+
+### Body height during travel
+
+Flat and mountain ReachPoint and Jump Mix use `jump.universal.body_height_reward`
+set to `posture`. Only stand, crouch and extension track body height for reward.
+Driving, braking, reaching and following keep their support and balance credit
+regardless of height. Jump preparation, apex and landing still use their own
+criteria, as does fall detection. Older profiles default to `all`.
+
+### Matched MIT controller trials
+
+Run the sweep on the original ReachPoint Terrain checkpoint with a 24 rad/s
+wheel command limit. The benchmark varies wheel Kd, the hip/knee gain pair,
+roll Kp and torque slew. Roll Kd stays at 0.25.
+
+```powershell
+python -m steadybot.training.mjlab_pipeline.mit_eval $checkpoint mit.json
+```
+
+[All 81 combinations on model 2700](mit_2700.csv) use seed 742 and the same
+128 first episodes per controller. The first 32 starts are flat and the other
+96 mountainous. Each group shares the same initial physical state, target,
+hardware randomization and sensor noise sequence. The policy runs without
+assistance. The outcomes column lists holds (H), falls (F) and other endings
+(-) in start order. Pitch is the mean of per-episode peak forward angles in
+degrees before termination. Speed is in m/s and wheel MAE in rad/s. Limit
+columns measure the fraction of drive samples exceeding available torque.
+Missing support counts steps with at least one wheel unsupported.
+
+Keep controllers within two percentage points of the baseline hold rate or
+better. Minimize falls, breaking ties by more holds, lower mean peak pitch,
+then less wheel torque saturation. This is a simulation tuning set. Validate
+on independent routes before drawing conclusions about generalization.
+
+| Wheel Kd | Roll Kp | Slew (Nm/s) | Holds / 128 | Falls / 128 | Mean peak pitch |
+|---:|---:|---:|---:|---:|---:|
+| 0.45 | 8 | 20 | 64 | 48 | 18.67° |
+| 0.65 | 8 | 20 | 63 | 49 | 18.25° |
+| 0.45 | 12 | 30 | 67 | 44 | 17.14° |
+| 0.45 | 12 | 40 | 71 | 48 | 18.00° |
+| **0.65** | **12** | **40** | **70** | **44** | **18.21°** |
+
+These rows retain hip and knee Kp 12 and Kd 0.4. The selected combination
+improved mountain holds from 34 to 38 out of 96. Six previous falls were
+avoided and two new falls occurred. Wheel torque saturation increased from
+0.41% to 0.78%. The sweep tested ground driving only.
+
+For the first full resume across different leg gains, set
+`$env:STEADYBOT_RETUNE_MIT = "1"` in the launching PowerShell session.
+Universal C still checks the saved motor constants, supply, morphology
+and observation layout. Ordinary resumes keep strict gain matching.

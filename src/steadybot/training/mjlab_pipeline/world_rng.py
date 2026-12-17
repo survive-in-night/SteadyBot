@@ -25,6 +25,8 @@ def _unit_samples(
 ) -> torch.Tensor:
     """Deterministic independent samples without CPU generators or synchronization."""
     ids = world_ids.to(device=env.device, dtype=torch.int64)
+    if getattr(env, "paired_trials", 0):
+        ids = ids.remainder(env.paired_trials)
     ctr = counters.to(device=env.device, dtype=torch.int64)
     if ids.is_cuda and not shape and isinstance(stream, int) and ids.numel() and ids.shape == ctr.shape and ids.ndim == 1:
         result = torch.empty_like(ids, dtype=torch.float32)

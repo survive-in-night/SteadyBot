@@ -106,6 +106,7 @@ class Exercises:
     def __init__(self, j):
         zero = torch.zeros_like(j.age)
         self.cfg = j.cfg["mix"]
+        self.height_mode = j.cfg.get("universal", {}).get("body_height_reward", "all")
         self.motion_credit = torch.ones_like(zero)
         self.tilt_credit = torch.ones_like(zero)
         self.radius = torch.full_like(zero, self.cfg["radius_m"])
@@ -430,6 +431,11 @@ class Exercises:
         self.tracked.masked_fill_(self.speed_hold >= 1 - 1e-5, 1.0)
         h = height_score(err, w)
         self.match = torch.where(moving, quality, h)
+        # Keep the physical measurement for diagnostics. A disabled height
+        # objective must not discount support, attitude or stopping either.
+        if self.height_mode != "all":
+            self.ignore_height = (j.task >= DRIVE) if self.height_mode == "posture" else torch.ones_like(stationary)
+            h = h.masked_fill(self.ignore_height, 1.)
         # A change in the reference must not generate a progress impulse.
         valid = (blend >= 1) & (j.slot_age >= 0.6 + dt) & stationary
         improvement = (self.last_error - err.abs()) * valid

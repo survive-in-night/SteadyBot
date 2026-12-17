@@ -293,6 +293,8 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 value = u.get(key, 0)
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ScenarioValidationError(f"Invalid ReachPoint reward {key}")
+            if u.get("body_height_reward", "all") not in ("all", "posture", "off"):
+                raise ScenarioValidationError("Invalid body height reward mode")
             if "tilt_credit" in u:
                 curve = u["tilt_credit"]
                 if ("moving_recovery" not in u or not isinstance(curve, list) or len(curve) < 2

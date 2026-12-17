@@ -194,3 +194,99 @@ def test_jump_push_gain_scales_legs_only_under_load(device):
     torch.testing.assert_close(t.mit_diag[:, 3, 2], t.mit_diag[0, 3, 2].expand(5))
     Action.reset(t, torch.tensor([1], device=device))
     assert t.mit_push_gain[1] == 1
+
+
+def test_mit_sweep_and_transfer():
+    from copy import deepcopy
+    from steadybot.training.mjlab_pipeline.mit import same_motor_hardware
+    from steadybot.training.mjlab_pipeline.mit_eval import BASE, choose, grid
+
+    profiles = grid()
+    assert profiles[0] == BASE and len(set(profiles)) == 81
+    old = profile()
+    new = deepcopy(old)
+    new["hip"]["kp"] += 3
+    new["knee"]["kd"] += .1
+    assert same_motor_hardware(old, new)
+    new["wheel"]["kt_nm_a"] *= 1.1
+    assert not same_motor_hardware(old, new)
+
+    def report(idx, falls, holds):
+        return dict(params=profiles[idx], starts="a", falls=falls, holds=holds,
+                    peak_pitch=20, wheel_limit=.1)
+    rows = [report(0, 40, 65), report(1, 21, 62), report(2, 30, 63)]
+    assert choose(rows) is rows[2]
+    rows[2]["starts"] = "b"
+    with pytest.raises(ValueError):
+        choose(rows)
+
+
+def test_paired_hardware_only_on_full_eval_reset():
+    from steadybot.training.mjlab_pipeline.mit_eval import pair_randomization
+    mass = torch.zeros(256, 2)
+    env = SimpleNamespace(sim=SimpleNamespace(model=SimpleNamespace(body_mass=mass)),
+                          num_envs=256, paired_trials=128)
+
+    def randomize(env, env_ids):
+        mass[env_ids] = env_ids.float()[:, None]
+
+    randomize.model_fields = ("body_mass",)
+    paired = pair_randomization(randomize)
+    assert paired.model_fields == randomize.model_fields
+    paired(env, torch.arange(256))
+    torch.testing.assert_close(mass[128:], mass[:128])
+    paired(env, torch.tensor([128]))
+    assert mass[128, 0] == 128 and mass[0, 0] == 0
+    env.paired_trials = 0
+    paired(env, torch.arange(256))
+    assert mass[255, 0] == 255
+
+
+def test_paired_world_streams():
+    from steadybot.training.mjlab_pipeline.world_rng import uniform_batch
+    from steadybot.training.mjlab_pipeline.mit_eval import check_pairs
+    env = SimpleNamespace(device="cpu", cfg=SimpleNamespace(seed=742), paired_trials=128)
+    ids = torch.arange(384)
+    args = (env, ids, torch.ones_like(ids), 42, -1., 1.)
+    values = uniform_batch(*args, (5,))
+    check_pairs(values, "reset")
+    env.paired_trials = 0
+    independent = uniform_batch(*args, (5,))
+    torch.testing.assert_close(independent[:128], values[:128])
+    with pytest.raises(ValueError):
+        check_pairs(independent, "reset")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_mit_sweep_kernel_matches_individual_pd_and_slew():
+    import warp as wp
+    from steadybot.training.mjlab_pipeline.mit_eval import BASE
+
+    wp.init()
+    def make():
+        term = fixture(2, "cuda:0")
+        term.cfg.wheel_velocity = {"limit_rad_s": 24., "kd": .45}
+        term._active_indices = term._target_ids = torch.arange(8, device=term.device)
+        for key in ("_active_limits", "_speed_limits", "_applied_torque", "_previous_target_sign",
+                    "_backlash_remaining", "_delivered_torque"):
+            tensor = getattr(term, key)
+            setattr(term, key, torch.cat((tensor[:, :7], tensor[:, 3:4]), dim=1))
+        initialize(term)
+        term._raw_actions.fill_(.7)
+        term._entity.data.joint_vel.fill_(.3)
+        term.delay_jitter_steps.zero_()
+        return term
+
+    a, b = make(), make()
+    rows = torch.tensor([BASE, (.65, 18., .6, 12., 40.)], device=a.device)
+    a.mit_trials = wp.from_torch(rows)
+    b.mit_params[[0, 1, 4, 5], 2:4] = rows[1, 1:3]
+    b.mit_params[3::4, 2] = 12.
+    b.mit_params[2::4, 3] = .65
+    b.cfg.max_slew_nm_s = 40.
+    for _ in range(5):
+        Action.apply_actions(a)
+        Action.apply_actions(b)
+        torch.testing.assert_close(a.mit_diag[1], b.mit_diag[1])
+        torch.testing.assert_close(a._delivered_torque[1], b._delivered_torque[1])
+    assert not torch.equal(a._delivered_torque[0], a._delivered_torque[1])

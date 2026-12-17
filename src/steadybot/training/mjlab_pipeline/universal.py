@@ -132,6 +132,14 @@ class Instruments:
 
     def read(self, env):
         c = self.c
+        uniform, normal = torch.rand_like, torch.randn_like
+        if getattr(env, "paired_trials", 0):
+            # Repeat innovations, not readings. Each controller still sees its own physics.
+            n = env.paired_trials
+            def paired(draw, x):
+                return draw(x[:n]).repeat(env.num_envs // n, *([1] * (x.ndim - 1)))
+            uniform = lambda x: paired(torch.rand_like, x)
+            normal = lambda x: paired(torch.randn_like, x)
         j = env.jump
         raw = torch.cat(
             (
@@ -144,21 +152,21 @@ class Instruments:
         reset = self.last != env.steadybot_episode_counters
         self.tick = torch.where(reset, 0, self.tick + 1)
         self.last.copy_(env.steadybot_episode_counters)
-        self.off = torch.where(reset, torch.rand_like(j.age) < c["radar_off"], self.off)
+        self.off = torch.where(reset, uniform(j.age) < c["radar_off"], self.off)
         self.bias = torch.where(
             reset[:, None, None],
-            torch.randn_like(raw) * c["bias"],
-            self.bias + torch.randn_like(raw) * c["drift"],
+            normal(raw) * c["bias"],
+            self.bias + normal(raw) * c["drift"],
         )
         self.mount = torch.where(
             reset[:, None, None],
-            torch.randn_like(self.mount) * c["mount_rad"],
+            normal(self.mount) * c["mount_rad"],
             self.mount,
         )
         imu = raw + torch.linalg.cross(
             self.mount.repeat(1, 1, 2).reshape(-1, 3), raw.reshape(-1, 3)
         ).view_as(raw)
-        imu = imu + (self.bias + torch.randn_like(raw)) * self.noise
+        imu = imu + (self.bias + normal(raw)) * self.noise
         q = env.scene["robot"].data.joint_pos[
             :, env.action_manager.get_term("torque")._target_ids
         ]
@@ -172,16 +180,16 @@ class Instruments:
         quantum = c["encoder_quantum"]
         q = (q / quantum).round() * quantum
         dq = mdp.joint_velocities_8d(env)
-        dq = dq + torch.randn_like(dq) * c["velocity_noise"]
+        dq = dq + normal(dq) * c["velocity_noise"]
         data = env.scene["robot"].data
         confidence = ((-data.projected_gravity_b[:, 2] - 0.7) / 0.3).clamp(0, 1)
         # No controller phase signal. Simulate loss of ground return with range and inclination.
         clearance = torch.where(reset, 0.2, getattr(j, "actual", j.age * 0 + 0.2))
         confidence = confidence * ((0.43 - clearance) / 0.18).clamp(0, 1)
         valid = (
-            ~self.off & (torch.rand_like(j.age) > c["radar_drop"]) & (confidence > 0)
+            ~self.off & (uniform(j.age) > c["radar_drop"]) & (confidence > 0)
         )
-        xy = body_velocity(data)[:, :2] + torch.randn_like(q[:, :2]) * (
+        xy = body_velocity(data)[:, :2] + normal(q[:, :2]) * (
             c["radar_noise"] + 1 - confidence[:, None]
         )
         radar = torch.cat((xy, confidence[:, None]), 1) * valid[:, None]
@@ -190,7 +198,7 @@ class Instruments:
         )
         new = torch.cat((imu.flatten(1), q, dq, self.radar), 1)
         # A radar packet is atomic. Never mix a stale component and new confidence.
-        lost = torch.rand_like(new[:, :46]) < c["drop"]
+        lost = uniform(new[:, :46]) < c["drop"]
         new[:, :46] = torch.where(
             lost & ~reset[:, None], self.queue[-1][:, :46], new[:, :46]
         )

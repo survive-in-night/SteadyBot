@@ -899,6 +899,10 @@ class Jump:
             self.terms["recovery"] = recovery
         if u:=self.cfg.get("universal"):
             self.terms["effort"]-=u["joint_speed"]*d.joint_vel.square().mean(1)
+        if self.mix is not None and self.mix.height_mode != "all":
+            # Pose assistance adds height and return bonuses after mix.reward().
+            for name in ("height", "height_error", "height_progress", "reach"):
+                self.terms[name] = self.terms[name].masked_fill(self.mix.ignore_height, 0.)
         if self.tilt_curve:
             improving = (self.tilt_cosine > self.previous_up) & both & (self.slot_age > dt)
             guard_ground_rewards(self.terms, self.tilt_blocked, improving)

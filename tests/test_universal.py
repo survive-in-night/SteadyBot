@@ -131,7 +131,38 @@ def test_registered_profile():
     assert env.actions["torque"].push_kd is None
 
 
-@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.45), ("jump_mix", 0.45)])
+def test_terrain_controller_matches_selected_trial():
+    import csv
+    from steadybot.training.mjlab_pipeline.mit import same_motor_hardware
+    from steadybot.training.mjlab_pipeline.mit_eval import choose
+
+    with Path("docs/mit_2700.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 81
+    reports = [
+        dict(params=tuple(float(row[k]) for k in ("wheel_kd", "leg_kp", "leg_kd", "roll_kp", "slew_nm_s")),
+             starts=128, falls=int(row["falls"]), holds=int(row["holds"]),
+             peak_pitch=float(row["peak_pitch"]), wheel_limit=float(row["wheel_limit"]))
+        for row in rows
+    ]
+    kd, leg, damping, roll, slew = choose(reports)["params"]
+    flat = load_overlay(Path("modes/universal_c/reach_flat_training.json"))
+    terrain = load_overlay(Path("modes/universal_c/terrain_training.json"))
+    assert terrain["ppo"] == flat["ppo"]
+    actuator = terrain["actuator"]
+    assert actuator["max_slew_nm_s"] == slew
+    mit = actuator["mit_mode"]
+    assert same_motor_hardware(flat["actuator"]["mit_mode"], mit)
+    for joint in ("hip", "knee"):
+        assert (mit[joint]["kp"], mit[joint]["kd"]) == (leg, damping)
+    assert (mit["roll"]["kp"], mit["roll"]["kd"]) == (roll, .25)
+    for name in ("reach_terrain", "jump_mix"):
+        import json
+        scenario = json.loads(Path(f"modes/universal_c/{name}.json").read_text())
+        assert scenario["jump"]["universal"]["wheel"] == {"kd": kd, "limit_rad_s": 24.}
+
+
+@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.65), ("jump_mix", 0.65)])
 def test_wheel_speed_and_roll_feedback(profile, kd):
     from types import SimpleNamespace as NS
     from steadybot.training.mjlab_pipeline.mit import initialize, request
@@ -687,15 +718,15 @@ def test_forward_pitch_guard_distinguishes_growth_from_recovery():
     from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
 
     cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]["universal"]["forward_pitch"]
-    angles = torch.deg2rad(torch.tensor([-25., 4., 10., 10., 10., 20., 45., 45.]))
+    angles = torch.deg2rad(torch.tensor([-25., 3., 10., 10., 10., 16., 45., 45.]))
     zero = torch.zeros_like(angles)
     gravity = torch.stack((angles.sin(), zero, -angles.cos()), 1)
     omega = torch.zeros_like(gravity)
     omega[:, 1] = torch.tensor([0., 2., -1., 0., 1., 0., -3., 1.])
     cost, credit = forward_pitch_guard(gravity, omega, torch.arange(8) != 7, cfg)
-    assert cost[0] == cost[1] == cost[7] == 0
+    torch.testing.assert_close(cost[[0, 1, 7]], torch.zeros(3), atol=1e-7, rtol=0)
     assert credit[0] == credit[1] == credit[7] == 1
-    assert 0 < cost[2] == cost[3] < cost[4] < cost[5] == cost[6] == 5
+    assert 0 < cost[2] == cost[3] < cost[4] < cost[5] == cost[6] == 7.5
     assert 1 > credit[2] == credit[3] > credit[4] > credit[5] == credit[6] == 0
 
 
@@ -819,3 +850,28 @@ def test_tilt_limits_entry_and_braking_but_preserves_exit_cost():
     outside = m.targets(j, .02, z.bool(), ~z.bool(), z)
     assert outside[0] < 0
     torch.testing.assert_close(outside, outside[0].expand(3))
+
+
+@pytest.mark.parametrize("profile", ["reach_flat", "reach_terrain", "jump_mix"])
+def test_height_independent_ground_motion(profile):
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.jump_mix import Exercises
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path(f"modes/universal_c/{profile}.json")).document["jump"]
+    z = torch.zeros(9)
+    j = SimpleNamespace(cfg=cfg, age=z, ticks=z.long(), xyz=torch.zeros(9, 3),
+                        task=torch.arange(9), w=cfg["weights"], manual=True,
+                        slot_age=z+1, terms={}, skills=SimpleNamespace(rates=[1.]*4, reach_mastery=1.),
+                        roll_cost=z, pitch_cost=z)
+    m = Exercises(j)
+    j.xyz[3, 0] = j.xyz[8, 0] = .5
+    def score(error):
+        m.reward(j, SimpleNamespace(step_dt=.02), z + error, z+1, ~z.bool(), ~z.bool(),
+                 j.xyz[:, 0] == 0, z.bool(), ~z.bool(), j.xyz[:, :2], z+1)
+        return torch.stack([j.terms[k] for k in ("travel", "level", "support")])
+    normal = score(0.)
+    low = score(.05)
+    assert m.ignore_height.tolist() == [False]*3 + [True]*6
+    torch.testing.assert_close(low[:, 3:], normal[:, 3:])
+    assert (low[:, :3] < normal[:, :3]).any()

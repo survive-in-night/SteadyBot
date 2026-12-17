@@ -138,7 +138,7 @@ def spawn(env, ids, positions):
                 r = torch.where(draws[:, 0] < .5, 0., r)
         if getattr(env, "wheel_benchmark", False):
             # Fixed 32 flat and 96 mountain trials, independent of the curriculum.
-            r = torch.where(ids < 32, 0., .70)
+            r = torch.where(ids % 128 < 32, 0., .70)
         region=torch.where(r<.60,0,torch.where(r<.80,3,2))
         flat=(r<.35)|(r>=.9)
         slippery=r>=.9

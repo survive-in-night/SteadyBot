@@ -1,0 +1,11 @@
+{
+  "extends": "reach_flat_training.json",
+  "actuator": {
+    "max_slew_nm_s": 40.0,
+    "mit_mode": {
+      "hip": {"kp": 12.0, "kd": 0.4},
+      "knee": {"kp": 12.0, "kd": 0.4},
+      "roll": {"kp": 12.0, "kd": 0.25}
+    }
+  }
+}

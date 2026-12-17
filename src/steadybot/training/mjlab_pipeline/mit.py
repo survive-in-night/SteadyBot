@@ -70,6 +70,19 @@ def request(term, commands, velocity):
     return torch.where(kp > 0, effort, commands * term._active_limits)
 
 
+def same_motor_hardware(previous, current):
+    """Allow a controller gain change only, preserving motor and supply specs."""
+    if not previous or not current:
+        return False
+    validate_profile(previous)
+    validate_profile(current)
+    def hardware(profile):
+        return {key: ({k: v for k, v in value.items() if k not in ("kp", "kd")}
+                      if key in ("hip", "knee", "roll") else value)
+                for key, value in profile.items()}
+    return hardware(previous) == hardware(current)
+
+
 def check_mode(saved, profile):
     infos = saved.get("infos") or {}
     previous = infos.get("mit_mode")

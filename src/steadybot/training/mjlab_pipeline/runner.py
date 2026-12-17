@@ -508,7 +508,14 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 terms=LEGACY
             if migrate:
                 terms.remove("jump_phase_state")
-            if (not self.mit_mode or meta.get("mit_mode") != self.mit_mode
+            same_gains = meta.get("mit_mode") == self.mit_mode
+            if (not same_gains and load_cfg is None and self.jump.get("universal")
+                    and os.getenv("STEADYBOT_RETUNE_MIT") == "1"):
+                from .mit import same_motor_hardware
+                same_gains = same_motor_hardware(meta.get("mit_mode"), self.mit_mode)
+                if same_gains:
+                    print("[MIT] Resuming with updated PD gains on matching hardware", flush=True)
+            if (not self.mit_mode or not same_gains
                     or meta.get("morphology_hash") != DEFAULT_MORPHOLOGY.schema_hash
                     or meta.get("actor_observation_terms") != terms):
                 raise ValueError("Incompatible Jump MIT actuator, joint or observation layout")
