@@ -164,7 +164,7 @@
     },
     "mix": {
       "percent": [0, 0, 0, 0, 0, 0, 0, 100, 0],
-      "radius_m": 0.25
+      "radius_m": 0.35
     },
     "residual": true,
     "posture_assist": true,

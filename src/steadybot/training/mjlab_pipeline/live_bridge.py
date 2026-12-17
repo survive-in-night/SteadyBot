@@ -509,7 +509,7 @@ class LiveTrainingBridge:
                 m=jump.mix
                 counts=torch.zeros(9,device=ids.device).scatter_add_(0,jump.task,torch.ones_like(jump.age))
                 fields.update(goal_xy=m.target[ids],wheel_xy=m.xy[ids],goal_error=m.distance[ids],
-                    goal_active=m.goal_task[ids],hold_radius=torch.full_like(jump.age[ids],m.cfg["radius_m"]),
+                    goal_active=m.goal_task[ids],hold_radius=m.radius[ids],
                     exercise_mix=counts/len(jump.age),exercise_rates=jump.age.new_tensor(jump.skills.extra),
                     exercise_data=torch.stack((m.next_change,jump.xyz[:,:2].norm(dim=1),jump.xy_speed,
                         m.heading_error,m.match,m.hold,m.goal_velocity.norm(dim=1)),1)[ids],

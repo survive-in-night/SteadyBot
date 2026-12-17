@@ -102,9 +102,9 @@ Each new best approach earns up to three points per metre. Improving the best ab
 
 ## Mountain ReachPoint and mixed jumps
 
-After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and the same `reach_flat_training.json` PPO settings. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. The stationary target, full-circle sampling, distance range, rewards and hold thresholds match flat ReachPoint.
+After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and the same `reach_flat_training.json` PPO settings. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
-For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json`. FollowPoint is part of this mix. Each episode independently samples flat or mountainous ground with equal probability.
+For the next stage, resume the mountain checkpoint with `--scenario-config modes/universal_c/jump_mix.json`. FollowPoint is part of this mix. Each episode independently samples flat or mountainous ground with equal probability. ReachPoint uses the matching surface radius. FollowPoint retains 0.25 m on both surfaces.
 
 | Task | Starts |
 |---|---:|

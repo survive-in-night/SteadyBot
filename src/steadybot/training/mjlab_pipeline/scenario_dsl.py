@@ -289,6 +289,10 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
             if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat", "reach_terrain", "jump_mix"):
                 raise ScenarioValidationError("Unknown Universal C focus")
+            if "mountain_reach_radius_m" in u:
+                radius = u["mountain_reach_radius_m"]
+                if u.get("focus") != "jump_mix" or type(radius) not in (int, float) or not 0 < radius < 1.5:
+                    raise ScenarioValidationError("Invalid mixed mountain ReachPoint radius")
             if "reach_hold" in u:
                 limits = u["reach_hold"]
                 if (u.get("focus") not in ("reach_flat", "reach_terrain", "jump_mix") or not isinstance(limits, dict)

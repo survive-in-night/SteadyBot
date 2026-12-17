@@ -541,6 +541,7 @@ def test_mountain_reach_then_mixed_jumps():
     # Match the entity prefix added by the MJLab scene.
     spec.geoms[0].name = "task_objects/dsl_jump_floor"
     model = spec.compile()
+    assert cfg["mix"]["radius_m"] == .35
     assert model.hfield_size[0, 2] > 1
     n = 1024
     ids = torch.arange(n)
@@ -573,3 +574,31 @@ def test_mountain_reach_then_mixed_jumps():
     c.updates = 150
     c.restore(vars(c), False)
     assert c.updates == 150
+
+
+def test_mixed_reach_radius_tracks_surface_and_partial_resets():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.jump_mix import Exercises, REACH, FOLLOW
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    ids = torch.arange(3)
+    z = torch.zeros(3)
+    j = SimpleNamespace(cfg=cfg, task=torch.tensor([REACH, REACH, FOLLOW]),
+                        age=z, xyz=torch.zeros(3, 3), ticks=ids, quiet=z.bool().logical_not(),
+                        xy_speed=z, w=cfg["weights"])
+    env = SimpleNamespace(land_region=torch.tensor([0, 2, 2]), device="cpu",
+                          cfg=SimpleNamespace(seed=42), steadybot_episode_counters=ids)
+    m = Exercises(j)
+    m.reset(j, env, ids)
+    torch.testing.assert_close(m.radius, torch.tensor([.25, .35, .25]))
+    m.distance.fill_(.30)
+    cmd = m.target_command(torch.stack((m.distance, z), 1), m.distance, z, j.task == REACH)
+    assert cmd[0, 0] > 0 and cmd[1, 0] == 0
+    m.end = z + 45
+    m.hold.fill_(1.98)
+    m.targets(j, .02, z.bool(), j.quiet, z)
+    assert m.last_success[:2].tolist() == [False, True]
+    env.land_region[1] = 0
+    m.reset(j, env, ids[1:2])
+    torch.testing.assert_close(m.radius, torch.full_like(z, .25))

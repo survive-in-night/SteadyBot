@@ -106,6 +106,8 @@ class Exercises:
     def __init__(self, j):
         zero = torch.zeros_like(j.age)
         self.cfg = j.cfg["mix"]
+        self.radius = torch.full_like(zero, self.cfg["radius_m"])
+        self.mountain_radius = j.cfg.get("universal", {}).get("mountain_reach_radius_m")
         self.route = zero.new_zeros((len(zero), 9))
         self.offset = j.xyz[:, :2].clone()
         self.target = self.offset.clone()
@@ -160,6 +162,12 @@ class Exercises:
             ids
         ] = False
         is_reach = j.task[ids] == REACH
+        if self.mountain_radius is not None:
+            # Sampled terrain and task can both change on a partial reset.
+            mountains = env.land_region[ids] == 2
+            self.radius[ids] = torch.where(
+                mountains & is_reach, self.mountain_radius, self.cfg["radius_m"]
+            )
         radius = torch.where(is_reach, 1.5 + 13.5 * r[:, 1], 0.2 + 0.4 * r[:, 1])
         theta = r[:, 2] * math.tau
         if self.course:
@@ -210,16 +218,16 @@ class Exercises:
             else:
                 w, x, y, z = orientations.unbind(1)
                 yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
-            command = self.target_command(self.offset[ids], radius, yaw, is_reach)
+            command = self.target_command(self.offset[ids], radius, yaw, is_reach, ids)
             j.commanded[ids, :2] = torch.where(
                 self.goal_task[ids, None], command, j.commanded[ids, :2]
             )
 
-    def target_command(self, error, distance, yaw, reach):
+    def target_command(self, error, distance, yaw, reach, ids=None):
         x, y = error.unbind(1)
         c, s = yaw.cos(), yaw.sin()
         direction = torch.stack((x * c + y * s, y * c - x * s), 1)
-        radius = self.cfg["radius_m"]
+        radius = self.radius if ids is None else self.radius[ids]
         length = (
             torch.where(reach, (distance - radius) / (2.5 - radius), distance / 2.5)
             .clamp(0, 1)
@@ -315,7 +323,7 @@ class Exercises:
     def targets(self, j, dt, fall, settled, along):
         reach = j.task == REACH
         follow = j.task == FOLLOW
-        inside = self.distance <= self.cfg["radius_m"]
+        inside = self.distance <= self.radius
         entry = inside & ~self.entered.bool()
         exit_zone = ~inside & self.inside.bool()
         self.entered = torch.maximum(self.entered, inside.float())
@@ -357,7 +365,7 @@ class Exercises:
             reach_reward += self.course["turn_per_rad"] * gain / dt * (self.distance > 0.7)
             # Old episodes keep their target when the level advances.
             done = self.finished & (self.spawn_level == j.skills.reach_level)
-            advanced = self.initial_radius - self.best >= 0.3 * (self.initial_radius - self.cfg["radius_m"])
+            advanced = self.initial_radius - self.best >= 0.3 * (self.initial_radius - self.radius)
             self.course_counts += torch.stack((done, done & self.passed, done & advanced & ~fall)).sum(1)
         return torch.where(reach, reach_reward, follow_reward * follow).masked_fill(
             fall, 0.0

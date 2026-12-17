@@ -204,7 +204,7 @@ def evaluate_targets(wrapper, policy, env):
         policy.reset(ended)
         wins |= alive & m.last_success
         alive &= ~ended
-        close += alive * (m.distance <= m.cfg["radius_m"])
+        close += alive * (m.distance <= m.radius)
         steps += alive.float()
         if 4 <= t * env.step_dt < 8:
             wins[64:96] |= alive[64:96] & (j.held[64:96] >= 0.999)

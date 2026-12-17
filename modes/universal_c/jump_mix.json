@@ -178,6 +178,7 @@
     },
     "universal": {
       "focus": "jump_mix",
+      "mountain_reach_radius_m": 0.35,
       "reach_hold": {
         "max_xy_speed_m_s": 0.20,
         "max_yaw_rate_rad_s": 0.40
