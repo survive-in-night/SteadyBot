@@ -177,6 +177,7 @@
       "off_after": 2000
     },
     "universal": {
+      "geometry": "offset_v2",
       "focus": "jump_follow",
       "wheel": {
         "limit_rad_s": 18.0,

@@ -67,8 +67,54 @@ def _robot_only_xml() -> str:
     return ET.tostring(root, encoding="unicode")
 
 
-def universal_spec():
+HIP_OFFSET = .130
+KNEE_OFFSET = .040
+AXLE_OFFSET = .042
+HALF_TRACK = HIP_OFFSET + KNEE_OFFSET + AXLE_OFFSET
+
+
+def _offset_links(root):
+    """Separate the swept planes of the thigh, shin and wheel on each side."""
+    base = root.find(".//body[@name='base']")
+    skin = base.find("geom[@name='base_visual']")
+    shell = base.find("geom[@name='base_collision']")
+    for key in ("pos", "size"):
+        shell.set(key, skin.get(key))
+    for side, sign in (("left", 1), ("right", -1)):
+        def part(tag, name):
+            return base.find(f".//{tag}[@name='{side}_{name}']")
+
+        def lateral(element, distance):
+            pos = element.get("pos").split()
+            pos[1] = str(sign * distance)
+            element.set("pos", " ".join(pos))
+
+        lateral(part("body", "hip_roll_carrier"), HIP_OFFSET)
+        lateral(part("body", "lower_leg"), KNEE_OFFSET)
+        lateral(part("body", "wheel").find("inertial"), AXLE_OFFSET)
+        for name in ("wheel_geom", "wheel_hub"):
+            lateral(part("geom", name), AXLE_OFFSET)
+        spacer = part("geom", "wheel_axle_spacer")
+        lateral(spacer, AXLE_OFFSET / 2)
+        spacer.set("size", f".012 {AXLE_OFFSET / 2}")
+        # Bearing shafts connect the offset planes. Mass is included in the
+        # existing explicit inertials, as for the original axle spacer.
+        for parent, joint, start, end in (
+            (base, "hip", .090, HIP_OFFSET),
+            (part("body", "upper_leg"), "knee", 0., KNEE_OFFSET),
+        ):
+            ET.SubElement(parent, "geom", name=f"{side}_{joint}_shaft",
+                          type="cylinder", size=f".012 {(end-start)/2}",
+                          pos=f"0 {sign*(start+end)/2} 0", euler="90 0 0",
+                          rgba=".48 .5 .54 1", contype="0", conaffinity="0", group="1")
+
+
+def universal_spec(geometry="legacy"):
     root = ET.fromstring(_robot_only_xml())
+    if geometry == "offset_v2":
+        _offset_links(root)
+    elif geometry != "legacy":
+        raise ValueError(f"Unknown Universal C geometry: {geometry}")
     root.remove(root.find("equality"))
     motors = root.find("actuator")
     motor = motors.find("motor[@name='hip_roll_common_motor']")

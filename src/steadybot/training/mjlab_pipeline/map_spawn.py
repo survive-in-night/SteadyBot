@@ -39,21 +39,21 @@ def approach(grid, candidates, unit):
     return candidates[torch.arange(len(index), device=index.device), index]
 
 
-def fit_stance(grid, xy, yaw):
+def fit_stance(grid, xy, yaw, half_track=.132):
     # Keep the trunk level. On a severe cross-slope choose a nearby heading
     # with a reachable difference in leg lengths instead of clipping the IK.
-    angles = yaw[:, None] + torch.arange(5, device=xy.device) * (math.pi / 5)
-    # Wheel center is 94 mm to the hip plus a 38 mm lateral axle offset.
+    count = 9 if half_track > .132 else 5
+    angles = yaw[:, None] + torch.arange(count, device=xy.device) * (math.pi / count)
     side = direction(angles + math.pi / 2)
-    dz = (heights(grid, xy[:, None] + .132 * side)
-          - heights(grid, xy[:, None] - .132 * side)).abs()
+    dz = (heights(grid, xy[:, None] + half_track * side)
+          - heights(grid, xy[:, None] - half_track * side)).abs()
     yaw = torch.where(dz[:, 0] <= .074, yaw, angles.gather(1, dz.argmin(1, keepdim=True))[:, 0])
     forward = direction(yaw)
     side = torch.stack((-forward[:, 1], forward[:, 0]), 1)
     # Sample the lower arc and both rims of each 75 x 18 mm half-cylinder.
     arc = torch.linspace(-.90, .90, 19, device=xy.device)
     lateral = (torch.arange(3, device=xy.device) - 1) * .018
-    lateral = lateral + (.132 * (1 - 2 * torch.arange(2, device=xy.device)))[:, None]
+    lateral = lateral + (half_track * (1 - 2 * torch.arange(2, device=xy.device)))[:, None]
     points = (xy[:, None, None, None] + lateral[None, :, :, None, None] * side[:, None, None, None]
               + (.075 * arc.sin())[None, None, None, :, None] * forward[:, None, None, None])
     axle = (heights(grid, points) + .075 * arc.cos()).amax((2, 3)) + .0006
@@ -92,7 +92,10 @@ def spawn_map(env, ids, positions, orientations, cfg):
         pick = r[:, 0] < cfg["map_spawn"]["uphill_fraction"]
         candidates = uniform_batch(env, ids[pick], counters[pick], 1983, -112., 112., (512, 2))
         xy[pick] = approach(grid, candidates, unit[pick])
-    base, yaw, joints = fit_stance(grid, xy, yaw)
+    from .robot import HALF_TRACK
+    base, yaw, joints = fit_stance(
+        grid, xy, yaw, HALF_TRACK if cfg.get("geometry") == "offset_v2" else .132
+    )
     course = cfg.get("reach_course", {})
     if cfg["focus"] == "reach_terrain" and getattr(env, "ppo_updates", 0) < course.get("front_only_updates", 0):
         # Fold the full-circle draw into the front hemisphere after edge reflection

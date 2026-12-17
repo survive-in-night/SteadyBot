@@ -30,13 +30,16 @@ def stance_angles(link_m, height):
     return hip, -2 * hip
 
 
-def centered_spec(link_m=0.1, normal_height=None, dual=False):
+def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy"):
     from .robot import get_steadybot_spec
 
     from .robot import universal_spec
-    spec = universal_spec() if dual else get_steadybot_spec()
+    spec = universal_spec(geometry) if dual else get_steadybot_spec()
     for side in ("left", "right"):
         spec.body(side + "_hip_roll_carrier").pos[2] = 0.05
+        if dual and geometry == "offset_v2":
+            spec.geom(side + "_hip_shaft").pos[2] = .05
+            spec.geom(side + "_knee_shaft").pos[2] = -link_m
         if link_m != 0.1:
             for part in ("upper", "lower"):
                 body = spec.body(f"{side}_{part}_leg")
@@ -129,7 +132,8 @@ def configure(cfg, agent):
         torque.push_kd=None
         torque.wheel_velocity=params["universal"]["wheel"]
     robot.spec_fn = partial(
-        centered_spec, params.get("link_m", 0.1), params["heights_m"][1], dual="universal" in params
+        centered_spec, params.get("link_m", 0.1), params["heights_m"][1], dual="universal" in params,
+        geometry=params.get("universal", {}).get("geometry", "legacy"),
     )
     robot.init_state.pos = (0.0, 0.0, params["heights_m"][1])
     if params.get("link_m") == 0.14:

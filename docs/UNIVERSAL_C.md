@@ -115,6 +115,24 @@ it immediately. Zero or omitted grace restores the original strict timer.
 
 Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once per interruption. Crossing the radius also incurs the existing exit penalty. Falls use the terminal penalty alone. A completed hold or an episode reset incurs no interruption cost. FollowPoint has no hold reward or timer penalty.
 
+## Leg clearance and track width
+
+The Universal C scenarios select `jump.universal.geometry = "offset_v2"`.
+The visible and collision boxes both measure 220 × 180 × 180 mm.
+Measured from the sagittal plane, the hip, lower link and wheel center
+are at 130, 170 and 212 mm respectively. The 424 mm track is used for
+terrain fitting. Each link remains 140 mm long. The joint limits, actuator
+gains and component masses are unchanged. The wheel mass moves with its hub.
+The new bearing shafts are visual connectors with no separate inertia or
+collision shapes. Their mating surfaces intentionally meet the pivots.
+
+Run `python -m pytest tests/test_offset_geometry.py` to check the swept
+clearances and scan the assembled robot at one-degree intervals.
+The test covers self-contact within nominal joint limits, excluding the
+ground. It does not model manufacturing tolerances or flex under load.
+For older checkpoints use the original saved scenario without the geometry
+field, or select `"legacy"` for the 264 mm track.
+
 ## Mountain ReachPoint and mixed jumps
 
 For the first 500 PPO updates of mountain ReachPoint, new targets start within ±90° of the robot's actual heading. The simulator selects the forward-facing orientation of the fitted wheel axle after handling map edges. This preserves the sampled routes and starting distances of 1.5–15 m. Once 500 updates are complete, new episodes immediately use the full circle. Active targets stay fixed. Set `jump.universal.reach_course.front_only_updates` to zero to disable this warm-up.

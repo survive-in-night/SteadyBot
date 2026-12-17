@@ -177,6 +177,7 @@
       "off_after": 2000
     },
     "universal": {
+      "geometry": "offset_v2",
       "focus": "jump_mix",
       "map_spawn": {"uphill_fraction": 0.0},
       "mountain_reach_radius_m": 0.35,
