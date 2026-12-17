@@ -127,6 +127,14 @@ def _reach_conditions(frame, i):
     if "reach_credit" in frame:
         bonus, cost = frame["reach_credit"][i]
         credit = f"<p>Hold bonus {bonus:+.4f} · Timer reset {-cost:+.4f} this step</p>"
+    if "reach_grace" in frame:
+        paused, gap, budget, reason = frame["reach_grace"][i]
+        if budget:
+            state = "Paused" if paused else "Holding" if hold else "Waiting"
+            causes = ", ".join(label for k, (label, _, _) in enumerate(checks[:6])
+                               if int(reason) & (1 << k))
+            credit += (f"<p><b>{state}</b> · Grace used {gap:.2f} / {budget:.2f} s"
+                       f"<br>Last interruption · {causes or 'none'}</p>")
     return (f"<h4>ReachPoint · Hold {hold:.2f} / 2.00 s</h4>"
             f'<progress value="{hold:.4f}" max="2" style="width:100%"></progress>'
             + credit + "<br>".join(rows)

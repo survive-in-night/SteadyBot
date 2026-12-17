@@ -104,6 +104,15 @@ Each new best approach earns up to three points per metre. Improving the best ab
 
 Inside the radius, occupancy still earns 0.03 points/s even if the robot is moving. Once all timer conditions pass, the hold reward adds 2 to 4 points/s. The extra 2 points/s scale with the mean normalized margin for distance, XY speed, absolute yaw rate, vertical speed and upright alignment. Both wheels must maintain stable support for 0.3 s.
 
+In flat and mountain ReachPoint and the ReachPoint episodes of Jump Mix,
+`jump.universal.reach_hold.grace_s` allows 0.10 s of cumulative violations
+per hold (five samples at 50 Hz). A brief speed, yaw, tilt or support
+violation pauses both progress and hold credit. Stable contact must qualify
+again after a support, vertical speed or tilt violation. That requalification
+time does not consume the budget while all instantaneous checks pass.
+The sixth bad sample breaks the hold. Exiting the radius or falling breaks
+it immediately. Zero or omitted grace restores the original strict timer.
+
 Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once per interruption. Crossing the radius also incurs the existing exit penalty. Falls use the terminal penalty alone. A completed hold or an episode reset incurs no interruption cost. FollowPoint has no hold reward or timer penalty.
 
 ## Mountain ReachPoint and mixed jumps

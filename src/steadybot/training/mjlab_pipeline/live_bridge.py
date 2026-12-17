@@ -484,6 +484,11 @@ class LiveTrainingBridge:
                         ), 1)
                         fields["reach_limits"] = jump.age.new_tensor([
                             jump.mix.hold_speed, jump.mix.hold_yaw])
+                        fields["reach_grace"] = torch.stack((
+                            jump.mix.hold_pause[ids], jump.mix.hold_gap[ids],
+                            torch.full_like(jump.stable[ids], jump.mix.grace_s),
+                            jump.mix.last_break[ids],
+                        ), 1)
                         fields["reach_support"] = torch.stack((
                             jump.yaw_rate[ids], jump.stable[ids],
                             torch.full_like(jump.stable[ids], jump.cfg["settle_s"]),

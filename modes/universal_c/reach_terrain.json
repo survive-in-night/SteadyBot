@@ -179,6 +179,7 @@
     "universal": {
       "focus": "reach_terrain",
       "reach_hold": {
+        "grace_s": 0.10,
         "max_xy_speed_m_s": 0.20,
         "max_yaw_rate_rad_s": 0.40
       },

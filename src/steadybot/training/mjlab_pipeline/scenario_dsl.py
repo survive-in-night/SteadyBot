@@ -340,9 +340,11 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             if "reach_hold" in u:
                 limits = u["reach_hold"]
                 if (u.get("focus") not in ("reach_flat", "reach_terrain", "jump_mix") or not isinstance(limits, dict)
-                        or set(limits) != {"max_xy_speed_m_s", "max_yaw_rate_rad_s"}
+                        or set(limits) - {"grace_s"} != {"max_xy_speed_m_s", "max_yaw_rate_rad_s"}
+                        or ("grace_s" in limits and (type(limits["grace_s"]) not in (int, float)
+                                                   or not 0 <= limits["grace_s"] <= .5))
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
-                               for v in limits.values())):
+                               for k, v in limits.items() if k != "grace_s")):
                     raise ScenarioValidationError("Invalid ReachPoint hold thresholds")
             if "reach_course" in u:
                 course = u["reach_course"]

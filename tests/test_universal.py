@@ -453,7 +453,7 @@ def test_reach_relative_spawn_and_turn(monkeypatch):
     no = z.bool()
     j = SimpleNamespace(cfg=cfg, ticks=ids, skills=c, age=z, task=ids*0+jm.REACH,
                         xyz=torch.zeros(2,3), commanded=torch.zeros(2,3),
-                        w=cfg["weights"], xy_speed=z, quiet=~no, yaw_rate=z, vz=z, tilt_cosine=z+1)
+                        w=cfg["weights"], xy_speed=z, quiet=~no, yaw_rate=z, vz=z, support=torch.ones(len(z), 2, dtype=torch.bool), tilt_cosine=z+1)
     env = SimpleNamespace(scene={}, steadybot_episode_counters=ids,
                           steadybot_episode_start_root_pos=torch.zeros(2,3))
     monkeypatch.setattr(jm, "uniform_batch", lambda *args: ids[:,None].float().expand(2,12))
@@ -624,7 +624,7 @@ def test_mixed_reach_radius_tracks_surface_and_partial_resets():
     z = torch.zeros(3)
     j = SimpleNamespace(cfg=cfg, task=torch.tensor([REACH, REACH, FOLLOW]),
                         age=z, xyz=torch.zeros(3, 3), ticks=ids, quiet=z.bool().logical_not(),
-                        xy_speed=z, w=cfg["weights"], yaw_rate=z, vz=z, tilt_cosine=z+1)
+                        xy_speed=z, w=cfg["weights"], yaw_rate=z, vz=z, support=torch.ones(len(z), 2, dtype=torch.bool), tilt_cosine=z+1)
     env = SimpleNamespace(land_region=torch.tensor([0, 2, 2]), device="cpu",
                           cfg=SimpleNamespace(seed=42), steadybot_episode_counters=ids)
     m = Exercises(j)
@@ -652,7 +652,7 @@ def test_reach_hold_quality_and_single_interruption():
     no = z.bool()
     j = SimpleNamespace(cfg=cfg, age=z, ticks=z.long(), xyz=torch.zeros(9, 3),
                         task=torch.full((9,), REACH), w=cfg["weights"], xy_speed=z.clone(),
-                        yaw_rate=z.clone(), vz=z.clone(), tilt_cosine=z+1, quiet=~no)
+                        yaw_rate=z.clone(), vz=z.clone(), support=torch.ones(len(z), 2, dtype=torch.bool), tilt_cosine=z+1, quiet=~no)
     m = Exercises(j)
     m.end = z + 45
     m.goal_task.fill_(True)
@@ -676,6 +676,9 @@ def test_reach_hold_quality_and_single_interruption():
     m.hold[3] = 1.98
     fall = no.clone()
     fall[4] = True
+    j.support[1, 0] = False
+    j.yaw_rate[0] = .41
+    m.hold_gap[:2] = .10
     first = m.targets(j, .02, fall, settled, z)
     assert m.last_success[3]
     torch.testing.assert_close(m.reset_cost, torch.tensor([1.6]*3 + [0.]*6))
@@ -838,7 +841,7 @@ def test_tilt_limits_entry_and_braking_but_preserves_exit_cost():
     z = torch.zeros(3)
     j = SimpleNamespace(cfg=cfg, age=z, ticks=z.long(), xyz=torch.zeros(3, 3),
                         task=torch.full((3,), REACH), w=cfg["weights"], xy_speed=z,
-                        yaw_rate=z, vz=z, tilt_cosine=z+1, quiet=~z.bool())
+                        yaw_rate=z, vz=z, support=torch.ones(len(z), 2, dtype=torch.bool), tilt_cosine=z+1, quiet=~z.bool())
     m = Exercises(j)
     m.end = z + 45
     m.goal_task.fill_(True)
@@ -875,3 +878,39 @@ def test_height_independent_ground_motion(profile):
     assert m.ignore_height.tolist() == [False]*3 + [True]*6
     torch.testing.assert_close(low[:, 3:], normal[:, 3:])
     assert (low[:, :3] < normal[:, :3]).any()
+
+
+def test_reach_grace_pauses_without_credit_and_expires_once():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.jump_mix import Exercises, REACH
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    z = torch.zeros(5)
+    j = SimpleNamespace(cfg=cfg, age=z, ticks=z.long(), xyz=torch.zeros(5, 3),
+                        task=torch.full((5,), REACH), w=cfg["weights"], xy_speed=z.clone(),
+                        yaw_rate=z.clone(), vz=z.clone(), tilt_cosine=z+1, quiet=~z.bool(),
+                        support=torch.ones(5, 2, dtype=torch.bool))
+    m = Exercises(j)
+    m.end = z + 45
+    m.goal_task.fill_(True)
+    m.hold.fill_(1.)
+    j.xy_speed[0], j.yaw_rate[1], j.vz[2], j.support[3, 0], j.tilt_cosine[4] = .21, -.41, .19, False, .93
+    j.quiet = m.quiet_motion(j.xy_speed, j.yaw_rate)
+    for _ in range(5):
+        m.targets(j, .02, z.bool(), z.bool(), z)
+        assert (m.hold == 1).all() and not m.reset_cost.any() and not m.hold_bonus.any()
+    assert m.last_break.tolist() == [2, 4, 32, 8, 16]
+    j.vz.zero_()
+    j.support.fill_(True)
+    j.tilt_cosine.fill_(1.)
+    m.targets(j, .02, z.bool(), z.bool(), z)
+    torch.testing.assert_close(m.reset_cost, torch.tensor([1.6, 1.6, 0., 0., 0.]))
+    for _ in range(14):
+        m.targets(j, .02, z.bool(), z.bool(), z)
+        assert not m.reset_cost.any() and (m.hold[2:] == 1).all()
+    m.targets(j, .02, z.bool(), ~z.bool(), z)
+    torch.testing.assert_close(m.hold[2:], z[2:] + 1.02)
+    j.vz[2] = .20
+    m.targets(j, .02, z.bool(), j.vz == 0, z)
+    assert m.hold[2] == 0 and m.reset_cost[2] > 0

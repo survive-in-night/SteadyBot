@@ -118,6 +118,7 @@ class Exercises:
         self.period = zero.clone()
         self.last_segment = j.ticks.clone()
         self.buffers = "distance best hold hold_bonus reset_cost near speed_hold tracked last_error next_change match heading_error last_along inside entered stopped route_phase".split()
+        self.buffers += ["hold_gap", "hold_pause", "last_break"]
         for key in self.buffers:
             setattr(self, key, zero.clone())
         self.forced = False
@@ -134,6 +135,7 @@ class Exercises:
         limits = j.cfg.get("universal", {}).get("reach_hold", {})
         self.hold_speed = limits.get("max_xy_speed_m_s", 0.10)
         self.hold_yaw = limits.get("max_yaw_rate_rad_s", 0.25)
+        self.grace_s = limits.get("grace_s", 0.)
         if self.course:
             self.spawn_level = torch.zeros_like(j.ticks)
             self.initial_radius = zero.clone()
@@ -333,7 +335,23 @@ class Exercises:
         self.inside = inside.float()
         previous_hold = self.hold
         holding = inside & j.quiet & settled & ~fall
-        self.hold = torch.where(holding, previous_hold + dt, 0.0)
+        self.hold_pause = torch.zeros_like(previous_hold)
+        if self.grace_s:
+            # One cumulative budget per streak. Restabilizing after a brief
+            # contact loss freezes progress but is not another bad sample.
+            active = reach & inside & ~fall & (previous_hold > 0)
+            unstable = ~j.support.all(1) | (j.vz.abs() >= .18) | (j.tilt_cosine <= .94)
+            gap = self.hold_gap + dt * (~j.quiet | unstable)
+            keep = active & (gap <= self.grace_s + 1e-6)
+            self.hold_gap = torch.where(keep, gap, 0.)
+            self.hold_pause = (keep & ~holding).float()
+            # Retain the last interruption across viewer frames.
+            reason = ((self.distance > self.radius).float() + 2 * (j.xy_speed > self.hold_speed)
+                      + 4 * (j.yaw_rate.abs() > self.hold_yaw) + 8 * ~j.support.all(1)
+                      + 16 * (j.tilt_cosine <= .94) + 32 * (j.vz.abs() >= .18))
+            self.last_break = torch.where(reach & (previous_hold > 0) & ~holding & (reason > 0),
+                                          reason, self.last_break)
+        self.hold = torch.where(holding, previous_hold + dt, previous_hold * self.hold_pause)
         self.near += inside.float() * dt
         progress = (self.best - self.distance).clamp(0, dt * 1.5)
         self.best = torch.minimum(self.best, self.distance)
@@ -367,7 +385,7 @@ class Exercises:
             self.hold_bonus = rate * (reach & holding) * self.tilt_credit
             # Charge a lost streak once, in points rather than points/second.
             # Falls already have their own terminal cost. Episode reset clears hold.
-            interrupted = reach & (previous_hold > 0) & ~holding & ~fall
+            interrupted = reach & (previous_hold > 0) & (self.hold == 0) & ~fall
             self.reset_cost = interrupted * (
                 u.get("hold_reset", 0) + u.get("hold_reset_per_s", 0) * previous_hold
             )

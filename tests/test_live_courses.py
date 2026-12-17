@@ -34,6 +34,9 @@ def test_reach_conditions_use_selected_hold_and_instantaneous_checks():
     frame["hold_radius"][1] = .25
     text = _reach_conditions(frame, 1)
     assert text.count("WAIT") == 1 and "0.200 m/s" in text and "0.400 rad/s" in text
+    frame["reach_grace"] = [[0, 0, .1, 0], [1, .04, .1, 12]]
+    text = _reach_conditions(frame, 1)
+    assert "Paused" in text and "0.04 / 0.10 s" in text and "Yaw rate, Support" in text
     del frame["reach_flat"]
     assert not _reach_conditions(frame, 1)
 
