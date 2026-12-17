@@ -100,7 +100,15 @@ The target stays fixed until a stable two-second hold within 0.25 m at up to 0.2
 
 Each new best approach earns up to three points per metre. Improving the best absolute bearing earns up to 0.8 points per radian outside 0.7 m. The speed bonus scales with the moving average of the fraction of attempts that close at least 30% of the initial gap to the zone without falling. Viser shows this average and the most recent qualifying hold rate. Checkpoints retain the level, streak and moving average.
 
+### ReachPoint hold reward
+
+Inside the radius, occupancy still earns 0.03 points/s even if the robot is moving. Once all timer conditions pass, the hold reward adds 2 to 4 points/s. The extra 2 points/s scale with the mean normalized margin for distance, XY speed, absolute yaw rate, vertical speed and upright alignment. Both wheels must maintain stable support for 0.3 s.
+
+Breaking a running hold costs 0.10 points plus 1.5 points per second lost, once per interruption. Crossing the radius also incurs the existing exit penalty. Falls use the terminal penalty alone. A completed hold or an episode reset incurs no interruption cost. FollowPoint has no hold reward or timer penalty.
+
 ## Mountain ReachPoint and mixed jumps
+
+Both profiles use wheel velocity control with Kp = 0, Kd = 0.45 and an 18 rad/s speed limit. The leg gains are unchanged.
 
 After flat ReachPoint, resume its checkpoint with `--scenario-config modes/universal_c/reach_terrain.json` and the same `reach_flat_training.json` PPO settings. Every episode starts on a safe wheel footprint in the mountainous sector of the 256 m heightfield. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 

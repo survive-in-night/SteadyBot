@@ -50,7 +50,8 @@ def _reach_label(frame):
 
 def _reach_conditions(frame, i):
     """Use the trainer's hold clock, including when snapshots skip control steps."""
-    if not _reach_label(frame) or "exercise_data" not in frame:
+    mixed_reach = "jump_mix" in frame and int(frame["jump_data"][i, 18]) == 7
+    if not (_reach_label(frame) or mixed_reach) or "exercise_data" not in frame:
         return ""
     if frame["done"][i] or not frame["episode_step"][i]:
         return "<p>ReachPoint · new episode</p>"
@@ -88,9 +89,13 @@ def _reach_conditions(frame, i):
         status = "N/A" if ok is None else "OK" if ok else "WAIT"
         color = "#888" if ok is None else "#12965a" if ok else "#cc6400"
         rows.append(f'{label} {value} · <b style="color:{color}">{status}</b>')
+    credit = ""
+    if "reach_credit" in frame:
+        bonus, cost = frame["reach_credit"][i]
+        credit = f"<p>Hold bonus {bonus:+.4f} · Timer reset {-cost:+.4f} this step</p>"
     return (f"<h4>ReachPoint · Hold {hold:.2f} / 2.00 s</h4>"
             f'<progress value="{hold:.4f}" max="2" style="width:100%"></progress>'
-            + "<br>".join(rows)
+            + credit + "<br>".join(rows)
             + f"<p>Remaining {left:.1f} s · Bearing {bearing:+.1f}°<br>"
               f"XYZ ({j[0]:+.3f}, {j[1]:+.3f}, {j[2]:.2f}) · Step {j[46]:+.4f}</p>")
 

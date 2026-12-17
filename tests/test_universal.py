@@ -131,9 +131,16 @@ def test_registered_profile():
     assert env.actions["torque"].push_kd is None
 
 
-def test_wheel_speed_and_roll_feedback():
+@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.45), ("jump_mix", 0.45)])
+def test_wheel_speed_and_roll_feedback(profile, kd):
     from types import SimpleNamespace as NS
     from steadybot.training.mjlab_pipeline.mit import initialize, request
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    wheel = {"limit_rad_s": 18, "kd": kd}
+    if profile:
+        program = load_scenario_program(Path(f"modes/universal_c/{profile}.json"))
+        wheel = program.document["jump"]["universal"]["wheel"]
 
     cfg = load_overlay(Path("modes/universal_c/training.json"))
     term = NS(
@@ -143,7 +150,7 @@ def test_wheel_speed_and_roll_feedback():
         cfg=NS(
             mit_mode=cfg["actuator"]["mit_mode"],
             push_kd=None,
-            wheel_velocity={"limit_rad_s": 18, "kd": 0.16},
+            wheel_velocity=wheel,
         ),
         _entity=NS(data=NS(joint_pos=torch.zeros(1, 8))),
     )
@@ -154,7 +161,7 @@ def test_wheel_speed_and_roll_feedback():
     velocity = torch.zeros_like(command)
     velocity[0, 2::4] = torch.tensor([8.0, 10.0])
     effort = request(term, command, velocity)
-    torch.testing.assert_close(effort[0, 2::4], torch.tensor([0.16, -0.16]))
+    torch.testing.assert_close(effort[0, 2::4], torch.tensor([kd, -kd]))
     assert effort[0, 3] > 0 and effort[0, 7] < 0
     assert (term.mit_params[2::4, 2] == 0).all()
 
@@ -415,7 +422,7 @@ def test_reach_relative_spawn_and_turn(monkeypatch):
     no = z.bool()
     j = SimpleNamespace(cfg=cfg, ticks=ids, skills=c, age=z, task=ids*0+jm.REACH,
                         xyz=torch.zeros(2,3), commanded=torch.zeros(2,3),
-                        w=cfg["weights"], xy_speed=z, quiet=~no)
+                        w=cfg["weights"], xy_speed=z, quiet=~no, yaw_rate=z, vz=z, tilt_cosine=z+1)
     env = SimpleNamespace(scene={}, steadybot_episode_counters=ids,
                           steadybot_episode_start_root_pos=torch.zeros(2,3))
     monkeypatch.setattr(jm, "uniform_batch", lambda *args: ids[:,None].float().expand(2,12))
@@ -586,7 +593,7 @@ def test_mixed_reach_radius_tracks_surface_and_partial_resets():
     z = torch.zeros(3)
     j = SimpleNamespace(cfg=cfg, task=torch.tensor([REACH, REACH, FOLLOW]),
                         age=z, xyz=torch.zeros(3, 3), ticks=ids, quiet=z.bool().logical_not(),
-                        xy_speed=z, w=cfg["weights"])
+                        xy_speed=z, w=cfg["weights"], yaw_rate=z, vz=z, tilt_cosine=z+1)
     env = SimpleNamespace(land_region=torch.tensor([0, 2, 2]), device="cpu",
                           cfg=SimpleNamespace(seed=42), steadybot_episode_counters=ids)
     m = Exercises(j)
@@ -602,3 +609,47 @@ def test_mixed_reach_radius_tracks_surface_and_partial_resets():
     env.land_region[1] = 0
     m.reset(j, env, ids[1:2])
     torch.testing.assert_close(m.radius, torch.full_like(z, .25))
+
+
+def test_reach_hold_quality_and_single_interruption():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.jump_mix import Exercises, REACH, FOLLOW
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    z = torch.zeros(9)
+    no = z.bool()
+    j = SimpleNamespace(cfg=cfg, age=z, ticks=z.long(), xyz=torch.zeros(9, 3),
+                        task=torch.full((9,), REACH), w=cfg["weights"], xy_speed=z.clone(),
+                        yaw_rate=z.clone(), vz=z.clone(), tilt_cosine=z+1, quiet=~no)
+    m = Exercises(j)
+    m.end = z + 45
+    m.goal_task.fill_(True)
+    m.distance[1] = .125
+    j.xy_speed[2] = .10
+    j.yaw_rate[3] = -.20
+    j.vz[4] = -.09
+    j.tilt_cosine[5] = .97
+    m.distance[6] = .26
+    j.task[7] = FOLLOW
+    settled = ~no
+    settled[8] = False
+    m.entered.fill_(1)
+    m.targets(j, .02, no, settled, z)
+    torch.testing.assert_close(m.hold_bonus, torch.tensor([4.] + [3.8]*5 + [0.]*3))
+    assert not m.reset_cost.any()
+    m.hold[:6] = 1.
+    j.quiet[0] = False
+    settled[1] = False
+    m.distance[2] = .26
+    m.hold[3] = 1.98
+    fall = no.clone()
+    fall[4] = True
+    first = m.targets(j, .02, fall, settled, z)
+    assert m.last_success[3]
+    torch.testing.assert_close(m.reset_cost, torch.tensor([1.6]*3 + [0.]*6))
+    second = m.targets(j, .02, fall, settled, z)
+    assert not m.reset_cost.any()
+    assert ((second[0] - first[0]) * .02).item() == pytest.approx(1.6)
+    assert second[0].item() == pytest.approx(cfg["weights"]["zone"] + .1*cfg["universal"]["brake"])
+    assert ((second[2] - first[2]) * .02).item() == pytest.approx(1.6 + cfg["weights"]["exit"])

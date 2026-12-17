@@ -114,7 +114,7 @@ class Exercises:
         self.xy = self.offset.clone()
         self.period = zero.clone()
         self.last_segment = j.ticks.clone()
-        self.buffers = "distance best hold near speed_hold tracked last_error next_change match heading_error last_along inside entered stopped route_phase".split()
+        self.buffers = "distance best hold hold_bonus reset_cost near speed_hold tracked last_error next_change match heading_error last_along inside entered stopped route_phase".split()
         for key in self.buffers:
             setattr(self, key, zero.clone())
         self.forced = False
@@ -328,7 +328,9 @@ class Exercises:
         exit_zone = ~inside & self.inside.bool()
         self.entered = torch.maximum(self.entered, inside.float())
         self.inside = inside.float()
-        self.hold = torch.where(inside & j.quiet & settled & ~fall, self.hold + dt, 0.0)
+        previous_hold = self.hold
+        holding = inside & j.quiet & settled & ~fall
+        self.hold = torch.where(holding, previous_hold + dt, 0.0)
         self.near += inside.float() * dt
         progress = (self.best - self.distance).clamp(0, dt * 1.5)
         self.best = torch.minimum(self.best, self.distance)
@@ -344,7 +346,26 @@ class Exercises:
         if u:=j.cfg.get("universal"):
             near=self.distance<=.7
             brake = (self.hold_speed - j.xy_speed).clamp(-1, .1)
-            reach_reward += u["hold"] * (self.hold > 0) + u["brake"] * near * brake
+            # Keep the zone credit independent of the continuous hold timer.
+            # Score margins only after all checks pass, including stable contact.
+            rate = u["hold"]
+            if u.get("hold_quality", 0):
+                margins = (
+                    (1 - self.distance / self.radius).clamp(0, 1)
+                    + (1 - j.xy_speed / self.hold_speed).clamp(0, 1)
+                    + (1 - j.yaw_rate.abs() / self.hold_yaw).clamp(0, 1)
+                    + (1 - j.vz.abs() / 0.18).clamp(0, 1)
+                    + ((j.tilt_cosine - 0.94) / 0.06).clamp(0, 1)
+                )
+                rate = rate + u["hold_quality"] * (margins / 5)
+            self.hold_bonus = rate * (reach & holding)
+            # Charge a lost streak once, in points rather than points/second.
+            # Falls already have their own terminal cost. Episode reset clears hold.
+            interrupted = reach & (previous_hold > 0) & ~holding & ~fall
+            self.reset_cost = interrupted * (
+                u.get("hold_reset", 0) + u.get("hold_reset_per_s", 0) * previous_hold
+            )
+            reach_reward += self.hold_bonus - self.reset_cost / dt + u["brake"] * near * brake
             reach_reward+=u["return_gain"]*self.entered*~inside*along.clamp(-1,1)
             reach_reward-=u["circle"]*~inside*(j.xy_speed-along.abs()).relu()
             follow_reward-=w["approach"]*along.clamp(0,1)*~inside*near
