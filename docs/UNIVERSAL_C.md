@@ -118,3 +118,17 @@ The optimizer follows a cosine schedule from 1e-5 to 3e-6 over 10,000 updates. T
 Only flat standing is sampled until three consecutive 480-step windows reach 85% success. A five-second trial must survive and hold the pose continuously for at least one second. A 200-update ramp introduces the remaining skills. Below 70% standing success the full mixture allocates 30% to standing. Kinematic guidance applies only to crouch, extension and jumps. The assistance and imitation schedule ends 2,000 updates after unlocking. Evaluation disables guidance throughout.
 
 Use `evaluations/universal_<updates>.json` for first-trial metrics on 128 seeded starts per task. The initial evaluation runs before the first PPO update. Further evaluations run at 100, 250 and every 500 updates. Checkpoint filenames use zero-based iteration indices. Training parameters, motor gains, noise and terrain settings are experimental and require calibration before physical use.
+
+## Optional CUDA acceleration
+
+Set `$env:STEADYBOT_UC_FUSED = '1'` before launching training to enable Universal C Triton kernels. Leave it unset or set it to `'0'` for the reference implementation. The fast path was tested on an RTX 5070 Ti with PyTorch 2.10.0+cu130 and Triton 3.6.0. CPU execution and ONNX export use standard PyTorch operations.
+
+The kernels gather local and multi-scale keys and values directly from history, apply relative RoPE, and combine attention gradients in FP32. The policy keeps the original softmax and attention matrix products. RMSNorm retains the 16-channel reduction order. Only packed INT8 QKV weights are padded to 32 rows. The model still outputs 24 channels and uses the same checkpoints. BF16 linear gradients no longer need a redundant surrogate forward product.
+
+To check a trusted checkpoint on an idle GPU, run the following from the repository root in an environment with the test dependencies.
+
+```powershell
+python tests/benchmark_universal_cuda.py path/to/model_1875.pt
+```
+
+The benchmark times CUDA graphs for actor replay with a synthetic loss and rolling inference. It checks exact actions across resets and ring wraparound and compares gradient vectors. Floating-point reduction order can change gradients slightly. Use the training log for full PPO and end-to-end timings, comparing iterations with the same optimizer step count.

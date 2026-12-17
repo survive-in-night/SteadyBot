@@ -1,5 +1,6 @@
 """Cross-shaped causal attention. KV rows belong to one physical token and one world."""
 
+import os
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -12,8 +13,13 @@ class RMS(nn.Module):
     def __init__(self):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(16))
+        self.fused = os.getenv("STEADYBOT_UC_FUSED", "0") == "1"
 
     def forward(self, x):
+        if (self.fused and x.is_cuda and x.dtype == torch.float32 and x.is_contiguous()
+                and x.numel() % 256 == 0 and not torch.onnx.is_in_onnx_export()):
+            from .universal_cuda import FusedRMS
+            return FusedRMS.apply(x, self.weight)
         return x * torch.rsqrt(x.float().square().mean(-1, True) + 1e-6) * self.weight
 
 
@@ -28,7 +34,13 @@ class Block(nn.Module):
 
     def finish(self, x, value):
         x = x + self.out(value.flatten(-2))
-        a, b = self.ff(x).chunk(2, -1)
+        pair = self.ff(x)
+        if (self.norm.fused and pair.is_cuda and pair.dtype == torch.float32
+                and pair.is_contiguous() and pair.numel() % 512 == 0
+                and not torch.onnx.is_in_onnx_export()):
+            from .universal_cuda import FusedSwiGLU
+            return x + self.down(FusedSwiGLU.apply(pair))
+        a, b = pair.chunk(2, -1)
         return x + self.down(F.silu(a) * b)
 
     def project(self, x):
@@ -57,6 +69,7 @@ class Window(nn.Module):
         lag = torch.arange(count + 1) * stride
         self.register_buffer("lag", lag)
         self.summary = summary
+        self.fused = os.getenv("STEADYBOT_UC_FUSED", "0") == "1"
         if summary:
             lag = torch.cat((lag, torch.arange(4) * 32 + 16))
         angle = lag.float()[:, None] * torch.tensor([1.0, 0.01])
@@ -64,6 +77,11 @@ class Window(nn.Module):
         self.register_buffer("sin", angle.sin())
 
     def forward(self, q, history, age, past, summary=None, ring=None):
+        if (self.fused and q.is_cuda and q.dtype == torch.float32
+                and (ring is None or not torch.is_grad_enabled())
+                and not torch.onnx.is_in_onnx_export()):
+            from .universal_cuda import temporal
+            return temporal(q, history, age, past, summary, self, ring)
         # Relative RoPE applied to keys only. No dense time-by-time attention matrix.
         end = torch.arange(q.shape[0], device=q.device) + past
         index = end[:, None] - self.lag
@@ -133,7 +151,7 @@ class Universal(SpatialPursuitTransformer):
             145, worlds, 64, dtype=torch.float16 if x.is_cuda else torch.float32
         )
 
-    def sequence(self, observations, memory, lengths, dones=None):
+    def sequence(self, observations, memory, lengths, dones=None, *, return_state=True):
         t, n = observations.shape[:2]
         age = lengths.reshape(1, n).long()
         if dones is not None:
@@ -171,7 +189,8 @@ class Universal(SpatialPursuitTransformer):
         ]
         x = last.finish(x, torch.cat([v for v, _ in heads], -2))
 
-        nxt = torch.cat((history[-16:], long[-128:])).flatten(-2)
+        # PPO replays complete windows and discards the next recurrent state.
+        nxt = torch.cat((history[-16:], long[-128:])).flatten(-2) if return_state else None
         return x.flatten(-2), nxt, (age[-1] + 1).clamp_max(128)
 
     def step(self, x):
@@ -197,6 +216,8 @@ class Universal(SpatialPursuitTransformer):
         h, cross = shared.spatial(h + self.passes[1])
         q, kv = last.project(h)
         summaries = self.sums.permute(1, 2, 0, 3)[None] / 32
+        if self.local.fused:
+            summaries = summaries.contiguous()
         heads = [
             w(q[..., i : i + 1, :], long, age, 128, summaries, (kv, self.cursor))
             for i, w in enumerate(self.scales)
@@ -256,7 +277,7 @@ class Universal(SpatialPursuitTransformer):
 
     def replay_worlds(self, obs, state, dones):
         z, _, _ = self.sequence(
-            obs[self.obs_groups[0]], state[:-1], state[-1, :, 0], dones
+            obs[self.obs_groups[0]], state[:-1], state[-1, :, 0], dones, return_state=False
         )
         self.distribution.update(self.mlp(self.actor_features(z)))
 

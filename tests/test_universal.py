@@ -448,3 +448,62 @@ def test_reach_relative_spawn_and_turn(monkeypatch):
     m.targets(j,.02,no,~no,z)
     assert m.last_success.all()
     assert m.course_counts.tolist() == [2,2,2]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Universal C CUDA replay")
+def test_fused_ppo_and_ring_equivalence(monkeypatch):
+    pytest.importorskip("triton")
+    from steadybot.training.mjlab_pipeline.precision import configure_precision
+
+    torch.manual_seed(42)
+    obs = torch.randn(96, 32, 60, device="cuda")
+    resets = torch.rand(96, 32, 1, device="cuda") < .03
+    context = torch.randn(145, 32, 64, device="cuda", dtype=torch.float16)
+    context[-1, :, 0] = torch.arange(32, device="cuda") * 4
+    outputs = []
+    for fused in ("0", "1"):
+        monkeypatch.setenv("STEADYBOT_UC_FUSED", fused)
+        actor = model().cuda()
+        configure_precision(actor, "bf16", "int8", "int8")
+        actor.cache_backend = "graph"
+        z, _, _ = actor.sequence(obs, context[:-1], context[-1, :, 0], resets, return_state=False)
+        actions = actor.mlp(actor.actor_features(z))
+        (actions.square().mean() + actor.velocity_prediction.square().mean() * .1).backward()
+        grads = torch.cat([p.grad.flatten() for p in actor.parameters() if p.grad is not None])
+        with torch.inference_mode():
+            roll = []
+            for t in range(140):
+                roll.append(actor({"actor": obs[t % 96]}).clone())
+                actor.reset(resets[t % 96])
+        outputs.append((actions.detach(), torch.stack(roll), grads))
+    for ref, actual in zip(outputs[0][:2], outputs[1][:2]):
+        torch.testing.assert_close(ref, actual, rtol=0, atol=0)
+    ref, actual = outputs[0][2], outputs[1][2]
+    assert (ref - actual).norm() < ref.norm() * 5e-4
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton window gradients")
+@pytest.mark.parametrize("stride,count,heads", [(1,16,4),(1,8,1),(1,16,1),(4,16,1),(8,16,1)])
+def test_fused_temporal_gradients(stride, count, heads):
+    pytest.importorskip("triton")
+    from steadybot.training.mjlab_pipeline.universal_model import Window
+
+    torch.manual_seed(42)
+    summary = heads == 1
+    window = Window(stride,count,summary).cuda()
+    past = 128 if summary else 16
+    q = torch.randn(11,7,8,heads,4,device="cuda",requires_grad=True)
+    age = torch.randint(0,129,(11,7),device="cuda")
+    h = torch.randn(past+11,7,8,8,device="cuda",requires_grad=True)
+    s = torch.randn(11,7,8,4,8,device="cuda",requires_grad=True) if summary else None
+    dy = torch.randn_like(q)
+    def run(fused):
+        window.fused = fused
+        out, weights = window(q,h,age,past,s)
+        return out, weights, torch.autograd.grad(out,(q,h,s) if summary else (q,h),dy)
+    y,w,grads = run(False)
+    z,a,fast = run(True)
+    torch.testing.assert_close(z,y,atol=0,rtol=0)
+    torch.testing.assert_close(a,w,atol=0,rtol=0)
+    for left,right in zip(grads,fast):
+        torch.testing.assert_close(left,right,atol=2e-6,rtol=1e-5)

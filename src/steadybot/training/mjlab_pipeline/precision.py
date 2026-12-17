@@ -31,12 +31,31 @@ class ExportNorm(nn.LayerNorm):
         return (normalized * self.weight.double() + self.bias.double()).float()
 
 
+class _ReplayLinear(torch.autograd.Function):
+    """Differentiate the BF16 surrogate without computing its discarded output."""
+
+    @staticmethod
+    def forward(ctx, inputs, weight, result):
+        ctx.save_for_backward(inputs.bfloat16(), weight.bfloat16())
+        return result
+
+    @staticmethod
+    def backward(ctx, grad):
+        inputs, weight = ctx.saved_tensors
+        dy = grad.reshape(-1, weight.shape[0]).bfloat16()
+        dx = (dy @ weight).view_as(inputs) if ctx.needs_input_grad[0] else None
+        dw = dy.t() @ inputs.reshape(-1, weight.shape[1])
+        return dx, dw, None
+
+
 class PolicyLinear(nn.Linear):
     def refresh_int8(self):
         if self.cached_version == self.weight._version:
             return
         scale = self.weight.abs().amax(1).clamp_min(1e-7) / 127
         packed = (self.weight / scale[:, None]).round().clamp(-127, 127).to(torch.int8)
+        if self.pad_out:
+            packed = F.pad(packed, (0, 0, 0, self.pad_out))
         if self.cached_version is None:
             self.cached_scale = scale
             self.cached_weight = packed
@@ -82,7 +101,8 @@ class PolicyLinear(nn.Linear):
                 self.refresh_int8()
                 activations = (inputs / self.step).round().clamp(-128, 127).to(torch.int8)
                 matrix = activations.reshape(-1, self.in_features)
-                result = torch._int_mm(matrix, self.cached_weight.t()).float() * (self.cached_scale * self.step)
+                product = torch._int_mm(matrix, self.cached_weight.t())
+                result = product[:, :self.out_features].float() * (self.cached_scale * self.step)
                 result=result.view(*inputs.shape[:-1], self.out_features)
                 return result if self.bias is None else result + self.bias
             else:
@@ -95,7 +115,9 @@ class PolicyLinear(nn.Linear):
                     with torch.no_grad():
                         q = (inputs.float()/self.step).round().clamp(-128,127).to(torch.int8)
                         w = (weight/scale).round().clamp(-127,127).to(torch.int8)
-                        product = torch._int_mm(q.reshape(-1,self.in_features),w.t())
+                        if self.pad_out:
+                            w = F.pad(w, (0, 0, 0, self.pad_out))
+                        product = torch._int_mm(q.reshape(-1,self.in_features),w.t())[:, :self.out_features]
                         replay_value = product.float() * (scale.flatten()*self.step)
                         replay_value = replay_value.view(*inputs.shape[:-1],self.out_features)
                         if self.bias is not None:
@@ -104,6 +126,8 @@ class PolicyLinear(nn.Linear):
                 # Straight-through estimator: forward uses rounded weights, backward updates FP32 parameters.
                 weight = weight + (rounded - weight.detach())
             inputs = torch.fake_quantize_per_tensor_affine(inputs.float(), self.step, 0, -128, 127)
+        if self.fast_replay and replay_value is not None and self.bias is None and self.mixed:
+            return _ReplayLinear.apply(inputs, weight, replay_value)
         if self.mixed and inputs.is_cuda:
             with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
                 output = F.linear(inputs, weight, self.bias).float()
@@ -127,7 +151,12 @@ def configure_precision(model, precision="fp32", quantization="none", inference_
         layer.match_rollout = hasattr(model,"scales") and hasattr(model,"passes")
         layer.mixed = precision == "bf16"
         layer.quantized = quantization == "int8"
-        layer.hardware = inference_backend == "int8" and layer.in_features % 16 == 0 and layer.out_features % 16 == 0
+        layer.fast_replay = (layer.match_rollout and not export and
+                             getattr(model.local, "fused", False))
+        # QKV has 24 outputs. Pad only the packed matrix, never the parameters.
+        layer.pad_out = 8 if layer.fast_replay and (layer.in_features, layer.out_features) == (16, 24) else 0
+        layer.hardware = (inference_backend == "int8" and layer.in_features % 16 == 0
+                          and (layer.out_features + layer.pad_out) % 16 == 0)
         layer.step = (32. if name == "embedding.0" and not layer.match_rollout else 6.) / 127
         layer.precise_export = precise_export
         layer.packed = None
