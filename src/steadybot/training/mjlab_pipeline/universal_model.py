@@ -14,11 +14,19 @@ class RMS(nn.Module):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(16))
         self.fused = os.getenv("STEADYBOT_UC_FUSED", "0") == "1"
+        self.st = os.getenv("STEADYBOT_UC_ST", "0") == "1"
 
     def forward(self, x):
-        if (self.fused and x.is_cuda and x.dtype == torch.float32 and x.is_contiguous()
-                and x.numel() % 256 == 0 and not torch.onnx.is_in_onnx_export()):
+        if (
+            self.fused
+            and x.is_cuda
+            and x.dtype == torch.float32
+            and x.is_contiguous()
+            and x.numel() % 256 == 0
+            and not torch.onnx.is_in_onnx_export()
+        ):
             from .universal_cuda import FusedRMS
+
             return FusedRMS.apply(x, self.weight)
         return x * torch.rsqrt(x.float().square().mean(-1, True) + 1e-6) * self.weight
 
@@ -32,35 +40,68 @@ class Block(nn.Module):
         self.ff = nn.Sequential(RMS(), nn.Linear(16, 64, bias=False))
         self.down = nn.Linear(32, 16, bias=False)
 
-    def finish(self, x, value):
+    def finish(self, x, value, following=None, embedding=None):
         x = x + self.out(value.flatten(-2))
         pair = self.ff(x)
-        if (self.norm.fused and pair.is_cuda and pair.dtype == torch.float32
-                and pair.is_contiguous() and pair.numel() % 512 == 0
-                and not torch.onnx.is_in_onnx_export()):
+        if (
+            self.norm.fused
+            and pair.is_cuda
+            and pair.dtype == torch.float32
+            and pair.is_contiguous()
+            and pair.numel() % 512 == 0
+            and not torch.onnx.is_in_onnx_export()
+        ):
             from .universal_cuda import FusedSwiGLU
-            return x + self.down(FusedSwiGLU.apply(pair))
-        a, b = pair.chunk(2, -1)
-        return x + self.down(F.silu(a) * b)
 
-    def project(self, x):
-        q, kv = self.qkv(self.norm(x)).split((16, 8), -1)
+            delta = self.down(FusedSwiGLU.apply(pair))
+            if (
+                following is not None
+                and self.norm.st
+                and x.is_contiguous()
+                and delta.is_contiguous()
+                and delta.dtype == x.dtype
+            ):
+                from .universal_cuda import PassBoundary
+
+                return PassBoundary.apply(x, delta, embedding, following.norm.weight)
+        else:
+            a, b = pair.chunk(2, -1)
+            delta = self.down(F.silu(a) * b)
+        x = x + delta
+        if following is None:
+            return x
+        if embedding is not None:
+            x = x + embedding
+        return x, None
+
+    def project(self, x, normalized=None):
+        q, kv = self.qkv(self.norm(x) if normalized is None else normalized).split(
+            (16, 8), -1
+        )
         # Ring entries are stored in FP16. Use identical K/V precision for
         # current keys and historical keys during both collection and replay.
         if kv.is_cuda:
             kv = kv.half().float()
         return q.unflatten(-1, (4, 4)), kv
 
-    def spatial(self, x):
-        q, kv = self.project(x)
+    def spatial(self, x, following=None, embedding=None, normalized=None):
+        q, kv = self.project(x, normalized)
         k, v = kv.chunk(2, -1)
-        weights = (
-            (q.transpose(-2, -3) @ k.unsqueeze(-3).transpose(-1, -2) * 0.5)
-            .float()
-            .softmax(-1)
-        )
+        scores = q.transpose(-2, -3) @ k.unsqueeze(-3).transpose(-1, -2)
+        if (
+            self.norm.fused
+            and self.norm.st
+            and q.is_cuda
+            and q.dtype == torch.float32
+            and not torch.onnx.is_in_onnx_export()
+        ):
+            from .universal_cuda import SpatialScores
+
+            weights = SpatialScores.apply(scores)
+        else:
+            weights = (scores * 0.5).float().softmax(-1)
         y = weights @ v.unsqueeze(-3)
-        return self.finish(x, y.transpose(-2, -3)), weights
+        return self.finish(x, y.transpose(-2, -3), following, embedding), weights
 
 
 class Window(nn.Module):
@@ -70,6 +111,7 @@ class Window(nn.Module):
         self.register_buffer("lag", lag)
         self.summary = summary
         self.fused = os.getenv("STEADYBOT_UC_FUSED", "0") == "1"
+        self.st = os.getenv("STEADYBOT_UC_ST", "0") == "1"
         if summary:
             lag = torch.cat((lag, torch.arange(4) * 32 + 16))
         angle = lag.float()[:, None] * torch.tensor([1.0, 0.01])
@@ -77,10 +119,15 @@ class Window(nn.Module):
         self.register_buffer("sin", angle.sin())
 
     def forward(self, q, history, age, past, summary=None, ring=None):
-        if (self.fused and q.is_cuda and q.dtype == torch.float32
-                and (ring is None or not torch.is_grad_enabled())
-                and not torch.onnx.is_in_onnx_export()):
+        if (
+            self.fused
+            and q.is_cuda
+            and q.dtype == torch.float32
+            and (ring is None or not torch.is_grad_enabled())
+            and not torch.onnx.is_in_onnx_export()
+        ):
             from .universal_cuda import temporal
+
             return temporal(q, history, age, past, summary, self, ring)
         # Relative RoPE applied to keys only. No dense time-by-time attention matrix.
         end = torch.arange(q.shape[0], device=q.device) + past
@@ -165,14 +212,13 @@ class Universal(SpatialPursuitTransformer):
             + self.ids
         )
         first, shared, last = self.blocks
-        x, spatial = first.spatial(x)
-        x = x + self.passes[0]
-        q, kv = shared.project(x)
+        (x, norm), spatial = first.spatial(x, shared, self.passes[0])
+        q, kv = shared.project(x, norm)
         history = torch.cat((memory[:16].reshape(16, n, 8, 8).float(), kv.float()))
         y, local = self.local(q, history, age, 16)
-        x = shared.finish(x, y)
-        x, cross = shared.spatial(x + self.passes[1])
-        q, kv = last.project(x)
+        x, norm = shared.finish(x, y, shared, self.passes[1])
+        (x, norm), cross = shared.spatial(x, last, normalized=norm)
+        q, kv = last.project(x, norm)
         long = torch.cat((memory[16:].reshape(128, n, 8, 8).float(), kv.float()))
         # Four disjoint completed 32-step segments, never including current input.
         prefix = F.pad(long.cumsum(0), (0, 0, 0, 0, 0, 0, 1, 0))
@@ -190,7 +236,11 @@ class Universal(SpatialPursuitTransformer):
         x = last.finish(x, torch.cat([v for v, _ in heads], -2))
 
         # PPO replays complete windows and discards the next recurrent state.
-        nxt = torch.cat((history[-16:], long[-128:])).flatten(-2) if return_state else None
+        nxt = (
+            torch.cat((history[-16:], long[-128:])).flatten(-2)
+            if return_state
+            else None
+        )
         return x.flatten(-2), nxt, (age[-1] + 1).clamp_max(128)
 
     def step(self, x):
@@ -207,14 +257,13 @@ class Universal(SpatialPursuitTransformer):
             + self.ids
         )
         first, shared, last = self.blocks
-        h, spatial = first.spatial(h)
-        h = h + self.passes[0]
-        q, kv = shared.project(h)
+        (h, norm), spatial = first.spatial(h, shared, self.passes[0])
+        q, kv = shared.project(h, norm)
         y, local = self.local(q, short, age, 16, ring=(kv, self.cursor))
         short.index_copy_(0, self.cursor % 16, kv.to(short.dtype))
-        h = shared.finish(h, y)
-        h, cross = shared.spatial(h + self.passes[1])
-        q, kv = last.project(h)
+        h, norm = shared.finish(h, y, shared, self.passes[1])
+        (h, norm), cross = shared.spatial(h, last, normalized=norm)
+        q, kv = last.project(h, norm)
         summaries = self.sums.permute(1, 2, 0, 3)[None] / 32
         if self.local.fused:
             summaries = summaries.contiguous()
@@ -277,7 +326,11 @@ class Universal(SpatialPursuitTransformer):
 
     def replay_worlds(self, obs, state, dones):
         z, _, _ = self.sequence(
-            obs[self.obs_groups[0]], state[:-1], state[-1, :, 0], dones, return_state=False
+            obs[self.obs_groups[0]],
+            state[:-1],
+            state[-1, :, 0],
+            dones,
+            return_state=False,
         )
         self.distribution.update(self.mlp(self.actor_features(z)))
 

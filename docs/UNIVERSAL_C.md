@@ -123,7 +123,7 @@ Use `evaluations/universal_<updates>.json` for first-trial metrics on 128 seeded
 
 Set `$env:STEADYBOT_UC_FUSED = '1'` before launching training to enable Universal C Triton kernels. Leave it unset or set it to `'0'` for the reference implementation. The fast path was tested on an RTX 5070 Ti with PyTorch 2.10.0+cu130 and Triton 3.6.0. CPU execution and ONNX export use standard PyTorch operations.
 
-The kernels gather local and multi-scale keys and values directly from history, apply relative RoPE, and combine attention gradients in FP32. The policy keeps the original softmax and attention matrix products. RMSNorm retains the 16-channel reduction order. Only packed INT8 QKV weights are padded to 32 rows. The model still outputs 24 channels and uses the same checkpoints. BF16 linear gradients no longer need a redundant surrogate forward product.
+The kernels gather local and multi-scale keys and values directly from history, apply relative RoPE, and combine attention gradients in FP32. The baseline Triton path keeps the original softmax and attention matrix products. RMSNorm retains the 16-channel reduction order. Only packed INT8 QKV weights are padded to 32 rows. The model still outputs 24 channels and uses the same checkpoints. BF16 linear gradients no longer need a redundant surrogate forward product.
 
 To check a trusted checkpoint on an idle GPU, run the following from the repository root in an environment with the test dependencies.
 
@@ -132,3 +132,22 @@ python tests/benchmark_universal_cuda.py path/to/model_1875.pt
 ```
 
 The benchmark times CUDA graphs for actor replay with a synthetic loss and rolling inference. It checks exact actions across resets and ring wraparound and compares gradient vectors. Floating-point reduction order can change gradients slightly. Use the training log for full PPO and end-to-end timings, comparing iterations with the same optimizer step count.
+
+
+### Spatial and temporal pass fusion
+
+Set both `STEADYBOT_UC_FUSED=1` and `STEADYBOT_UC_ST=1` before constructing the actor.
+The three transitions between spatial and temporal passes each combine the residual
+addition, optional pass embedding and next RMSNorm in one Triton launch. The four
+ordered passes and shared middle block remain intact. Spatial scores retain their
+PyTorch matrix product and fuse scaling with softmax. Packed temporal queries fuse
+the FP32 dot product, scaling, causal mask and softmax. Value products still use
+PyTorch. Attention maps remain available to Viser.
+
+The reductions target the FP32 behavior of the RTX 5070 Ti setup above. Check
+parity after changing GPU, CUDA or PyTorch versions. Set `STEADYBOT_UC_ST=0`
+to switch back to the original Triton kernels without converting checkpoints.
+
+```powershell
+python tests/benchmark_universal_cuda.py path/to/model_2100.pt --st
+```

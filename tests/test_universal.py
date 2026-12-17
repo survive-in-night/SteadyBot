@@ -451,7 +451,9 @@ def test_reach_relative_spawn_and_turn(monkeypatch):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Universal C CUDA replay")
-def test_fused_ppo_and_ring_equivalence(monkeypatch):
+@pytest.mark.parametrize("st", ["0", "1"])
+def test_fused_ppo_and_ring_equivalence(monkeypatch, st):
+    monkeypatch.setenv("STEADYBOT_UC_ST", st)
     pytest.importorskip("triton")
     from steadybot.training.mjlab_pipeline.precision import configure_precision
 
@@ -507,3 +509,21 @@ def test_fused_temporal_gradients(stride, count, heads):
     torch.testing.assert_close(a,w,atol=0,rtol=0)
     for left,right in zip(grads,fast):
         torch.testing.assert_close(left,right,atol=2e-6,rtol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Packed temporal attention")
+@pytest.mark.parametrize("heads,length", [(4, 17), (1, 13), (1, 21)])
+def test_packed_temporal_scores(heads, length):
+    pytest.importorskip("triton")
+    from steadybot.training.mjlab_pipeline.universal_cuda import _weights
+
+    torch.manual_seed(42)
+    # Use the actual QKV row stride and a nonzero offset for single-head views.
+    raw = torch.randn(96, 32, 8, 24, device="cuda")
+    q = raw[..., :16].unflatten(-1, (4, 4))[..., -heads:, :]
+    k = torch.randn(96, 32, 8, length, 4, device="cuda")
+    valid = torch.rand(96, 32, length, device="cuda") > 0.3
+    valid[..., 0] = True
+    logits = q @ k.transpose(-2, -1) * 0.5
+    ref = logits.masked_fill(~valid[:, :, None, None, :], -1e9).softmax(-1)
+    torch.testing.assert_close(_weights(q, k, valid), ref, atol=0, rtol=0)

@@ -29,7 +29,8 @@ def timed(fn, repeats):
     return statistics.median(samples)
 
 
-def measure(checkpoint, fused, worlds, batch):
+def measure(checkpoint, fused, worlds, batch, st=False):
+    os.environ["STEADYBOT_UC_ST"] = "1" if st else "0"
     os.environ["STEADYBOT_UC_FUSED"] = "1" if fused else "0"
     actor = model().cuda()
     actor.load_state_dict(checkpoint)
@@ -69,7 +70,7 @@ def measure(checkpoint, fused, worlds, batch):
                 actor.reset(torch.arange(worlds, device="cuda") % 3 == 0)
         step_ms = timed(lambda: actor.step(sample), 50)
     print(
-        f"fused={fused} replay={replay_ms:.3f} ms peak={peak:.1f} MiB rollout={step_ms:.3f} ms"
+        f"st={st} fused={fused} replay={replay_ms:.3f} ms peak={peak:.1f} MiB rollout={step_ms:.3f} ms"
     )
     return actions, grad, torch.stack(trajectory).cpu()
 
@@ -79,13 +80,20 @@ if __name__ == "__main__":
     parser.add_argument("checkpoint")
     parser.add_argument("--worlds", type=int, default=16384)
     parser.add_argument("--batch", type=int, default=256)
+    parser.add_argument(
+        "--st",
+        action="store_true",
+        help="Compare pass fusion against the previous Triton path",
+    )
     args = parser.parse_args()
     state = torch.load(args.checkpoint, weights_only=False, map_location="cpu")[
         "actor_state_dict"
     ]
     with torch.cuda.stream(torch.cuda.Stream()):
         ref, fast = [
-            measure(state, enabled, args.worlds, args.batch)
+            measure(
+                state, args.st or enabled, args.worlds, args.batch, args.st and enabled
+            )
             for enabled in (False, True)
         ]
     for index in (0, 2):

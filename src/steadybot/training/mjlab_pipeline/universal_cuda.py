@@ -1,6 +1,6 @@
 """CUDA replay for the fixed four-channel Universal C attention heads.
 
-Keep the reference cuBLAS and softmax operations on the policy path. In
+Match the reference FP32 products and softmax reduction order on the policy path. In
 particular, changing reduction order there can flip a later INT8 rounding.
 """
 
@@ -8,6 +8,111 @@ import torch
 import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
+
+
+@triton.jit
+def _normalize_scores(
+    X,
+    Q,
+    K,
+    Valid,
+    Y,
+    L: tl.constexpr,
+    C: tl.constexpr,
+    GROUP: tl.constexpr,
+    B: tl.constexpr,
+):
+    # Reproduce the descending XOR reduction in CUDA's short-row softmax.
+    rows = tl.program_id(0) * B + tl.arange(0, B)
+    j = tl.arange(0, C)[None, :]
+    idx = rows[:, None] * L + j
+    if Q is None:
+        x = tl.load(X + idx, j < L, -float("inf"))
+    else:
+        # Match the FP32 CUDA reduction for each fixed temporal layout.
+        # Local GEMM rounds each product. Single-head GEMV uses two FMA pairs.
+        if GROUP == 32:
+            qi = rows // 4 * 24 + rows % 4 * 4
+            ki = (rows[:, None] // 4 * L + j) * 4
+            x = tl.full((B, C), 0.0, tl.float32)
+            for channel in tl.static_range(4):
+                q = tl.load(Q + qi + channel)
+                k = tl.load(K + ki + channel, j < L, 0.0)
+                x += q[:, None] * k
+        else:
+            qi = rows * 24
+            ki = idx * 4
+            x = tl.full((B, C), 0.0, tl.float32)
+            for channel in tl.static_range(0, 4, 2):
+                q0 = tl.load(Q + qi + channel)
+                q1 = tl.load(Q + qi + channel + 1)
+                k0 = tl.load(K + ki + channel, j < L, 0.0)
+                k1 = tl.load(K + ki + channel + 1, j < L, 0.0)
+                x += tl.fma(q1[:, None], k1, q0[:, None] * k0)
+        x = tl.where(j < L, x, -float("inf"))
+    x = x * 0.5
+    if Valid is not None:
+        ok = tl.load(Valid + (rows[:, None] // GROUP) * L + j, j < L, 1)
+        x = tl.where(ok, x, -1.0e9)
+    e = libdevice.exp(x - tl.max(x, 1)[:, None])
+    if C == 32:
+        a = tl.sum(tl.reshape(e, (B, 2, 16)), 1)
+        b = tl.sum(tl.reshape(a, (B, 2, 8)), 1)
+    elif C == 16:
+        b = tl.sum(tl.reshape(e, (B, 2, 8)), 1)
+    else:
+        b = e
+    d = tl.sum(tl.reshape(b, (B, 2, 4)), 1)
+    g = tl.sum(tl.reshape(d, (B, 2, 2)), 1)
+    y = libdevice.div_rn(e, tl.sum(g, 1)[:, None])
+    tl.store(Y + idx, y, j < L)
+
+
+def _normalize(scores, q, k, valid, out, group):
+    length = out.shape[-1]
+    _normalize_scores[(out.numel() // length // 8,)](
+        scores,
+        q,
+        k,
+        valid,
+        out,
+        length,
+        triton.next_power_of_2(length),
+        group,
+        8,
+        num_warps=1,
+        enable_fp_fusion=False,
+    )
+    return out
+
+
+def _weights(q, k, valid):
+    length = k.shape[-2]
+    packed = (
+        q.stride()[-3:] == (24, 4, 1)
+        and q.stride(1) == 8 * 24
+        and q.stride(0) == q.size(1) * 8 * 24
+        and (q.shape[-2], length) in ((4, 17), (1, 13), (1, 21))
+    )
+    group = 8 * q.shape[-2]
+    if packed:
+        out = q.new_empty(*q.shape[:-1], length)
+        return _normalize(None, q, k, valid, out, group)
+    scores = q @ k.transpose(-2, -1)
+    return _normalize(scores, None, None, valid, torch.empty_like(scores), group)
+
+
+class SpatialScores(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, scores):
+        out = _normalize(scores, None, None, None, torch.empty_like(scores), 1)
+        ctx.save_for_backward(out)
+        return out
+
+    @staticmethod
+    def backward(ctx, dy):
+        (w,) = ctx.saved_tensors
+        return torch.ops.aten._softmax_backward_data(dy, w, -1, w.dtype) * 0.5
 
 
 @triton.jit
@@ -155,7 +260,9 @@ def _back(
 
 class _Temporal(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, q, history, summary, lag, cos, sin, valid, past, current, cursor):
+    def forward(
+        ctx, q, history, summary, lag, cos, sin, valid, past, current, cursor, st
+    ):
         t, n, tokens, heads, _ = q.shape
         slots, m = cos.shape[0], lag.numel()
         k = q.new_empty(t, n, tokens, slots, 4)
@@ -178,9 +285,13 @@ class _Temporal(torch.autograd.Function):
             enable_fp_fusion=False,
         )
         w = (
-            (q @ k.transpose(-2, -1) * 0.5)
-            .masked_fill(~valid[:, :, None, None, :], -1e9)
-            .softmax(-1)
+            _weights(q, k, valid)
+            if st
+            else (
+                (q @ k.transpose(-2, -1) * 0.5)
+                .masked_fill(~valid[:, :, None, None, :], -1e9)
+                .softmax(-1)
+            )
         )
         ctx.save_for_backward(q, k, v, w, lag, cos, sin)
         ctx.past = past
@@ -219,7 +330,7 @@ class _Temporal(torch.autograd.Function):
         dh = q.new_zeros(t + ctx.past, n, tokens, 8)
         index = torch.arange(ctx.past, ctx.past + t, device=q.device)[:, None] - lag
         dh.index_add_(0, index.flatten(), dkv)
-        return dq, dh, ds, None, None, None, None, None, None, None
+        return dq, dh, ds, None, None, None, None, None, None, None, None
 
 
 def temporal(q, history, age, past, summary, window, ring):
@@ -240,13 +351,19 @@ def temporal(q, history, age, past, summary, window, ring):
         past,
         current.contiguous() if current is not None else None,
         cursor,
+        window.st,
     )
 
 
 @triton.jit
-def _rms16(X, W, Y, Inv):
+def _rms16(X, W, Y, Inv, Delta, Pass, Residual):
     idx = tl.program_id(0) * 256 + tl.arange(0, 256)
     x = tl.reshape(tl.load(X + idx), (16, 16))
+    if Delta is not None:
+        x += tl.reshape(tl.load(Delta + idx), (16, 16))
+        if Pass is not None:
+            x += tl.load(Pass + tl.arange(0, 16))[None, :]
+        tl.store(Residual + idx, tl.reshape(x, (256,)))
     # Match the FP32 reduction tree used by torch.mean on 16 contiguous
     # channels. A single tl.sum over all channels has a different order.
     a = tl.sum(tl.reshape(x * x, (16, 2, 8)), 1)
@@ -263,7 +380,9 @@ class FusedRMS(torch.autograd.Function):
     def forward(ctx, x, weight):
         y = torch.empty_like(x)
         inv = x.new_empty((*x.shape[:-1], 1))
-        _rms16[(x.numel() // 256,)](x, weight, y, inv, enable_fp_fusion=False)
+        _rms16[(x.numel() // 256,)](
+            x, weight, y, inv, None, None, None, enable_fp_fusion=False
+        )
         ctx.save_for_backward(x, weight, inv)
         return y
 
@@ -275,6 +394,35 @@ class FusedRMS(torch.autograd.Function):
         dinv = (g * x).sum(-1, True)
         dx = g * inv + (dinv * (-0.5) * inv.pow(3) / 16) * (2 * x)
         return dx, dw
+
+
+class PassBoundary(torch.autograd.Function):
+    """Finish one attention pass and normalize the next in a single launch."""
+
+    @staticmethod
+    def forward(ctx, x, delta, embedding, weight):
+        residual = torch.empty_like(x)
+        norm = torch.empty_like(x)
+        inv = x.new_empty((*x.shape[:-1], 1))
+        _rms16[(x.numel() // 256,)](
+            x,
+            weight,
+            norm,
+            inv,
+            delta,
+            embedding,
+            residual,
+            enable_fp_fusion=False,
+        )
+        ctx.save_for_backward(residual, weight, inv)
+        ctx.embedding = embedding is not None
+        return residual, norm
+
+    @staticmethod
+    def backward(ctx, dr, dn):
+        dx, dw = FusedRMS.backward(ctx, dn)
+        dx = dx + dr
+        return dx, dx, dx.sum_to_size(16) if ctx.embedding else None, dw
 
 
 @triton.jit
