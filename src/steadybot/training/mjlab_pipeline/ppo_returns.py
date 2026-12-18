@@ -289,7 +289,8 @@ class SteadyBotPPO(PPO):
         if self.imitation is not None:
             from .jump_imitation import losses
             aux = losses(self.actor.output_mean[keep], b.demo[keep],
-                         self.imitation.guide.bounds, self.imitation.env.jump.cfg["link_m"])
+                         self.imitation.guide.bounds, self.imitation.env.jump.cfg["link_m"],
+                         wheels=self.imitation.guide.wheels is not None)
             loss = loss + (aux * self.imitation.weights).sum()
         if self.velocity is not None and self.velocity.enabled:
             from .velocity import velocity_loss

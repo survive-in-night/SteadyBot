@@ -206,6 +206,7 @@ class Guide:
         self.reason = j.ticks.clone()
         self.lifted = j.age.bool()
         self.off = False
+        self.wheels = None
         self.angles = j.xyz.new_zeros((len(j.age), 4))
         self.command = self.angles.clone()
         knee_max = j.cfg.get("universal", {}).get("knee_max_deg", 26)
@@ -290,4 +291,6 @@ class Guide:
             self.pose.previous.copy_(legs)
         action[:, self.slots] = legs
         self.command.copy_(legs * torch.where(legs < 0, self.bounds[1], self.bounds[0]))
+        if self.wheels is not None:
+            self.wheels.apply(j, action, self.off)
         return action

@@ -135,6 +135,15 @@ def _reach_conditions(frame, i):
                                if int(reason) & (1 << k))
             credit += (f"<p><b>{state}</b> · Grace used {gap:.2f} / {budget:.2f} s"
                        f"<br>Last interruption · {causes or 'none'}</p>")
+    if "wheel_guide" in frame:
+        pl, pr, tl, tr, fl, fr, alpha, phase, solo, update, loss = frame["wheel_guide"][i]
+        mode = ("Turn", "Drive", "Brake")[int(phase)]
+        status = "Solo" if solo else "Assisted" if alpha else "Unaided"
+        credit += (f"<p><b>Wheel residual · {status}</b> · {mode} · {alpha:.1%}<br>"
+                   f"Policy L/R {pl:+.2f} / {pr:+.2f} rad/s<br>"
+                   f"Reference L/R {tl:+.2f} / {tr:+.2f} rad/s<br>"
+                   f"Final L/R {fl:+.2f} / {fr:+.2f} rad/s<br>"
+                   f"Update {update:.0f} · Last weighted imitation loss {loss:.6f} (batch)</p>")
     if "reach_turn" in frame:
         turn, away, weight, yaw = frame["reach_turn"][i]
         state = ("Braking zone" if distance <= .7 else "Turning away" if away > 0

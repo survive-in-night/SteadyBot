@@ -372,6 +372,18 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                                for k, v in limits.items() if k != "grace_s")):
                     raise ScenarioValidationError("Invalid ReachPoint hold thresholds")
+            if "wheel_assist" in u:
+                a = u["wheel_assist"]
+                times = ("start", "full", "fade", "off")
+                gains = ("peak", "turn", "drive", "brake", "brake_xy")
+                params = ("loss", "turn_rad", "speed_m_s", "yaw_gain", "yaw_rad_s")
+                if (u.get("focus") != "reach_terrain" or not isinstance(a, dict)
+                        or not all(type(a.get(k)) is int for k in times)
+                        or not 0 <= a["start"] < a["full"] <= a["fade"] < a["off"]
+                        or not all(type(a.get(k)) in (int, float) and math.isfinite(a[k])
+                                   and a[k] > 0 for k in gains + params)
+                        or any(a[k] > 1 for k in gains)):
+                    raise ScenarioValidationError("Invalid ReachPoint wheel assistance")
             if "reach_course" in u:
                 course = u["reach_course"]
                 def finite(v):

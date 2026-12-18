@@ -13,13 +13,21 @@ def assistance(cfg, updates):
     )
 
 
-def losses(mean, targets, bounds, link):
+def losses(mean, targets, bounds, link, wheels=False):
     # Compare deterministic policy outputs before the motor dead zone. Inverting
     # the dead zone on the label preserves gradients even at a zero command.
     ref = targets[..., :4]
     dead = targets[..., 4:5]
     pose, jump, move = targets[..., 5:8].unbind(-1)
     output = mean.float().tanh()
+    if wheels:
+        # Mountain ReachPoint has no leg demos. Reuse its unused anchor slot.
+        # Average over samples, never divide by strength (would cancel fading).
+        speed = targets[..., 9:11]
+        label = speed * (1 - dead) + speed.sign() * dead
+        error = (output[..., 2::4] - label).square().mean(-1)
+        loss = (error * move).sum() / max(1, error.numel())
+        return torch.stack((loss.new_zeros(()), loss.new_zeros(()), loss))
     legs = torch.cat((output[..., :2], output[..., 4:6]), dim=-1)
     label = ref * (1 - dead) + ref.sign() * dead
 
@@ -69,6 +77,11 @@ class Imitation:
             self.base_weights=self.weights.clone()
             self.guide.fade=assistance(self.cfg,self.updates)
             self.weights.copy_(self.base_weights*self.guide.fade)
+            if "wheel_assist" in self.env.jump.cfg["universal"]:
+                from .wheel_residual import WheelGuide
+                self.guide.wheels = WheelGuide(self.env.jump)
+                self.guide.wheels.schedule(self.env.ppo_updates)
+                self.weights[2] = self.guide.wheels.cfg["loss"]
             return
         self.teacher.load_state_dict(saved["teacher"] if saved else actor.state_dict())
         self.teacher.reset()
@@ -97,6 +110,10 @@ class Imitation:
         target.masked_fill_(~valid[:, None], 0)
         if self.teacher is None:
             target[:,7].zero_()
+            wheels = self.guide.wheels
+            if wheels is not None:
+                target[:, 7].copy_(torch.where(valid, wheels.strength, 0.0))
+                target[:, 9:11].copy_(torch.where(valid[:, None], wheels.teacher, 0.0))
             return
         self.teacher.reset(done.reshape(-1).bool() | ~valid)
 
@@ -109,4 +126,9 @@ class Imitation:
             self.weights.copy_(self.base_weights*assistance(self.cfg,self.updates+1))
         self.updates += 1
         self.guide.fade = assistance(self.cfg, self.updates)
+        if self.guide.wheels is not None:
+            wheels = self.guide.wheels
+            used = wheels.peak
+            wheels.schedule(self.env.ppo_updates)
+            self.weights[2] = wheels.cfg["loss"]
         return used

@@ -506,3 +506,24 @@ wheels on the current 0.45 Nm/A, 3.2 Nm profile, set
 `STEADYBOT_UPGRADE_TERRAIN_WHEELS=1` for the migration run. The runner
 checks the leg settings, supply, geometry and actor inputs, and saves the
 first updated policy for verification. Normal resumes need no override.
+
+### Wheel assistance during mountain ReachPoint
+
+The first 500 updates use pure PPO. Beginning at update 500, the wheel
+reference ramps up to 60% for turns, 36% for driving and 48% for braking
+at 750. It stays there through 1250 and fades linearly to zero at 2500.
+Global update numbers survive checkpoint resume. Every fourth world always
+runs independently. Jump Mix retains its own leg assistance schedule.
+
+The teacher converts the actor's local XY command into left/right speeds.
+Forward speed follows the squared positive X component. Yaw follows the
+signed bearing and tapers to zero near the goal. The applied normalized
+wheel command is reference plus (1 - assistance) times the policy deviation
+from that reference. PPO scores the original sample. A separate mean squared
+error trains the deterministic wheel outputs against the inverse-dead-zone
+reference, weighted by 0.5 times the same per-sample assistance. Solo worlds
+and invalid samples contribute zero. Evaluation and ONNX use the actor alone.
+
+Viser displays the selected world's policy, reference and final targets in
+rad/s before the PI loop, plus the previous update's weighted imitation loss
+across the batch. Compare unassisted trials when measuring learned skill.

@@ -526,6 +526,8 @@ class LiveTrainingBridge:
             ),1)[ids]
             if jump.guide is not None:
                 g=jump.guide
+                if g.wheels is not None:
+                    fields["wheel_guide"] = g.wheels.snapshot(ids)
                 term=self.env.action_manager.get_term("torque")
                 q=term._entity.data.joint_pos[:,term._target_ids][:,g.slots]
                 dq=term._entity.data.joint_vel[:,term._target_ids][:,g.slots]

@@ -149,6 +149,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 self._steadybot_training_env.unwrapped.ppo_updates += 1
             if getattr(self.alg,"imitation",None) is not None:
                 result["assistance_multiplier"]=self.alg.imitation.finish()
+                wheels = self.alg.imitation.guide.wheels
+                if wheels is not None:
+                    wheels.loss = float(result.pop("movement_anchor")) * wheels.cfg["loss"]
+                    result["wheel_imitation"] = wheels.loss
             if self.lr_decay:
                 self.lr_decay_updates += 1
             self._set_or_clamp_action_std()
@@ -170,7 +174,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                         result.update(reach_level=jump.skills.reach_level + 1,
                                       reach_mastery=jump.skills.reach_mastery,
                                       reach_hold_rate=jump.skills.reach_rate)
-                    jump.metrics=[float(result.get(k,0)) for k in ("surrogate","value","velocity_loss","imitation_angles","learning_rate")]
+                    imitation_key = "wheel_imitation" if "wheel_imitation" in result else "imitation_angles"
+                    jump.metrics=[float(result.get(k,0)) for k in ("surrogate","value","velocity_loss",imitation_key,"learning_rate")]
                 from .jump_skills import SKILLS
                 result.update({f"skill_{k}":v for k,v in zip(SKILLS,jump.skills.rates) if v>=0})
                 if jump.mix is not None:

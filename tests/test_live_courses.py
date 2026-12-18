@@ -43,6 +43,11 @@ def test_reach_conditions_use_selected_hold_and_instantaneous_checks():
     assert "Turning toward" in text and "+0.0250" in text and "50%" in text
     frame["reach_turn"][1] = [0, .01, 1, -.5]
     assert "Away -0.0100" in _reach_conditions(frame, 1)
+    frame["wheel_guide"] = np.zeros((2, 11))
+    frame["wheel_guide"][1] = [1, 2, -3, 3, -1.4, 2.6, .6, 0, 0, 750, .012]
+    text = _reach_conditions(frame, 1)
+    assert "Assisted" in text and "Turn · 60.0%" in text
+    assert "Final L/R -1.40 / +2.60" in text and "0.012000" in text
     del frame["reach_flat"]
     assert not _reach_conditions(frame, 1)
 
