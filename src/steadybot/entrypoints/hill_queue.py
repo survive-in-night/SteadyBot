@@ -1,4 +1,4 @@
-"""Resume the legacy 350 mountain run and compare at 1600 before Jump Mix."""
+"""Resume mountain training and compare at 1600 before Jump Mix."""
 
 from pathlib import Path
 import argparse
@@ -16,15 +16,19 @@ def run_queue(source: Path, baseline: Path):
     source = source.resolve()
     if "starts" not in json.loads(baseline.read_text()):
         raise ValueError("Missing baseline start hash")
-    folder = Path(tempfile.mkdtemp(prefix="hills350_", dir="logs"))
+    step = int(source.stem.removeprefix("model_"))
+    if not 350 <= step < 1600:
+        raise ValueError("Expected a mountain checkpoint between 350 and 1599")
+    folder = Path(tempfile.mkdtemp(prefix=f"hills{step}_", dir="logs"))
     reach, mix = stages()
     if reach <= 1601:
         raise ValueError("ReachPoint must continue beyond 1600")
-    check_checkpoint(source, 350)
+    check_checkpoint(source, step)
     key = "STEADYBOT_UPGRADE_TERRAIN_WHEELS"
-    os.environ[key] = "1"
+    if step == 350:
+        os.environ[key] = "1"
     try:
-        run = train(folder, "reach_terrain", "terrain_training.json", 1600 - 350, source)
+        run = train(folder, "reach_terrain", "terrain_training.json", 1600 - step, source)
     finally:
         os.environ.pop(key, None)
     checkpoint = run / "model_1600.pt"

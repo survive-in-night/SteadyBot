@@ -158,7 +158,7 @@ For the first 500 PPO updates of mountain ReachPoint, new targets start within �
 
 Run `python -m steadybot.entrypoints.universal_queue` from the repository root in the training environment with `psutil` installed. Keep the parent process running for both stages. It logs to `logs/universal_queue_*/`, checks the final ReachPoint checkpoint before releasing Viser on port 8082, then resumes Jump Mix on the same port. Both stages use 16,384 robots.
 
-Both profiles use wheel velocity control with Kp = 0, Kd = 0.95 and a command range of ±28 rad/s. With 75 mm wheels this corresponds to ±2.1 m/s without slip. Load, available torque and terrain affect actual travel speed. Jump Mix inherits the terrain drive settings. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The new 0.95 setting is a separate experiment.
+Both profiles use wheel velocity control with Kp = 0, Kd = 1.1 and a command range of ±28 rad/s. With 75 mm wheels this corresponds to ±2.1 m/s without slip. Load, available torque and terrain affect actual travel speed. Jump Mix inherits the terrain drive settings. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The 1.1 setting is a separate experiment.
 
 For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 1e-5 to 2e-6 over indices 0–3499 and from 2e-6 to 1e-6 over 3500–9999. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
@@ -182,10 +182,11 @@ start hashes match. The slow-motion metrics include reverse travel outside
 the braking zone. The slip estimate includes suspension motion.
 
 For the matched restart, run
-`python -m steadybot.entrypoints.hill_queue path/to/model_350.pt docs/hills_1600.json`
-with the previous run's `hill_eval` report. The queue releases the GPU and
+`python -m steadybot.entrypoints.hill_queue path/to/model_425.pt docs/hills_1600.json`
+with the previous run's `hill_eval` report. The queue accepts mountain
+checkpoints 350 through 1599. It releases the GPU and
 viewer at checkpoint 1600 for a repeat trial. Matching starts produce
-`logs/hills350_*/comparison.json`. Training continues through checkpoint
+`logs/hills425_*/comparison.json` for this example. Training continues through checkpoint
 3499, followed by Jump Mix through 9999, even if the comparison fails.
 
 The [original checkpoint 1600 results](hills_1600.json) use 28 rad/s,
@@ -193,9 +194,8 @@ Kd 0.95 and a 3.2 Nm cap at evaluation. On uphill trials, 11/32 advanced
 1.4 m and 3/32 held the target for two seconds. During slow or reversing
 steps outside 0.7 m, mean absolute wheel commands were 1.12 rad/s and
 mean delivered torque was 0.17 Nm. Only 0.20% of those wheel samples hit
-the dynamic torque limit. The earlier training run changed wheel settings
-after checkpoint 350, so the comparison also reflects different drive
-settings during training.
+the dynamic torque limit. The new run switches to Kd 1.1 after checkpoint
+425. The comparison reflects changes in both rewards and wheel settings.
 
 ### Whole-map resets
 

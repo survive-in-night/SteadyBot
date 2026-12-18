@@ -84,3 +84,7 @@ def test_hill_queue(tmp_path, monkeypatch):
         ("jump_mix", 6500, "model_3499.pt"),
     ]
     assert list(Path("logs").glob("*/comparison.json"))
+    calls.clear()
+    queue.run_queue(tmp_path / "model_425.pt", baseline)
+    assert calls[0] == ("reach_terrain", 1175, "model_425.pt")
+    assert calls[-1] == ("jump_mix", 6500, "model_3499.pt")
