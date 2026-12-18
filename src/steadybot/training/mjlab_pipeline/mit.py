@@ -45,6 +45,8 @@ def wheel_limit_nm(profile):
 
 
 def initialize(term):
+    # Per wheel: integral torque, previous delayed setpoint, latched contact, Ki.
+    term.wheel_pi = term._active_limits.new_zeros((term.num_envs, 2, 4))
     term._leg_mask = term._active_limits.new_tensor(
         [True, True, False, False, True, True, False], dtype=torch.bool
     )
@@ -52,6 +54,7 @@ def initialize(term):
         motor_rows(term.cfg.mit_mode, getattr(term.cfg, "knee_max_deg", 26))
     )
     if wheel := getattr(term.cfg,"wheel_velocity",None):
+        term.wheel_pi[:, :, 3] = wheel.get("ki", 0.)
         term.mit_params=torch.cat((term.mit_params,term.mit_params[3:4]))
         speed=wheel["limit_rad_s"]
         term.mit_params[2::4,:4]=term.mit_params.new_tensor([-speed,speed,0.,wheel["kd"]])

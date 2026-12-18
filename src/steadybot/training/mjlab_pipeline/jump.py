@@ -563,6 +563,8 @@ class Jump:
         self.support = torch.stack((self.left, self.right), 1) | (
             self.support & (gap <= 0.002)
         )
+        if "universal" in self.cfg:
+            env.action_manager.get_term("torque").wheel_pi[:, :, 2].copy_(self.support)
         both = self.support.all(1)
         clear = ~(self.left | self.right) & (gap > 0.002).all(1)
         gravity = d.projected_gravity_b

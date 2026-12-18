@@ -181,12 +181,47 @@ The four groups of 32 face targets 2 m away. Compare reports only when the
 start hashes match. The slow-motion metrics include reverse travel outside
 the braking zone. The slip estimate includes suspension motion.
 
+### Wheel PI controller
+
+The policy still sends wheel speed setpoints. Each wheel requests
+`Kd * gain_scale * (desired - measured) + integral_nm` at each physics tick.
+The next integral adds `Ki * (desired - measured) * dt` while the wheel has
+support. The controller clears it at zero command, reversal, lost contact
+and episode reset. Contact comes from the most recent control frame.
+The integral freezes while crossing backlash or pushing further into
+saturation, and stays within the dynamic torque limit. Missing Ki defaults
+to zero. Exported wheel metadata carries the gains for the external controller.
+
+On torque reversal the simulated wheel motor takes up slack at a minimum
+of 0.5 rad/s under power, even at zero output speed. This is a simulation
+assumption pending calibration. A 0.002 rad gap clears within 4 ms of
+continuous drive. Non-wheel joints retain their original dynamics.
+
+To compare Ki 0, 1, 3 and 5, run
+`python -m steadybot.training.mjlab_pipeline.hill_eval model.pt report.json --ki`.
+All four controllers use the corrected backlash model. Each gets the same
+128 starts and the same policy. The trial verifies the initial states,
+sensor observations, targets, push schedules and randomized hardware.
+
+[Checkpoint 450 results](pi450.json) with Kd 1.1 and corrected backlash
+in every group, including the proportional baseline. Counts cover 128 trials.
+
+| Ki | Advanced 1.4 m | Held for 2 s | Falls |
+|---:|---:|---:|---:|
+| 0 | 28 | 8 | 63 |
+| 1 | 26 | 10 | 60 |
+| 3 | 27 | 6 | 61 |
+| 5 | 24 | 9 | 60 |
+
+Ki 1 achieved the most holds and tied for fewest falls. No controller
+advanced 1.4 m on any of the 32 uphill starts. Repeat after retraining.
+
 For the matched restart, run
-`python -m steadybot.entrypoints.hill_queue path/to/model_425.pt docs/hills_1600.json`
+`python -m steadybot.entrypoints.hill_queue path/to/model_450.pt docs/hills_1600.json`
 with the previous run's `hill_eval` report. The queue accepts mountain
 checkpoints 350 through 1599. It releases the GPU and
 viewer at checkpoint 1600 for a repeat trial. Matching starts produce
-`logs/hills425_*/comparison.json` for this example. Training continues through checkpoint
+`logs/hills450_*/comparison.json` for this example. Training continues through checkpoint
 3499, followed by Jump Mix through 9999, even if the comparison fails.
 
 The [original checkpoint 1600 results](hills_1600.json) use 28 rad/s,
@@ -195,7 +230,8 @@ Kd 0.95 and a 3.2 Nm cap at evaluation. On uphill trials, 11/32 advanced
 steps outside 0.7 m, mean absolute wheel commands were 1.12 rad/s and
 mean delivered torque was 0.17 Nm. Only 0.20% of those wheel samples hit
 the dynamic torque limit. The new run switches to Kd 1.1 after checkpoint
-425. The comparison reflects changes in both rewards and wheel settings.
+425 and enables Ki 1 after checkpoint 450. The comparison reflects changes
+in both rewards and wheel settings.
 
 ### Whole-map resets
 

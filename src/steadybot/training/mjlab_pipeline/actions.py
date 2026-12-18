@@ -210,6 +210,14 @@ class SteadyBotTorqueAction(ActionTerm):
         if self.cfg.mit_mode:
             from .mit import request
             requested = request(self, delayed8[:, self._active_indices], velocity)
+            ki = (self.cfg.wheel_velocity or {}).get("ki", 0.)
+            if ki:
+                goal = self.mit_diag[:, 2::4, 0]
+                error = goal - velocity[:, 2::4]
+                integral, previous, contact, _ = self.wheel_pi.unbind(2)
+                integral.masked_fill_((contact == 0) | (goal == 0) | (goal * previous < 0), 0.)
+                previous.copy_(goal)
+                requested[:, 2::4] += integral
             voltage = self.cfg.mit_mode["voltage_v"] / 24.
         speed_envelope = torch.clamp(
             1.0 - torch.abs(velocity) / self._speed_limits, min=0.0, max=1.0
@@ -243,7 +251,16 @@ class SteadyBotTorqueAction(ActionTerm):
             & (target_sign != self._previous_target_sign)
         )
         self._backlash_remaining[reversed_direction] = self.cfg.backlash_rad
-        self._backlash_remaining.sub_(torch.abs(velocity) * self._env.physics_dt).clamp_(min=0.0)
+        takeup = velocity.abs()
+        if self.cfg.wheel_velocity:
+            takeup[:, 2::4] = torch.maximum(takeup[:, 2::4], .5 * (target[:, 2::4] != 0))
+        self._backlash_remaining.sub_(takeup * self._env.physics_dt).clamp_(min=0.0)
+        if self.cfg.mit_mode and ki:
+            cap = limit[:, 2::4]
+            req = requested[:, 2::4]
+            enabled = (contact > 0) & (goal != 0) & (self._backlash_remaining[:, 2::4] <= 0)
+            enabled &= (req.abs() < cap) | (req * error < 0)
+            integral.add_(enabled * ki * error * self._env.physics_dt).clamp_(min=-cap, max=cap)
         target = torch.where(self._backlash_remaining > 0, 0.0, target)
         self._previous_target_sign.copy_(torch.where(target_sign != 0, target_sign, self._previous_target_sign))
 
@@ -287,6 +304,7 @@ class SteadyBotTorqueAction(ActionTerm):
         self._delay[:, env_ids] = 0.0
         if self.cfg.mit_mode:
             self.mit_diag[env_ids] = 0.
+            self.wheel_pi[env_ids, :, :3] = 0.
             self.mit_leg_kd[env_ids] = 0.
             self.mit_push_gain[env_ids] = 1.
         self._backlash_remaining[env_ids] = 0.0

@@ -404,6 +404,9 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or r["span"] <= 0 or max(r["wheel_share"], r["drift_relief"]) > 1):
                     raise ScenarioValidationError("Invalid balance recovery settings")
             sensors=u["sensors"]
+            ki = u["wheel"].get("ki", 0.)
+            if type(ki) not in (int, float) or not math.isfinite(ki) or ki < 0:
+                raise ScenarioValidationError("Invalid wheel integral gain")
             for name in ("limit_rad_s","kd"):
                 value=u["wheel"].get(name)
                 if type(value) not in (int,float) or not 0<value<=85:

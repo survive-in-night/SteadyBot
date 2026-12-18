@@ -35,7 +35,7 @@ def select_starts(grid, candidates, direction):
         )
     )
     ids = torch.arange(len(candidates), device=grid.device)
-    choice = rank[ids // 32, ids].argmin(1)
+    choice = rank[(ids % 128) // 32, ids].argmin(1)
     return candidates[ids, choice]
 
 
@@ -45,7 +45,15 @@ def trial(wrapper, policy, env):
     from .universal import ground
 
     j = env.jump
-    assert j.skills.focus == "reach_terrain" and env.num_envs == 128
+    assert j.skills.focus == "reach_terrain" and env.num_envs in (128, 512)
+    motor = env.action_manager.get_term("torque")
+    sweep = env.num_envs == 512
+    gains = (0, 1, 3, 5)
+    if sweep:
+        env.paired_trials = 128
+        motor.wheel_pi[:, :, 3] = motor.wheel_pi.new_tensor(gains).repeat_interleave(
+            128
+        )[:, None]
     j.guide.off = True
     j.guide.fade = 0.0
     env.ppo_updates = 500
@@ -95,10 +103,34 @@ def trial(wrapper, policy, env):
     route = j.mix.target - origin
     assert torch.allclose(route.norm(dim=1), torch.full_like(j.age, 2.0), atol=1e-4)
     unit = torch.nn.functional.normalize(route, dim=1)
-    motor = env.action_manager.get_term("torque")
+    if sweep:
+        from .mit_eval import check_pairs
+
+        check_pairs(start, "starts and targets")
+        check_pairs(obs["actor"], "initial sensors")
+        for key in (
+            "body_mass",
+            "body_ipos",
+            "body_inertia",
+            "body_iquat",
+            "dof_damping",
+            "geom_friction",
+        ):
+            check_pairs(getattr(env.sim.model, key).clone(), key)
+        check_pairs(env.scene["robot"].data.encoder_bias, "encoder bias")
+        for name in (
+            "mit_gains",
+            "strength_scale",
+            "battery_scale",
+            "response_time_scale",
+            "dead_zone",
+            "thermal_scale",
+            "delay_jitter_steps",
+        ):
+            check_pairs(getattr(motor, name), name)
     alive = torch.ones_like(j.age, dtype=torch.bool)
     prev = env.sim.data.geom_xpos[:, j.wheels].clone()
-    peak = j.age.new_zeros(128)
+    peak = torch.zeros_like(j.age)
     falls, holds = alive.clone().zero_(), alive.clone().zero_()
     stats = []
     for _ in range(2252):
@@ -140,8 +172,20 @@ def trial(wrapper, policy, env):
             if not remaining:
                 break
     data = torch.stack(stats).cpu()
-    report = dict(starts=hashlib.sha256(start.cpu().numpy().tobytes()).hexdigest())
     rise = ground(env, origin + 0.8 * unit) - ground(env, origin)
+    if sweep:
+        reports = {}
+        for i, gain in enumerate(gains):
+            ids = slice(i * 128, (i + 1) * 128)
+            reports[gain] = summarize(
+                start[ids], data[:, ids], rise[ids], peak[ids], falls[ids], holds[ids]
+            )
+        return reports
+    return summarize(start, data, rise, peak, falls, holds)
+
+
+def summarize(start, data, rise, peak, falls, holds):
+    report = dict(starts=hashlib.sha256(start.cpu().numpy().tobytes()).hexdigest())
     for i, label in enumerate(("flat", "bump", "uphill", "cross")):
         group = slice(i * 32, (i + 1) * 32)
         rows = data[:, group]
@@ -166,5 +210,7 @@ def trial(wrapper, policy, env):
 
 
 if __name__ == "__main__":
-    result = jump_eval.evaluate(Path(sys.argv[1]).resolve(), terrain_trials=True)
+    result = jump_eval.evaluate(
+        Path(sys.argv[1]).resolve(), terrain_trials="ki" if "--ki" in sys.argv else True
+    )
     Path(sys.argv[2]).write_text(json.dumps(result, indent=2, allow_nan=False))

@@ -290,3 +290,71 @@ def test_mit_sweep_kernel_matches_individual_pd_and_slew():
         torch.testing.assert_close(a.mit_diag[1], b.mit_diag[1])
         torch.testing.assert_close(a._delivered_torque[1], b._delivered_torque[1])
     assert not torch.equal(a._delivered_torque[0], a._delivered_torque[1])
+
+
+def pi_fixture(device="cpu", ki=3.0):
+    t = fixture(2, device)
+    t.cfg.delay_steps = 0
+    t.cfg.wheel_velocity = {"limit_rad_s": 28., "kd": 1.1, "ki": ki}
+    t._active_indices = t._target_ids = torch.arange(8, device=device)
+    for name in ("_active_limits", "_speed_limits", "_applied_torque", "_previous_target_sign",
+                 "_backlash_remaining", "_delivered_torque"):
+        value = getattr(t, name)
+        setattr(t, name, torch.cat([value[:, :7], value[:, 3:4]], dim=1))
+    initialize(t)
+    t.delay_jitter_steps.zero_()
+    t.wheel_pi[:, :, 2] = 1.
+    t._raw_actions[:, 2] = 1 / 28
+    return t
+
+
+def test_pi_anti_windup_contact_reversal_and_reset():
+    t = pi_fixture()
+    for _ in range(50):
+        Action.apply_actions(t)
+    assert t.wheel_pi[0, 0, 0] == pytest.approx(.3)
+    assert t.wheel_pi[0, 1, 0] == 0
+    t._raw_actions[:, 2] = .25
+    Action.apply_actions(t)
+    assert t.wheel_pi[0, 0, 0] <= .301
+    t._raw_actions[:, 2] = -1 / 28
+    Action.apply_actions(t)
+    assert t.wheel_pi[0, 0, 0] == 0
+    assert t._backlash_remaining[0, 2] > 0
+    for _ in range(60):
+        Action.apply_actions(t)
+    assert t._delivered_torque[0, 2] < 0
+    t.wheel_pi[0, 0, 2] = 0
+    Action.apply_actions(t)
+    assert t.wheel_pi[0, 0, 0] == 0
+    assert t.wheel_pi[1, 0, 0] < 0
+    Action.reset(t, [1])
+    assert not t.wheel_pi[1, :, :3].any()
+    assert (t.wheel_pi[:, :, 3] == 3.).all()
+
+
+@pytest.mark.parametrize("ki", [0., 1., 3., 5.])
+def test_wheel_speed_error_at_rest_and_zero_command(ki):
+    t = pi_fixture(ki=ki)
+    for _ in range(51):
+        Action.apply_actions(t)
+    assert t.mit_diag[0, 2, 2] == pytest.approx(1.1 + .1 * ki)
+    t._raw_actions.zero_()
+    Action.apply_actions(t)
+    assert not t.wheel_pi[:, :, 0].any()
+    assert not t.mit_diag[:, 2::4, 2].any()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_pi_reference_matches_kernel():
+    import warp as wp
+    wp.init()
+    a, b = pi_fixture(), pi_fixture("cuda:0")
+    for cmd in (.04, .5, -.04, 0.):
+        for t in (a, b):
+            t._raw_actions[:, 2] = cmd
+            for _ in range(25):
+                Action.apply_actions(t)
+        torch.testing.assert_close(a.wheel_pi, b.wheel_pi.cpu())
+        torch.testing.assert_close(a.mit_diag, b.mit_diag.cpu())
+        torch.testing.assert_close(a._delivered_torque, b._delivered_torque.cpu())

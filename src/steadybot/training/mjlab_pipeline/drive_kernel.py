@@ -44,6 +44,7 @@ def drive(
     voltage: float, params: wp.array2d(dtype=float), gains: wp.array2d(dtype=float),
     diagnostic: wp.array3d(dtype=float), leg_kd: wp.array(dtype=float), push_gain: wp.array(dtype=float),
     trials: wp.array2d(dtype=float),
+    pi_state: wp.array3d(dtype=float),
 ):
     world, motor = wp.tid()
     # Joint order in MuJoCo and command slots in the eight-output policy can differ.
@@ -55,6 +56,11 @@ def drive(
     command = commands[index, world, slot]
     requested = command * maximum
     slew_rate = slew
+    wheel = False
+    error = float(0.0)
+    integrate = False
+    ki = float(0.0)
+    side = motor // 4
     # Zero voltage denotes the original direct-torque path, with no MIT buffers.
     if voltage > 0.0:
         q = position[world, joint]
@@ -80,8 +86,17 @@ def drive(
             requested = (kp * gains[world, 0] * (goal - q)
                          - kd * gains[world, 1] * speed)
         elif kd > 0.0:
+            wheel = True
+            ki = pi_state[world, side, 3]
             diagnostic[world,motor,1] = speed
-            requested = kd * gains[world,1] * (goal-speed)
+            error = goal - speed
+            requested = kd * gains[world,1] * error
+            if ki > 0.0:
+                integrate = pi_state[world, side, 2] > 0.0 and goal != 0.0
+                if not integrate or goal * pi_state[world, side, 1] < 0.0:
+                    pi_state[world, side, 0] = 0.0
+                pi_state[world, side, 1] = goal
+                requested += pi_state[world, side, 0]
     envelope = wp.clamp(1.0 - wp.abs(speed) / speeds[0, motor], 0.0, 1.0)
     sag = wp.clamp(battery[world, 0] * wp.where(voltage > 0.0, voltage, 1.0) - sag_factor * wp.abs(requested) / maximum, 0.0, 1.2)
     limit = maximum * envelope * sag * strength[world, 0] * thermal[world, 0]
@@ -100,8 +115,17 @@ def drive(
         gap = backlash
     if target != 0.0:
         previous[world, motor] = wp.sign(target)
-    gap = wp.max(0.0, gap - wp.abs(speed) * dt)
+    # An energized motor can cross the gap even with a stationary output.
+    takeup = wp.abs(speed)
+    if wheel and target != 0.0:
+        takeup = wp.max(takeup, 0.5)
+    gap = wp.max(0.0, gap - takeup * dt)
     remaining[world, motor] = gap
+    if integrate:
+        integral = pi_state[world, side, 0]
+        if gap <= 0.0 and (wp.abs(requested) < limit or requested * error < 0.0):
+            integral += ki * error * dt
+        pi_state[world, side, 0] = wp.clamp(integral, -limit, limit)
     if gap > 0.0:
         target = 0.0
     alpha = 1.0 - wp.exp((-dt / response_time) / response[world, 0])
@@ -137,6 +161,7 @@ def apply_drive(term):
         cfg.coulomb_friction_nm, cfg.stribeck_friction_nm, cfg.stribeck_speed_rad_s,
         cfg.viscous_friction_nm_s_rad, *arrays[10:],
         cfg.mit_mode["voltage_v"] / 24. if cfg.mit_mode else 0., *term._mit_arrays,
-        getattr(term, 'mit_trials', None)],
+        getattr(term, 'mit_trials', None),
+        wp.from_torch(term.wheel_pi) if cfg.mit_mode else None],
         stream=wp.stream_from_torch(torch.cuda.current_stream(term.device)))
     term._entity.set_joint_effort_target(term._delivered_torque, joint_ids=term._target_ids)
