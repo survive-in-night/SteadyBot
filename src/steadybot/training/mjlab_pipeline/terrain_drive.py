@@ -22,9 +22,14 @@ class TerrainDrive:
         self.slip_time = zero.new_zeros((len(zero), 2))
         self.stuck_time = zero.clone()
         self.ready = zero.bool()
+        self.rollback_time = zero.clone()
+        self.rollback_cost = zero.clone()
+        self.along = zero.clone()
 
     def reset(self, ids):
         self.ready[ids] = False
+        for timer in (self.stuck_time, self.rollback_time, self.rollback_cost, self.along, self.slip_time):
+            timer[ids] = 0
 
     def step(
         self,
@@ -38,6 +43,7 @@ class TerrainDrive:
         active,
         aligned,
         new_route,
+        grade=None,
     ):
         cfg = self.cfg
         valid = self.ready & ~new_route
@@ -60,9 +66,16 @@ class TerrainDrive:
             contact & trying[:, None] & (excess > 0), self.slip_time + dt, 0.0
         )
         slip = (excess.clamp_max(1) * (self.slip_time > cfg["slip_s"])).amax(1)
-        self.stuck_time = torch.where(
-            trying & (along < 0.05), self.stuck_time + dt, 0.0
-        )
+        self.along = torch.where(valid, along, 0.)
+        stopped = along.abs() < .05
+        self.stuck_time = torch.where(trying & stopped, self.stuck_time + dt, 0.)
+        # A short reverse correction is useful for balance. Penalize only
+        # sustained retreat from an uphill command outside the braking zone.
+        if grade is not None and "rollback" in cfg:
+            retreat = trying & (grade > 0) & (along <= -.05)
+            self.rollback_time = torch.where(retreat, self.rollback_time + dt, 0.)
+            ramp = ((self.rollback_time - cfg["rollback_s"]) / .5).clamp(0, 1)
+            self.rollback_cost = cfg["rollback"] * grade * ramp * (-along / .3).clamp(0, 1)
         stuck = (self.stuck_time - cfg["stall_s"]).clamp(0, 1)
         # Do not charge twice for the same stalled wheel.
         return cfg["climb"] * climb, torch.maximum(

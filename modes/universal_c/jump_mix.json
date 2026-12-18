@@ -189,8 +189,10 @@
       },
       "wheel": {
         "limit_rad_s": 28.0,
-        "kd": 1.1,
-        "ki": 5.0
+        "kd": 0.75,
+        "ki": 5.0,
+        "max_slew_nm_s": 100.0,
+        "response_time_s": 0.015
       },
       "recovery": {
         "cutoff_deg": 18.0,
@@ -230,7 +232,9 @@
         "stall_s": 1.0,
         "climb": 3.0,
         "slip": 3.0,
-        "stuck": 3.6
+        "stuck": 3.6,
+        "rollback_s": 0.25,
+        "rollback": 4.0
       },
       "tilt_credit": [[3, 1.0], [5, 0.8], [8, 0.4], [10, 0.15], [12, 0.0]],
       "forward_pitch": {

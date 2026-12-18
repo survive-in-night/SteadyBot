@@ -271,7 +271,14 @@ class SteadyBotTorqueAction(ActionTerm):
         )
         desired_delta = alpha * (target - self._applied_torque)
         max_delta = self.cfg.max_slew_nm_s * dt
-        self._applied_torque.add_(torch.clamp(desired_delta, -max_delta, max_delta))
+        delta = desired_delta.clamp(-max_delta, max_delta)
+        if wheel := self.cfg.wheel_velocity:
+            tau = wheel.get("response_time_s", self.cfg.response_time_s)
+            limit_step = wheel.get("max_slew_nm_s", self.cfg.max_slew_nm_s) * dt
+            gain = 1 - torch.exp((-dt / tau) / self.response_time_scale)
+            diff = target[:, 2::4] - self._applied_torque[:, 2::4]
+            delta[:, 2::4] = (gain * diff).clamp(-limit_step, limit_step)
+        self._applied_torque.add_(delta)
         if self.cfg.mit_mode:
             self._applied_torque.clamp_(min=-limit, max=limit)
         friction_magnitude = (

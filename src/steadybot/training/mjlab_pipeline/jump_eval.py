@@ -29,11 +29,11 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
     apply_overlay(cfg, agent, load_overlay(checkpoint.parent / "training.json"))
     universal="universal" in cfg.commands["motion"].scenario_program["jump"]
     cfg.scene.num_envs = 9*128 if universal and not stand_probe and not wheel_limits and not terrain_trials else 128
-    if mit_trials or terrain_trials == "ki":
+    if mit_trials or terrain_trials in ("ki", "drive"):
         from .mit_eval import pair_randomization
         for key in ("inertial_parameters", "joint_damping", "wheel_friction", "encoder_bias"):
             cfg.events[key].func = pair_randomization(cfg.events[key].func)
-        cfg.scene.num_envs = 128 * (len(mit_trials) if mit_trials else 4)
+        cfg.scene.num_envs = 128 * (len(mit_trials) if mit_trials else (27 if terrain_trials == "drive" else 4))
     cfg.seed = 742
     cfg.auto_reset = True
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")

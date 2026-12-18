@@ -988,6 +988,19 @@ class ViserLiveViewer:
                     angles=f"{goal:+.2f} / {actual:+.2f} rad/s | "
                 signals += f"{name} {angles}{effort:+.2f} / {delivered:+.2f} {'LIMIT' if saturated else ''}<br>"
             signals += "</p>"
+        if "wheel_components" in frame:
+            signals += "<p><b>Wheel PI · Nm</b> | P / I / requested / delivered<br>"
+            for side, index in enumerate((2, 6)):
+                p, integral = frame["wheel_components"][selected, side]
+                req = frame["mit_diag"][selected, index, 2]
+                out = frame["mit_delivered"][selected, index]
+                signals += f"{'LR'[side]} {p:+.3f} / {integral:+.3f} / {req:+.3f} / {out:+.3f}<br>"
+            signals += "</p>"
+        if "terrain_motion" in frame:
+            along, stopped, rollback, slip, cost = frame["terrain_motion"][selected]
+            signals += (f"<p>Along command {along:+.3f} m/s<br>Stopped {stopped:.2f} s · "
+                        f"Uphill rollback {rollback:.2f} s · Slip {slip:.2f} s<br>"
+                        f"Rollback cost/step {cost:.5f}</p>")
         if "contact_points" in frame:
             points = frame["contact_points"][selected][frame["contact_mask"][selected] > 0]
             points = points - origins[selected] + offsets[selected]

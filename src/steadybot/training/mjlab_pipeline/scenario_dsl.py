@@ -290,7 +290,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 keys = {"uphill_speed", "full_grade", "relief_m", "min_height_weight",
                         "slip_m_s", "slip_s", "stall_s", "climb", "slip", "stuck"}
                 if (u.get("focus") not in ("jump_mix", "reach_terrain") or not u.get("slope_alignment")
-                        or not isinstance(drive, dict) or set(drive) != keys
+                        or not isinstance(drive, dict) or set(drive) not in (keys, keys | {"rollback", "rollback_s"})
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                                for v in drive.values())
                         or drive["min_height_weight"] > 1
@@ -407,6 +407,10 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             ki = u["wheel"].get("ki", 0.)
             if type(ki) not in (int, float) or not math.isfinite(ki) or ki < 0:
                 raise ScenarioValidationError("Invalid wheel integral gain")
+            for name in ("response_time_s", "max_slew_nm_s"):
+                value = u["wheel"].get(name, 1.)
+                if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                    raise ScenarioValidationError("Invalid wheel response or slew")
             for name in ("limit_rad_s","kd"):
                 value=u["wheel"].get(name)
                 if type(value) not in (int,float) or not 0<value<=85:

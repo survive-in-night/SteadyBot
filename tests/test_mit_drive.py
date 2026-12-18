@@ -358,3 +358,21 @@ def test_pi_reference_matches_kernel():
         torch.testing.assert_close(a.wheel_pi, b.wheel_pi.cpu())
         torch.testing.assert_close(a.mit_diag, b.mit_diag.cpu())
         torch.testing.assert_close(a._delivered_torque, b._delivered_torque.cpu())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_wheel_trial_matches_config_without_changing_legs():
+    import warp as wp
+    wp.init()
+    cpu, gpu, sweep = pi_fixture(), pi_fixture("cuda:0"), pi_fixture("cuda:0")
+    for term in (cpu, gpu):
+        term.cfg.wheel_velocity.update(response_time_s=.005, max_slew_nm_s=200.)
+    params = sweep.mit_params.cpu().tolist()
+    rows = torch.tensor([[1.1, *params[0][2:4], params[3][2], 200., .005]] * 2, device=sweep.device)
+    sweep.mit_trials = wp.from_torch(rows)
+    for _ in range(10):
+        for term in (cpu, gpu, sweep):
+            term._raw_actions.fill_(.7)
+            Action.apply_actions(term)
+        for term in (gpu, sweep):
+            torch.testing.assert_close(term._delivered_torque.cpu(), cpu._delivered_torque)

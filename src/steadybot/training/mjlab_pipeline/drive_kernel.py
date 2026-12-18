@@ -36,6 +36,7 @@ def drive(
     battery: wp.array2d(dtype=float), strength: wp.array2d(dtype=float),
     thermal: wp.array2d(dtype=float), response: wp.array2d(dtype=float),
     sag_factor: float, soft: float, hard: float, backlash: float, dt: float,
+    wheel_time: float, wheel_slew: float,
     response_time: float, slew: float, coulomb: float, stribeck: float,
     stribeck_speed: float, viscosity: float,
     previous: wp.array2d(dtype=float), remaining: wp.array2d(dtype=float),
@@ -55,6 +56,7 @@ def drive(
     maximum = limits[0, motor]
     command = commands[index, world, slot]
     requested = command * maximum
+    tau = response_time
     slew_rate = slew
     wheel = False
     error = float(0.0)
@@ -71,7 +73,8 @@ def drive(
         kd = params[motor, 3]
         # Only the matched evaluation supplies per-world overrides.
         if trials.shape[0] > 0:
-            slew_rate = trials[world, 4]
+            if trials.shape[1] == 5 or motor == 2 or motor == 6:
+                slew_rate = trials[world, 4]
             if motor == 2 or motor == 6:
                 kd = trials[world, 0]
             elif motor == 3 or motor == 7:
@@ -87,6 +90,12 @@ def drive(
                          - kd * gains[world, 1] * speed)
         elif kd > 0.0:
             wheel = True
+            tau = wheel_time
+            if trials.shape[0] == 0:
+                slew_rate = wheel_slew
+            elif trials.shape[1] == 6:
+                # The six-column sweep varies only the wheels.
+                tau = trials[world, 5]
             ki = pi_state[world, side, 3]
             diagnostic[world,motor,1] = speed
             error = goal - speed
@@ -128,7 +137,7 @@ def drive(
         pi_state[world, side, 0] = wp.clamp(integral, -limit, limit)
     if gap > 0.0:
         target = 0.0
-    alpha = 1.0 - wp.exp((-dt / response_time) / response[world, 0])
+    alpha = 1.0 - wp.exp((-dt / tau) / response[world, 0])
     torque = applied[world, motor]
     torque += wp.clamp(alpha * (target - torque), -slew_rate * dt, slew_rate * dt)
     if voltage > 0.0:
@@ -154,10 +163,13 @@ def apply_drive(term):
                             if cfg.mit_mode else [None, None, None, None, None])
     arrays = term._drive_arrays
     cursor = (term._delay_index - 1 - cfg.delay_steps) % term._delay.shape[0]
+    wheel = cfg.wheel_velocity or {}
     wp.launch(drive, dim=term._applied_torque.shape, inputs=[
         arrays[0], cursor, *arrays[1:4], wp.from_torch(data.joint_pos), wp.from_torch(data.joint_vel),
         *arrays[4:10], cfg.battery_sag_fraction, cfg.hip_roll_soft_limit_rad, cfg.hip_roll_hard_limit_rad,
-        cfg.backlash_rad, term._env.physics_dt, cfg.response_time_s, cfg.max_slew_nm_s,
+        cfg.backlash_rad, term._env.physics_dt,
+        wheel.get("response_time_s", cfg.response_time_s),
+        wheel.get("max_slew_nm_s", cfg.max_slew_nm_s), cfg.response_time_s, cfg.max_slew_nm_s,
         cfg.coulomb_friction_nm, cfg.stribeck_friction_nm, cfg.stribeck_speed_rad_s,
         cfg.viscous_friction_nm_s_rad, *arrays[10:],
         cfg.mit_mode["voltage_v"] / 24. if cfg.mit_mode else 0., *term._mit_arrays,

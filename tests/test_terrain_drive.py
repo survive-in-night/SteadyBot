@@ -82,3 +82,28 @@ def test_legacy_terrain_upgrade_preserves_supply_and_leg_gains():
     assert not terrain_wheel_upgrade(
         old, {**profile, "knee": {**profile["knee"], "kp": 18}}
     )
+
+
+def test_uphill_rollback_grace_and_reset():
+    d = TerrainDrive(torch.zeros(1), CFG)
+    unit = torch.tensor([[1., 0.]])
+    pos = torch.zeros(1, 2, 3)
+    on = torch.ones(1, dtype=torch.bool)
+
+    def back(grade=1., active=True):
+        pos[:, :, 0] -= .006
+        d.step(.02, pos, torch.zeros(1), unit, unit, torch.full((1, 2), -4.),
+               on[:, None].expand(-1, 2), on & active, on, ~on, torch.tensor([grade]))
+        return d.rollback_cost.item()
+
+    for _ in range(13):
+        assert back() == 0
+    assert back() > 0
+    assert d.stuck_time.item() == 0
+    assert back(grade=0.) == 0
+    for _ in range(40):
+        back()
+    assert d.rollback_cost.item() > 3.9
+    assert back(active=False) == 0
+    d.reset([0])
+    assert back() == 0

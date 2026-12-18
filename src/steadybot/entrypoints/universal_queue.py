@@ -124,11 +124,18 @@ def release_viewer(run):
     raise RuntimeError(f"Port {PORT} is still occupied")
 
 
-def main():
+def main(source=None):
     reach, mix = stages()
     Path("logs").mkdir(exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="universal_queue_", dir="logs"))
-    run = train(folder, "reach_terrain", "terrain_training.json", reach)
+    remaining = reach
+    if source is not None:
+        step = int(source.stem.removeprefix("model_"))
+        if not 0 <= step < reach - 1:
+            raise ValueError("Expected an unfinished ReachPoint checkpoint")
+        check_checkpoint(source, step)
+        remaining -= step + 1
+    run = train(folder, "reach_terrain", "terrain_training.json", remaining, source)
     checkpoint = run / f"model_{reach - 1}.pt"
     check_checkpoint(checkpoint, reach - 1)
     release_viewer(run)
@@ -137,4 +144,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resume", type=Path)
+    main(parser.parse_args().resume)

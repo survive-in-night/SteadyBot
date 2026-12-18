@@ -1,5 +1,6 @@
 """Seeded, head-on 2 m terrain trials. Run with python -m ...hill_eval model.pt report.json."""
 
+import itertools
 import hashlib
 import json
 from pathlib import Path
@@ -45,12 +46,25 @@ def trial(wrapper, policy, env):
     from .universal import ground
 
     j = env.jump
-    assert j.skills.focus == "reach_terrain" and env.num_envs in (128, 512)
+    assert j.skills.focus == "reach_terrain"
+    grid = list(itertools.product((1.1, .95, .75), (40., 100., 200.), (15., 10., 5.)))
+    assert env.num_envs in (128, 512, 128 * len(grid))
     motor = env.action_manager.get_term("torque")
-    sweep = env.num_envs == 512
+    sweep = env.num_envs > 128
     gains = (0, 1, 3, 5)
     if sweep:
         env.paired_trials = 128
+    if env.num_envs == 128 * len(grid):
+        import warp as wp
+        assert (motor.wheel_pi[:, :, 3] == 5).all()
+        gains = [f"{kd}/{slew:g}/{ms:g}" for kd, slew, ms in grid]
+        base = motor.mit_params.cpu().tolist()
+        params = motor.wheel_pi.new_tensor([
+            [kd, base[0][2], base[0][3], base[3][2], slew, ms / 1000]
+            for kd, slew, ms in grid
+        ]).repeat_interleave(128, 0)
+        motor.mit_trials = wp.from_torch(params)
+    elif sweep:
         motor.wheel_pi[:, :, 3] = motor.wheel_pi.new_tensor(gains).repeat_interleave(
             128
         )[:, None]
@@ -147,7 +161,7 @@ def trial(wrapper, policy, env):
         peak = torch.maximum(peak, along.masked_fill(~alive, 0.0))
         diag = motor.mit_diag[:, 2::4]
         speed = (delta[:, :, :2].mean(1) * unit).sum(1)
-        stalled = (speed < 0.05) & (j.mix.distance > 0.7)
+        stalled = (speed.abs() < 0.05) & (j.mix.distance > 0.7)
         slip = (0.075 * diag[:, :, 1].abs() - delta.norm(dim=2) > 0.18) & j.support
         gravity = env.scene["robot"].data.projected_gravity_b
         stats.append(
@@ -162,6 +176,8 @@ def trial(wrapper, policy, env):
                     j.support.all(1),
                     torch.rad2deg(torch.atan2(gravity[:, 1], -gravity[:, 2])).abs(),
                     torch.rad2deg(j.pitch_sine.clamp(-1, 1).asin()).abs(),
+                    speed <= -0.05,
+                    (j.mix.distance <= j.mix.radius),
                 ],
                 1,
             ).masked_fill(~alive[:, None], torch.nan)
@@ -180,6 +196,16 @@ def trial(wrapper, policy, env):
             reports[gain] = summarize(
                 start[ids], data[:, ids], rise[ids], peak[ids], falls[ids], holds[ids]
             )
+            section = data[:, ids]
+            seconds = (section[:, :, 0].isfinite().sum(0) + 1).clamp_max(len(data)) * env.step_dt
+            reports[gain]["total"] = dict(
+                mean_s=float(seconds.mean()), seconds=seconds.tolist(),
+                survived_1s=int((seconds >= 1).sum()), survived_5s=int((seconds >= 5).sum()),
+                rollback=float(section[:, :, 9].nanmean()),
+                mean_peak_m=float(peak[ids].mean()),
+                net_m_s=float(section[:, :, 0].nanmean()),
+                falls=int(falls[ids].sum()), held=int(holds[ids].sum()),
+            )
         return reports
     return summarize(start, data, rise, peak, falls, holds)
 
@@ -193,6 +219,9 @@ def summarize(start, data, rise, peak, falls, holds):
         means = stalled.mean(0).tolist() if len(stalled) else [None] * 9
         report[label] = dict(
             rise_m=float(rise[group].mean()),
+            rollback=float(rows[:, :, 9].nanmean()),
+            entered=int((rows[:, :, 10] == 1).any(0).sum()),
+            mean_peak_m=float(peak[group].mean()),
             passed_1_4m=int((peak[group] >= 1.4).sum()),
             falls=int(falls[group].sum()),
             held=int(holds[group].sum()),
@@ -211,6 +240,6 @@ def summarize(start, data, rise, peak, falls, holds):
 
 if __name__ == "__main__":
     result = jump_eval.evaluate(
-        Path(sys.argv[1]).resolve(), terrain_trials="ki" if "--ki" in sys.argv else True
+        Path(sys.argv[1]).resolve(), terrain_trials="drive" if "--drive" in sys.argv else ("ki" if "--ki" in sys.argv else True)
     )
     Path(sys.argv[2]).write_text(json.dumps(result, indent=2, allow_nan=False))

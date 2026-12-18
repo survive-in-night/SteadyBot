@@ -158,7 +158,7 @@ For the first 500 PPO updates of mountain ReachPoint, new targets start within �
 
 Run `python -m steadybot.entrypoints.universal_queue` from the repository root in the training environment with `psutil` installed. Keep the parent process running for both stages. It logs to `logs/universal_queue_*/`, checks the final ReachPoint checkpoint before releasing Viser on port 8082, then resumes Jump Mix on the same port. Both stages use 16,384 robots.
 
-Both profiles use wheel velocity control with Kp = 0, Kd = 1.1 and a command range of ±28 rad/s. With 75 mm wheels this corresponds to ±2.1 m/s without slip. Load, available torque and terrain affect actual travel speed. Jump Mix inherits the terrain drive settings. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Torque slew is 40 Nm/s. The model 2700 sweep below tested wheel Kd up to 0.65. The 1.1 setting is a separate experiment.
+Both profiles use wheel velocity control with Kp = 0, Kd = 0.75, Ki = 5 and a command range of ±28 rad/s. With 75 mm wheels this corresponds to ±2.1 m/s without slip. Load, available torque and terrain affect actual travel speed. Jump Mix inherits the terrain drive settings. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Wheel torque slew is 100 Nm/s with a nominal response time of 15 ms. Leg torque slew remains 40 Nm/s.
 
 For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 1e-5 to 2e-6 over indices 0–3499 and from 2e-6 to 1e-6 over 3500–9999. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
@@ -171,15 +171,20 @@ The climb bonus uses new ground elevation records during supported progress.
 Extending the legs does not increase ground elevation. While driving within
 60 degrees of the command and turning slower than 0.6 rad/s, each supported
 wheel has 0.30 s of tolerance for excess rolling speed above 0.18 m/s.
-Progress below 0.05 m/s for over one second gradually increases the stall cost.
-Only the largest of the tracking, slip and stall costs applies. Tune these
+Absolute along-command speed below 0.05 m/s for over one second increases the
+stall cost. Retreat at 0.05 m/s or faster on an uphill command gets an extra
+cost after 0.25 s of continuous rollback. It ramps over 0.5 s to at most 4
+per second, scaled by grade and reverse speed, reaching full speed weight at
+0.3 m/s. The original reverse tracking term still applies. The larger of
+tracking plus rollback and the traction costs wins. The extra cost is disabled
+during braking and within 0.7 m of a target. Tune these
 thresholds in `jump.universal.terrain_drive`.
 
 Run `python -m steadybot.training.mjlab_pipeline.hill_eval model.pt report.json`
 with a mountain checkpoint next to its saved training and scenario files.
 The four groups of 32 face targets 2 m away. Compare reports only when the
-start hashes match. The slow-motion metrics include reverse travel outside
-the braking zone. The slip estimate includes suspension motion.
+start hashes match. The current slow-motion metrics exclude rollback. Earlier
+reports included reverse travel in slow-motion metrics. The slip estimate includes suspension motion.
 
 ### Wheel PI controller
 
@@ -214,9 +219,25 @@ in every group, including the proportional baseline. Counts cover 128 trials.
 | 5 | 24 | 9 | 60 |
 
 Ki 1 achieved the most holds and tied for fewest falls. No controller
-advanced 1.4 m on any of the 32 uphill starts. The new training run
-uses Ki 5 and Kd 1.1 from scratch for both ReachPoint and Jump Mix.
-Repeat the comparison after retraining.
+advanced 1.4 m on any of the 32 uphill starts. The subsequent run began
+with Ki 5 and Kd 1.1 and changed wheel settings after checkpoint 200.
+
+### Wheel response sweep
+
+Run `python -m steadybot.training.mjlab_pipeline.hill_eval model_200.pt report.json --drive`
+with the original checkpoint configuration. [All 27 trials](drive200.csv)
+use seed 742 and identical starts within each terrain group. Rollback is the
+fraction of active frames moving away at 0.05 m/s or faster. No controller
+reached the zone. Prioritizing the 32 uphill starts, Kd 0.75 at 100 Nm/s and
+15 ms had the least rollback (65.0% versus 72.7%) and highest mean peak
+advance (5.1 versus 3.9 cm). Across all 128 starts, mean survival dropped
+from 2.06 to 1.90 s. These results measure the immediate controller change.
+Re-evaluate after training with the new reward.
+
+Use `python -m steadybot.entrypoints.universal_queue --resume path/to/model_200.pt`
+to retain the original total budget. Viser reports each wheel's proportional,
+integral, requested and delivered torque at the last physics tick, plus
+timers for stopping, uphill rollback and slip.
 
 For a separate checkpoint-based comparison with the current gains, run
 `python -m steadybot.entrypoints.hill_queue path/to/model_450.pt docs/hills_1600.json`

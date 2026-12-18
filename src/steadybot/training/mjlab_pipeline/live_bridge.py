@@ -611,6 +611,19 @@ class LiveTrainingBridge:
         if hasattr(torque, "mit_diag"):
             fields["mit_diag"] = torque.mit_diag[ids]
             fields["mit_delivered"] = torque._delivered_torque[ids]
+            if torque.cfg.wheel_velocity:
+                # Use the same delayed command and gain as the last physics tick.
+                # wheel_pi now contains the integral for the *next* tick.
+                diag = fields["mit_diag"][:, 2::4]
+                p = (diag[:, :, 0] - diag[:, :, 1]) * torque.cfg.wheel_velocity["kd"] * torque.mit_gains[ids, 1:2]
+                fields["wheel_components"] = torch.stack((p, diag[:, :, 2] - p), 2)
+                mix = getattr(getattr(self.env, "jump", None), "mix", None)
+                terrain = getattr(mix, "terrain", None)
+                if terrain is not None:
+                    fields["terrain_motion"] = torch.stack((
+                        terrain.along[ids], terrain.stuck_time[ids], terrain.rollback_time[ids],
+                        terrain.slip_time[ids].amax(1), terrain.rollback_cost[ids] * self.env.step_dt,
+                    ), 1)
         robot = self.env.scene["robot"].data
         fields.update(requested_action=torque.raw_action[ids], applied_action=torque.applied_normalized_action[ids],
                       tilt_deg=torch.rad2deg(torch.acos((-robot.projected_gravity_b[ids,2]).clamp(-1,1))),

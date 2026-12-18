@@ -486,6 +486,7 @@ class Exercises:
             climb, traction_cost = self.terrain.step(
                 dt, wheels, surface, direction, forward, omega, j.support, active,
                 (cmd[:, 0] > .5 * speed) & (j.yaw_rate.abs() < .6), self.last_along == 0,
+                grade=grade,
             )
             extra = (cfg["uphill_speed"] - w["speed_match"]) * grade
             mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])
@@ -493,7 +494,7 @@ class Exercises:
             reward = torch.where(near, 0., reward + climb + speed_bonus * active)
             # A stationary wheel already incurs the tracking "ignore" cost.
             # Use the stronger signal, preserving the legacy reverse cost.
-            cost = torch.maximum(cost, traction_cost)
+            cost = torch.maximum(cost + self.terrain.rollback_cost, traction_cost)
         elif "universal" in j.cfg:
             mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])
             reward=torch.where(self.goal_task & (self.distance<=.7),0.,reward+mastery*w["speed_match"]*quality)

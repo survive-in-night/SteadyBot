@@ -88,3 +88,17 @@ def test_hill_queue(tmp_path, monkeypatch):
     queue.run_queue(tmp_path / "model_425.pt", baseline)
     assert calls[0] == ("reach_terrain", 1175, "model_425.pt")
     assert calls[-1] == ("jump_mix", 6500, "model_3499.pt")
+
+
+def test_resume_reach_preserves_mix_budget(tmp_path, monkeypatch):
+    calls = []
+    def train(folder, profile, config, count, source):
+        calls.append((profile, count, source.name))
+        return folder
+    monkeypatch.setattr(queue, "train", train)
+    monkeypatch.setattr(queue, "release_viewer", lambda run: None)
+    monkeypatch.setattr(queue, "check_checkpoint", lambda *args: None)
+    monkeypatch.setattr(queue.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
+    queue.main(tmp_path / "model_200.pt")
+    assert calls == [("reach_terrain", 3299, "model_200.pt"),
+                     ("jump_mix", 6500, "model_3499.pt")]
