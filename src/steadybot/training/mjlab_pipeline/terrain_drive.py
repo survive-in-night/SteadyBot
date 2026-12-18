@@ -1,0 +1,70 @@
+"""Terrain signals for ground driving only. No privileged input reaches the actor."""
+
+import torch
+
+
+def terrain_factors(samples, center, direction, radius, cfg):
+    gradient = (samples[:, :2] - samples[:, 2:]) / (2 * radius)
+    uphill = ((gradient * direction).sum(1) / cfg["full_grade"]).clamp(0, 1)
+    # Opposite slopes can cancel at the crown of a bump.
+    relief = (samples - center[:, None]).abs().amax(1)
+    height_weight = 1 - (1 - cfg["min_height_weight"]) * (
+        relief / cfg["relief_m"]
+    ).clamp_max(1)
+    return uphill, height_weight
+
+
+class TerrainDrive:
+    def __init__(self, zero, cfg):
+        self.cfg = cfg
+        self.prev = zero.new_zeros((len(zero), 2, 3))
+        self.peak = zero.clone()
+        self.slip_time = zero.new_zeros((len(zero), 2))
+        self.stuck_time = zero.clone()
+        self.ready = zero.bool()
+
+    def reset(self, ids):
+        self.ready[ids] = False
+
+    def step(
+        self,
+        dt,
+        wheels,
+        ground_z,
+        direction,
+        forward,
+        omega,
+        contact,
+        active,
+        aligned,
+        new_route,
+    ):
+        cfg = self.cfg
+        valid = self.ready & ~new_route
+        delta = (wheels - self.prev) / dt
+        self.prev.copy_(wheels)
+        self.ready.fill_(True)
+        along = (delta[:, :, :2].mean(1) * direction).sum(1)
+        # Keep a high-water mark even while backing up or braking.
+        gain = (ground_z - self.peak).clamp(0, dt * 0.8)
+        self.peak = torch.where(valid, torch.maximum(self.peak, ground_z), ground_z)
+        enabled = active & valid & contact.any(1)
+        climb = gain / dt * enabled * (along / 0.15).clamp(0, 1)
+
+        # Compare each supported wheel with its own centre travel, including grade.
+        vx = (delta[:, :, :2] * forward[:, None]).sum(2)
+        rolling = vx.sign() * torch.hypot(vx, delta[:, :, 2])
+        excess = (0.075 * omega.abs() - rolling.abs() - cfg["slip_m_s"]).relu()
+        trying = enabled & aligned
+        self.slip_time = torch.where(
+            contact & trying[:, None] & (excess > 0), self.slip_time + dt, 0.0
+        )
+        slip = (excess.clamp_max(1) * (self.slip_time > cfg["slip_s"])).amax(1)
+        self.stuck_time = torch.where(
+            trying & (along < 0.05), self.stuck_time + dt, 0.0
+        )
+        stuck = (self.stuck_time - cfg["stall_s"]).clamp(0, 1)
+        # Do not charge twice for the same stalled wheel.
+        return cfg["climb"] * climb, torch.maximum(
+            cfg["slip"] * slip, cfg["stuck"] * stuck
+        )

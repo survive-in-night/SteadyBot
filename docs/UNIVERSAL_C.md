@@ -162,7 +162,40 @@ Both profiles use wheel velocity control with Kp = 0, Kd = 0.95 and a command ra
 
 For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 1e-5 to 2e-6 over indices 0–3499 and from 2e-6 to 1e-6 over 3500–9999. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
-Mountain ReachPoint and Jump Mix use a speed matching weight of 4.0. The bonus rewards tracking the commanded velocity and stays disabled within 0.7 m of a target. Flat ReachPoint retains 3.25.
+Mountain ReachPoint and Jump Mix use a speed matching weight of 6 on level
+ground. It rises linearly to 8 at a 30% uphill grade in the commanded direction.
+The existing mastery multiplier still applies. Speed and climbing bonuses stop
+within 0.7 m of a target. Flat ReachPoint retains 3.25.
+
+The climb bonus uses new ground elevation records during supported progress.
+Extending the legs does not increase ground elevation. While driving within
+60 degrees of the command and turning slower than 0.6 rad/s, each supported
+wheel has 0.30 s of tolerance for excess rolling speed above 0.18 m/s.
+Progress below 0.05 m/s for over one second gradually increases the stall cost.
+Only the largest of the tracking, slip and stall costs applies. Tune these
+thresholds in `jump.universal.terrain_drive`.
+
+Run `python -m steadybot.training.mjlab_pipeline.hill_eval model.pt report.json`
+with a mountain checkpoint next to its saved training and scenario files.
+The four groups of 32 face targets 2 m away. Compare reports only when the
+start hashes match. The slow-motion metrics include reverse travel outside
+the braking zone. The slip estimate includes suspension motion.
+
+For the matched restart, run
+`python -m steadybot.entrypoints.hill_queue path/to/model_350.pt docs/hills_1600.json`
+with the previous run's `hill_eval` report. The queue releases the GPU and
+viewer at checkpoint 1600 for a repeat trial. Matching starts produce
+`logs/hills350_*/comparison.json`. Training continues through checkpoint
+3499, followed by Jump Mix through 9999, even if the comparison fails.
+
+The [original checkpoint 1600 results](hills_1600.json) use 28 rad/s,
+Kd 0.95 and a 3.2 Nm cap at evaluation. On uphill trials, 11/32 advanced
+1.4 m and 3/32 held the target for two seconds. During slow or reversing
+steps outside 0.7 m, mean absolute wheel commands were 1.12 rad/s and
+mean delivered torque was 0.17 Nm. Only 0.20% of those wheel samples hit
+the dynamic torque limit. The earlier training run changed wheel settings
+after checkpoint 350, so the comparison also reflects different drive
+settings during training.
 
 ### Whole-map resets
 
@@ -336,7 +369,10 @@ Terrain ReachPoint and Jump Mix track the 200 mm stance during ordinary
 driving. With `drive_balance_floor` set to 0.5, half of the upright balance
 and height signal is available on two wheels even before the policy matches
 the commanded speed. Tilt gates still apply. Grounded height error incurs
-a separate cost. Jump commands and flight retain their own criteria.
+a separate cost. During driving the balance weight is 2 and the height weight
+is 1. The height reward and error cost taper to 20% as the largest ground
+height difference between the centre and a probe 15 cm away reaches 4 cm.
+Jump commands, posture exercises and flight retain their own criteria.
 Flat ReachPoint keeps the posture-only setting.
 
 ### Matched MIT controller trials
@@ -395,3 +431,9 @@ For the first resume from the older wheel profile, set
 only a wheel Kt change with an unchanged effective torque limit between
 uncalibrated MIT profiles. Legacy profiles use Kt times current as their cap.
 New checkpoints record the updated value.
+
+To resume the older uncalibrated 20 A mountain profile with 0.11 Nm/A
+wheels on the current 0.45 Nm/A, 3.2 Nm profile, set
+`STEADYBOT_UPGRADE_TERRAIN_WHEELS=1` for the migration run. The runner
+checks the leg settings, supply, geometry and actor inputs, and saves the
+first updated policy for verification. Normal resumes need no override.

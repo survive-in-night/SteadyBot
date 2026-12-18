@@ -852,8 +852,9 @@ class Jump:
         if self.slope_cfg:
             from .universal import slope_cosine, slope_level_cost
 
+            samples = getattr(self.mix, "slope_samples", None)
             self.slope_cos = slope_cosine(
-                env, sim.geom_xpos[:, self.wheels, :2].mean(1), self.slope_offsets
+                env, sim.geom_xpos[:, self.wheels, :2].mean(1), self.slope_offsets, samples
             )
             self.slope_cost = slope_level_cost(
                 self.tilt_cosine, self.slope_cos, self.support.any(1) & posture & ~fall, self.slope_cfg

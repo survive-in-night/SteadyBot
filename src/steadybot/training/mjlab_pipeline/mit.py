@@ -90,6 +90,15 @@ def wheel_kt_only(previous, current):
             and {**previous, "wheel": current["wheel"]} == current)
 
 
+def terrain_wheel_upgrade(previous, current):
+    """Explicit legacy terrain migration, preserving supply and leg settings."""
+    validate_profile(previous)
+    validate_profile(current)
+    return (not previous["calibrated"] and previous["current_limit_a"] == 20
+            and previous["wheel"] == {"kt_nm_a": .11}
+            and current == {**previous, "wheel": {"kt_nm_a": .45, "torque_limit_nm": 3.2}})
+
+
 def same_motor_hardware(previous, current):
     """Allow a controller gain change only, preserving motor and supply specs."""
     if not previous or not current:

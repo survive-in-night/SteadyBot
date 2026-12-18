@@ -183,7 +183,8 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
         import json
         scenario = json.loads(Path(f"modes/universal_c/{name}.json").read_text())
         assert scenario["jump"]["universal"]["wheel"] == {"kd": .95, "limit_rad_s": 28.}
-        assert scenario["jump"]["weights"]["speed_match"] == 4.0
+        assert scenario["jump"]["weights"]["speed_match"] == 6.0
+        assert scenario["jump"]["universal"]["terrain_drive"]["uphill_speed"] == 8.0
 
 
 @pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.95), ("jump_mix", 0.95)])
@@ -899,7 +900,7 @@ def test_tilt_limits_entry_and_braking_but_preserves_exit_cost():
 
 
 @pytest.mark.parametrize("profile", ["reach_flat", "reach_terrain", "jump_mix"])
-def test_ground_motion_balance_by_profile(profile):
+def test_ground_motion_balance_by_profile(profile, monkeypatch):
     from types import SimpleNamespace
     from steadybot.training.mjlab_pipeline.jump_mix import Exercises
     from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
@@ -912,8 +913,19 @@ def test_ground_motion_balance_by_profile(profile):
                         roll_cost=z, pitch_cost=z)
     m = Exercises(j)
     j.xyz[3, 0] = j.xyz[8, 0] = .5
+    env = SimpleNamespace(step_dt=.02)
+    if m.terrain is not None:
+        from steadybot.training.mjlab_pipeline import universal
+        monkeypatch.setattr(universal, "ground", lambda env, xy: xy[..., 0] * 0)
+        j.wheels = [0, 1]
+        j.slope_offsets = torch.tensor([[.15,0], [0,.15], [-.15,0], [0,-.15]])
+        j.support = torch.ones(9, 2, dtype=torch.bool)
+        j.yaw_rate = z
+        env.scene = {"robot": SimpleNamespace(data=SimpleNamespace(heading_w=z))}
+        env.sim = SimpleNamespace(data=SimpleNamespace(geom_xpos=torch.zeros(9,2,3)))
+        env.action_manager = SimpleNamespace(get_term=lambda _: SimpleNamespace(mit_diag=torch.zeros(9,8,4)))
     def score(error):
-        m.reward(j, SimpleNamespace(step_dt=.02), z + error, z+1, ~z.bool(), ~z.bool(),
+        m.reward(j, env, z + error, z+1, ~z.bool(), ~z.bool(),
                  j.xyz[:, 0] == 0, z.bool(), ~z.bool(), j.xyz[:, :2], z+1)
         return torch.stack([j.terms[k] for k in ("travel", "level", "support")])
     normal = score(0.)
@@ -922,9 +934,21 @@ def test_ground_motion_balance_by_profile(profile):
         assert m.height_mode == "all"
         assert j.terms["height_error"][3] < 0
         j.xyz[7, 0] = 1.
-        m.reward(j, SimpleNamespace(step_dt=.02), z, z+1, ~z.bool(), ~z.bool(),
+        m.reward(j, env, z, z+1, ~z.bool(), ~z.bool(),
                  j.xyz[:, 0] == 0, z.bool(), ~z.bool(), torch.zeros(9, 2), z+1)
         assert j.terms["level"][7] > 0 and j.terms["height"][7] > 0
+        m.goal_task[7:] = True
+        m.distance[7:] = .7
+        score(.05)
+        assert j.terms["travel"][7:].eq(0).all()
+        flat = j.terms["travel"][3].clone()
+        flat_error = j.terms["height_error"].clone()
+        monkeypatch.setattr(universal, "ground", lambda env, xy: xy[..., 0] * .35)
+        score(.05)
+        assert j.terms["travel"][3] > flat
+        assert j.terms["travel"][7:].eq(0).all()
+        torch.testing.assert_close(j.terms["height_error"][3], flat_error[3] * .2)
+        torch.testing.assert_close(j.terms["height_error"][:3], flat_error[:3])
         return
     assert m.ignore_height.tolist() == [False]*3 + [True]*6
     torch.testing.assert_close(low[:, 3:], normal[:, 3:])

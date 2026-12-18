@@ -261,9 +261,10 @@ def ground(env, xy):
     )
 
 
-def slope_cosine(env, center, offsets):
+def slope_cosine(env, center, offsets, heights=None):
     """Estimate steepness from the wheel footprint, independent of body yaw."""
-    heights = ground(env, center[:, None, :] + offsets)
+    if heights is None:
+        heights = ground(env, center[:, None, :] + offsets)
     gradient = (heights[:, :2] - heights[:, 2:]) / (2 * offsets[0, 0])
     return torch.rsqrt(1 + gradient.square().sum(1))
 

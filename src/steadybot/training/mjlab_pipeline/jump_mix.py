@@ -108,6 +108,10 @@ class Exercises:
         self.cfg = j.cfg["mix"]
         self.height_mode = j.cfg.get("universal", {}).get("body_height_reward", "all")
         self.balance_floor = j.cfg.get("universal", {}).get("drive_balance_floor", 0.)
+        self.terrain = None
+        if terrain := j.cfg.get("universal", {}).get("terrain_drive"):
+            from .terrain_drive import TerrainDrive
+            self.terrain = TerrainDrive(zero, terrain)
         self.motion_credit = torch.ones_like(zero)
         self.tilt_credit = torch.ones_like(zero)
         self.radius = torch.full_like(zero, self.cfg["radius_m"])
@@ -151,6 +155,8 @@ class Exercises:
             self.course_counts.zero_()
 
     def reset(self, j, env, ids, orientations=None):
+        if self.terrain is not None:
+            self.terrain.reset(ids)
         r = uniform_batch(
             env, ids, env.steadybot_episode_counters[ids], 8621, 0.0, 1.0, (12,)
         )
@@ -377,7 +383,9 @@ class Exercises:
         reach_reward = (
             w["entry"] * entry * self.tilt_credit - w["exit"] * exit_zone + w["approach"] * progress * self.motion_credit
         ) / dt
-        reach_reward += w["zone"] * inside * self.tilt_credit - w["stall"] * (self.stopped > 1)
+        reach_reward += w["zone"] * inside * self.tilt_credit
+        if self.terrain is None:
+            reach_reward -= w["stall"] * (self.stopped > 1)
         # Gate only positive approach credit. Retreat and exit costs stay intact.
         approach = along.clamp(-1, 1)
         approach = torch.where(approach > 0, approach * self.motion_credit, approach)
@@ -457,7 +465,36 @@ class Exercises:
         reward, cost, quality, accurate = travel_score(
             cmd, velocity, self.last_along, w
         )
-        if "universal" in j.cfg:
+        if self.terrain is not None:
+            from .terrain_drive import terrain_factors
+            from .universal import ground
+            cfg = self.terrain.cfg
+            wheels = env.sim.data.geom_xpos[:, j.wheels]
+            center = wheels[:, :, :2].mean(1)
+            samples = ground(env, center[:, None] + j.slope_offsets)
+            self.slope_samples = samples
+            surface = ground(env, center)
+            yaw = env.scene["robot"].data.heading_w
+            forward = torch.stack((yaw.cos(), yaw.sin()), 1)
+            world = forward * cmd[:, :1] + torch.stack((-forward[:, 1], forward[:, 0]), 1) * cmd[:, 1:]
+            direction = world / speed[:, None].clamp_min(1e-6)
+            grade, height_weight = terrain_factors(samples, surface, direction, j.slope_offsets[0, 0], cfg)
+            driving = (j.task == DRIVE) | (j.task == MANEUVER) | self.goal_task
+            near = self.goal_task & (self.distance <= .7)
+            active = driving & moving & ~near & ~fall & ~self.brake
+            omega = env.action_manager.get_term("torque").mit_diag[:, 2::4, 1]
+            climb, traction_cost = self.terrain.step(
+                dt, wheels, surface, direction, forward, omega, j.support, active,
+                (cmd[:, 0] > .5 * speed) & (j.yaw_rate.abs() < .6), self.last_along == 0,
+            )
+            extra = (cfg["uphill_speed"] - w["speed_match"]) * grade
+            mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])
+            speed_bonus = (mastery * w["speed_match"] + (1 + mastery) * extra) * quality
+            reward = torch.where(near, 0., reward + climb + speed_bonus * active)
+            # A stationary wheel already incurs the tracking "ignore" cost.
+            # Use the stronger signal, preserving the legacy reverse cost.
+            cost = torch.maximum(cost, traction_cost)
+        elif "universal" in j.cfg:
             mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])
             reward=torch.where(self.goal_task & (self.distance<=.7),0.,reward+mastery*w["speed_match"]*quality)
         self.speed_hold = torch.where(
@@ -475,7 +512,11 @@ class Exercises:
         valid = (blend >= 1) & (j.slot_age >= 0.6 + dt) & stationary
         improvement = (self.last_error - err.abs()) * valid
         self.last_error = err.abs()
-        standing = credit * stationary * h * self.tilt_credit
+        pose_quality = h
+        if self.terrain is not None:
+            height_weight = torch.where(driving, height_weight, 1.)
+            pose_quality = 1 - height_weight * (1 - h)
+        standing = credit * stationary * pose_quality * self.tilt_credit
         drive = credit * moving * self.motion_credit
         # A fresh policy needs a balance signal before it can match speed.
         balance = quality * drive
@@ -483,7 +524,7 @@ class Exercises:
             balance = ((1 - self.balance_floor) * balance
                        + self.balance_floor * drive * both * self.tilt_credit).masked_fill(fall, 0.)
         j.terms["height"] = (
-            w["height"] * standing * both
+            w["height"] * credit * stationary * h * self.tilt_credit * both
             + w["drive_height"] * h * balance * both
         )
         j.terms["level"] = (
@@ -505,6 +546,9 @@ class Exercises:
         if self.balance_floor:
             j.terms["height_error"] -= w["height_error"] * (1 - h) * moving * both * ~fall
         j.terms["height_progress"] = w["height_progress"] * improvement / dt
+        if self.terrain is not None:
+            for key in ("height", "height_error", "height_progress"):
+                j.terms[key] = j.terms[key] * height_weight
         if not j.manual:
             along = (velocity * cmd).sum(1) / speed.clamp_min(1e-6)
             j.terms["target"] = self.targets(j, dt, fall, settled, along)

@@ -1,0 +1,84 @@
+import json
+from pathlib import Path
+
+import torch
+
+from steadybot.training.mjlab_pipeline.terrain_drive import (
+    TerrainDrive,
+    terrain_factors,
+)
+from steadybot.training.mjlab_pipeline.mit import terrain_wheel_upgrade
+from steadybot.training.mjlab_pipeline.config_overlay import load_overlay
+
+CFG = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"][
+    "universal"
+]["terrain_drive"]
+
+
+def test_grade_and_height_are_independent():
+    samples = torch.tensor(
+        [
+            [0.0, 0.0, 0.0, 0.0],
+            [0.05, 0.0, -0.05, 0.0],
+            [-0.05, 0.0, 0.05, 0.0],
+            [0.0, 0.05, 0.0, -0.05],
+            [-0.04, 0.0, -0.04, 0.0],
+        ]
+    )
+    grade, height = terrain_factors(
+        samples, torch.zeros(5), torch.tensor([[1.0, 0.0]]), 0.15, CFG
+    )
+    torch.testing.assert_close(grade, torch.tensor([0.0, 1.0, 0.0, 0.0, 0.0]))
+    torch.testing.assert_close(height, torch.tensor([1.0, 0.2, 0.2, 0.2, 0.2]))
+
+
+def test_climb_and_slip():
+    d = TerrainDrive(torch.zeros(1), CFG)
+    unit = torch.tensor([[1.0, 0.0]])
+
+    def step(x=0.0, z=0.0, omega=0.0, active=True, aligned=True, contact=(True, True)):
+        return d.step(
+            0.02,
+            torch.tensor([[[x, 0.0, z], [x, 0.0, z]]]),
+            torch.tensor([z]),
+            unit,
+            unit,
+            torch.tensor([[omega, 0.0]]),
+            torch.tensor([contact]),
+            torch.tensor([active]),
+            torch.tensor([aligned]),
+            torch.tensor([False]),
+        )
+
+    assert step()[0] == 0
+    assert step(0.01, 0.005)[0] > 0
+    assert step()[0] == 0
+    assert step(0.01, 0.005)[0] == 0
+    d.reset([0])
+    assert step(0.1, 0.05)[0] == 0
+    for _ in range(12):
+        assert step(omega=10.0)[1] == 0
+    for _ in range(10):
+        cost = step(omega=10.0)[1]
+    assert cost > 0
+    assert step(omega=10.0, contact=(False, True))[1] == 0
+    for _ in range(110):
+        assert step(omega=10.0, aligned=False)[1] == 0
+    for _ in range(105):
+        cost = step()[1]
+    assert cost == CFG["stuck"]
+    assert step(active=False)[1] == 0
+    d.reset([0])
+    assert step()[1] == 0
+
+
+def test_legacy_terrain_upgrade_preserves_supply_and_leg_gains():
+    profile = load_overlay(Path("modes/universal_c/terrain_training.json"))["actuator"][
+        "mit_mode"
+    ]
+    old = {**profile, "wheel": {"kt_nm_a": 0.11}}
+    assert terrain_wheel_upgrade(old, profile)
+    assert not terrain_wheel_upgrade(old, {**profile, "voltage_v": 48})
+    assert not terrain_wheel_upgrade(
+        old, {**profile, "knee": {**profile["knee"], "kp": 18}}
+    )

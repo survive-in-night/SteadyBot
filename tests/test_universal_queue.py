@@ -54,3 +54,33 @@ class QueueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_hill_queue(tmp_path, monkeypatch):
+    from steadybot.entrypoints import hill_queue as queue
+
+    monkeypatch.chdir(tmp_path)
+    Path("logs").mkdir()
+    baseline = tmp_path / "old.json"
+    baseline.write_text('{"starts":"paired"}')
+    calls = []
+
+    def train(folder, stage, config, count, source):
+        calls.append((stage, count, source.name))
+        return folder
+
+    def evaluate(args, **kwargs):
+        Path(args[-1]).write_text(baseline.read_text())
+
+    monkeypatch.setattr(queue, "train", train)
+    monkeypatch.setattr(queue, "check_checkpoint", lambda *args: None)
+    monkeypatch.setattr(queue, "release_viewer", lambda run: None)
+    monkeypatch.setattr(queue, "stages", lambda: (3500, 6500))
+    monkeypatch.setattr(queue.subprocess, "run", evaluate)
+    queue.run_queue(tmp_path / "model_350.pt", baseline)
+    assert calls == [
+        ("reach_terrain", 1250, "model_350.pt"),
+        ("reach_terrain", 1899, "model_1600.pt"),
+        ("jump_mix", 6500, "model_3499.pt"),
+    ]
+    assert list(Path("logs").glob("*/comparison.json"))

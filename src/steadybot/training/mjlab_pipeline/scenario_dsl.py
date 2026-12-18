@@ -285,6 +285,17 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             raise ScenarioValidationError("Universal profile requires universal-c-128")
         if "universal" in j:
             u=j["universal"]
+            if isinstance(u, dict) and "terrain_drive" in u:
+                drive = u["terrain_drive"]
+                keys = {"uphill_speed", "full_grade", "relief_m", "min_height_weight",
+                        "slip_m_s", "slip_s", "stall_s", "climb", "slip", "stuck"}
+                if (u.get("focus") not in ("jump_mix", "reach_terrain") or not u.get("slope_alignment")
+                        or not isinstance(drive, dict) or set(drive) != keys
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+                               for v in drive.values())
+                        or drive["min_height_weight"] > 1
+                        or drive["uphill_speed"] < weights.get("speed_match", WEIGHTS["speed_match"])):
+                    raise ScenarioValidationError("Invalid terrain driving rewards")
             if not isinstance(u,dict) or not isinstance(u.get("wheel"),dict) or not isinstance(u.get("sensors"),dict):
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
             if u.get("geometry", "legacy") not in ("legacy", "offset_v2", "planar_v3", "planar_v4"):

@@ -10,7 +10,7 @@ import torch
 
 
 @torch.no_grad()
-def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, wheel_limits=None, mit_trials=None):
+def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, wheel_limits=None, mit_trials=None, terrain_trials=False):
     import mjlab.tasks  # noqa: F401 - register the task before loading it
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
@@ -28,7 +28,7 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
     )
     apply_overlay(cfg, agent, load_overlay(checkpoint.parent / "training.json"))
     universal="universal" in cfg.commands["motion"].scenario_program["jump"]
-    cfg.scene.num_envs = 9*128 if universal and not stand_probe and not wheel_limits else 128
+    cfg.scene.num_envs = 9*128 if universal and not stand_probe and not wheel_limits and not terrain_trials else 128
     if mit_trials:
         from .mit_eval import pair_randomization
         for key in ("inertial_parameters", "joint_damping", "wheel_friction", "encoder_bias"):
@@ -50,6 +50,9 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
                 "pose_levels", [1, 1]
             )
         policy = runner.get_inference_policy(device=env.device)
+        if terrain_trials:
+            from .hill_eval import trial
+            return trial(wrapper, policy, env)
         if mit_trials:
             from .mit_eval import compare
             return compare(wrapper, policy, env, mit_trials)

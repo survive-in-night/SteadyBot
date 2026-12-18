@@ -267,7 +267,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 if "min_push_gain" in self.jump:
                     self._jump_evaluations += tuple(range(1500, self.current_learning_iteration+num_learning_iterations, 500))
             self._final_iteration = self.current_learning_iteration + num_learning_iterations - 1
-            if (os.getenv("STEADYBOT_WHEEL_BASELINE")
+            if ((os.getenv("STEADYBOT_WHEEL_BASELINE") or os.getenv("STEADYBOT_UPGRADE_TERRAIN_WHEELS") == "1")
                     and (self.jump or {}).get("universal", {}).get("focus") == "reach_terrain"):
                 self._wheel_first_update = self.current_learning_iteration
             if (self.jump or {}).get("universal"):
@@ -516,6 +516,14 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if migrate:
                 terms.remove("jump_phase_state")
             same_gains = meta.get("mit_mode") == self.mit_mode
+            if (not same_gains and load_cfg is None
+                    and os.getenv("STEADYBOT_UPGRADE_TERRAIN_WHEELS") == "1"
+                    and self.jump.get("universal", {}).get("focus") == "reach_terrain"
+                    and (meta.get("jump") or {}).get("universal", {}).get("focus") == "reach_terrain"):
+                from .mit import terrain_wheel_upgrade
+                same_gains = terrain_wheel_upgrade(meta.get("mit_mode"), self.mit_mode)
+                if same_gains:
+                    print("[MIT] Terrain wheel upgrade: 2.2 -> 3.2 Nm, Kt 0.45", flush=True)
             if (not same_gains and self.jump.get("universal")
                     and os.getenv("STEADYBOT_RETUNE_WHEEL_KT") == "1"
                     and (load_cfg is None or load_cfg == {"actor": True})):
