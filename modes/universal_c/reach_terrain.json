@@ -196,8 +196,8 @@
         "turn_per_rad": 0.8
       },
       "wheel": {
-        "limit_rad_s": 24.0,
-        "kd": 0.90
+        "limit_rad_s": 28.0,
+        "kd": 0.95
       },
       "recovery": {
         "cutoff_deg": 18.0,

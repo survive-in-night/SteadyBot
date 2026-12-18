@@ -160,11 +160,11 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     for name in ("reach_terrain", "jump_mix"):
         import json
         scenario = json.loads(Path(f"modes/universal_c/{name}.json").read_text())
-        assert scenario["jump"]["universal"]["wheel"] == {"kd": .90, "limit_rad_s": 24.}
+        assert scenario["jump"]["universal"]["wheel"] == {"kd": .95, "limit_rad_s": 28.}
         assert scenario["jump"]["weights"]["speed_match"] == 4.0
 
 
-@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.90), ("jump_mix", 0.90)])
+@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 0.95), ("jump_mix", 0.95)])
 def test_wheel_speed_and_roll_feedback(profile, kd):
     from types import SimpleNamespace as NS
     from steadybot.training.mjlab_pipeline.mit import initialize, request
@@ -197,6 +197,11 @@ def test_wheel_speed_and_roll_feedback(profile, kd):
     torch.testing.assert_close(effort[0, 2::4], torch.tensor([kd, -kd]))
     assert effort[0, 3] > 0 and effort[0, 7] < 0
     assert (term.mit_params[2::4, 2] == 0).all()
+    # Both wheels must reach the same speed limit in reverse and forward.
+    command[0, 2::4] = torch.tensor([-1., 1.])
+    request(term, command, torch.zeros_like(command))
+    expected = torch.tensor([-1., 1.]) * wheel["limit_rad_s"]
+    torch.testing.assert_close(term.mit_diag[0, 2::4, 0], expected)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA QAT parity")
