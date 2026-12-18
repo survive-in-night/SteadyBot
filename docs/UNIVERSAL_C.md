@@ -381,3 +381,17 @@ For the first full resume across different leg gains, set
 `$env:STEADYBOT_RETUNE_MIT = "1"` in the launching PowerShell session.
 Universal C still checks the saved motor constants, supply, morphology
 and observation layout. Ordinary resumes keep strict gain matching.
+
+Mountain ReachPoint and Jump Mix use an experimental effective wheel torque
+constant of 0.45 Nm/A and an independent output cap of 3.2 Nm per wheel.
+The effective limit is `min(Kt * current_limit_a, torque_limit_nm)`.
+At 20 A the output cap binds, so reaching it requires about 7.11 A.
+The simulation applies this ceiling to the MIT current model, the drive
+torque envelope and MuJoCo controls. Speed, supply sag and slew limits can
+reduce delivered torque. The original flat profile retains 2.2 Nm.
+
+For the first resume from the older wheel profile, set
+`$env:STEADYBOT_RETUNE_WHEEL_KT = "1"` for that launch only. This permits
+only a wheel Kt change with an unchanged effective torque limit between
+uncalibrated MIT profiles. Legacy profiles use Kt times current as their cap.
+New checkpoints record the updated value.

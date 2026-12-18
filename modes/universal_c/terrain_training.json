@@ -6,7 +6,8 @@
     "mit_mode": {
       "hip": {"kp": 12.0, "kd": 0.4},
       "knee": {"kp": 12.0, "kd": 0.4},
-      "roll": {"kp": 12.0, "kd": 0.25}
+      "roll": {"kp": 12.0, "kd": 0.25},
+      "wheel": {"kt_nm_a": 0.45, "torque_limit_nm": 3.2}
     }
   }
 }

@@ -13,6 +13,8 @@ def validate_profile(profile):
     for name in ("hip", "knee", "roll", "wheel"):
         row = profile[name]
         expected = {"kt_nm_a"} if name == "wheel" else {"kt_nm_a", "kp", "kd"}
+        if name == "wheel" and isinstance(row, dict) and "torque_limit_nm" in row:
+            expected.add("torque_limit_nm")
         if not isinstance(row, dict) or set(row) != expected:
             raise ValueError(f"Invalid MIT parameters for {name}")
         numbers.extend(row.values())
@@ -34,6 +36,12 @@ def motor_rows(profile, knee_max_deg=26):
         rows.append([math.radians(low), math.radians(high), cfg.get("kp", 0.),
                      cfg.get("kd", 0.), cfg["kt_nm_a"] * profile["current_limit_a"]])
     return rows + rows[:3]
+
+
+def wheel_limit_nm(profile):
+    """Keep the output cap independent of the current-limited torque."""
+    current_ceiling = motor_rows(profile)[2][4]
+    return min(current_ceiling, profile["wheel"].get("torque_limit_nm", current_ceiling))
 
 
 def initialize(term):
@@ -70,6 +78,16 @@ def request(term, commands, velocity):
         return torch.where(kp>0,effort,kd*term.mit_gains[:,1:]*(desired-velocity))
     term.mit_diag[:, :, 1] = actual
     return torch.where(kp > 0, effort, commands * term._active_limits)
+
+
+def wheel_kt_only(previous, current):
+    """Allow a simulation-only change of the wheel torque constant."""
+    validate_profile(previous)
+    validate_profile(current)
+    # Older checkpoints used Kt * Imax as the implicit output cap.
+    return (not previous["calibrated"] and not current["calibrated"]
+            and wheel_limit_nm(previous) == wheel_limit_nm(current)
+            and {**previous, "wheel": current["wheel"]} == current)
 
 
 def same_motor_hardware(previous, current):

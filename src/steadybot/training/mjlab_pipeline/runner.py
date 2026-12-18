@@ -516,6 +516,13 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if migrate:
                 terms.remove("jump_phase_state")
             same_gains = meta.get("mit_mode") == self.mit_mode
+            if (not same_gains and self.jump.get("universal")
+                    and os.getenv("STEADYBOT_RETUNE_WHEEL_KT") == "1"
+                    and (load_cfg is None or load_cfg == {"actor": True})):
+                from .mit import wheel_kt_only
+                same_gains = wheel_kt_only(meta.get("mit_mode"), self.mit_mode)
+                if same_gains:
+                    print(f"[MIT] Updated simulated wheel Kt to {self.mit_mode['wheel']['kt_nm_a']} Nm/A", flush=True)
             if (not same_gains and load_cfg is None and self.jump.get("universal")
                     and os.getenv("STEADYBOT_RETUNE_MIT") == "1"):
                 from .mit import same_motor_hardware

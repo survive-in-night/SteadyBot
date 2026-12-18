@@ -30,12 +30,15 @@ def stance_angles(link_m, height):
     return hip, -2 * hip
 
 
-def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy", knee_max_deg=26):
+def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy",
+                  knee_max_deg=26, wheel_limit_nm=None):
     from .robot import get_steadybot_spec
 
     from .robot import universal_spec
     spec = universal_spec(geometry) if dual else get_steadybot_spec()
     for side in ("left", "right"):
+        if dual and wheel_limit_nm is not None:
+            spec.actuator(side + "_wheel_motor").ctrlrange[:] = (-wheel_limit_nm, wheel_limit_nm)
         # MJCF uses degrees. The lower link starts at -100° relative to the thigh.
         spec.joint(side + "_knee_joint").range[1] = knee_max_deg
         spec.body(side + "_hip_roll_carrier").pos[2] = 0.05
@@ -128,7 +131,13 @@ def configure(cfg, agent):
         cfg.events.pop("common_hip_roll",None)
         robot.articulation=replace(robot.articulation,actuators=(XmlActuatorCfg(target_names_expr=OBSERVED_JOINT_NAMES),))
         torque.actuator_names=OBSERVED_JOINT_NAMES
-        torque.torque_limits_nm=(*torque.torque_limits_nm[:7],torque.torque_limits_nm[3])
+        # Both the drive envelope and MuJoCo enforce the output cap.
+        from .mit import wheel_limit_nm
+        wheel_limit = wheel_limit_nm(torque.mit_mode)
+        limits = list(torque.torque_limits_nm)
+        limits[2] = limits[6] = wheel_limit
+        limits[7] = limits[3]
+        torque.torque_limits_nm = tuple(limits)
         torque.no_load_speed_rad_s=(speed,speed,85.,speed)*2
         torque.push_kd=None
         torque.wheel_velocity=params["universal"]["wheel"]
@@ -137,6 +146,7 @@ def configure(cfg, agent):
         centered_spec, params.get("link_m", 0.1), params["heights_m"][1], dual="universal" in params,
         geometry=params.get("universal", {}).get("geometry", "legacy"),
         knee_max_deg=params.get("universal", {}).get("knee_max_deg", 26),
+        wheel_limit_nm=wheel_limit if "universal" in params else None,
     )
     robot.init_state.pos = (0.0, 0.0, params["heights_m"][1])
     if params.get("link_m") == 0.14:

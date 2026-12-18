@@ -110,7 +110,12 @@ def test_gradient():
     assert a.passes.grad.abs().sum(1).min() > 0
 
 
-def test_registered_profile():
+@pytest.mark.parametrize("scenario,training,limit", [
+    ("scenario", "training", 2.2),
+    ("reach_terrain", "terrain_training", 3.2),
+    ("jump_mix", "jump_mix_training", 3.2),
+])
+def test_registered_profile(scenario, training, limit):
     from steadybot.training.mjlab_pipeline.registration import register_steadybot_tasks
     from steadybot.training.mjlab_pipeline.env_cfg import apply_scenario_program
     from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
@@ -122,9 +127,18 @@ def test_registered_profile():
     env = load_env_cfg(name)
     agent = load_rl_cfg(name)
     apply_scenario_program(
-        env, load_scenario_program(Path("modes/universal_c/scenario.json"))
+        env, load_scenario_program(Path(f"modes/universal_c/{scenario}.json"))
     )
-    apply_overlay(env, agent, load_overlay(Path("modes/universal_c/training.json")))
+    apply_overlay(env, agent, load_overlay(Path(f"modes/universal_c/{training}.json")))
+    from steadybot.training.mjlab_pipeline.mit import motor_rows
+    torque = env.actions["torque"]
+    model = env.scene.entities["robot"].spec_fn().compile()
+    for index, side in ((2, "left"), (6, "right")):
+        assert torque.torque_limits_nm[index] == limit
+        assert motor_rows(torque.mit_mode)[index][4] == (2.2 if scenario == "scenario" else 9.0)
+        motor = model.actuator(side + "_wheel_motor")
+        assert motor.ctrllimited[0]
+        assert tuple(motor.ctrlrange) == (-limit, limit)
     assert list(env.observations["actor"].terms) == ["hardware", "travel_direction_xyz"]
     assert agent.actor.class_name.endswith(":Universal")
     assert len(env.actions["torque"].actuator_names) == 8
@@ -133,7 +147,7 @@ def test_registered_profile():
 
 def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     import csv
-    from steadybot.training.mjlab_pipeline.mit import same_motor_hardware
+    from steadybot.training.mjlab_pipeline.mit import same_motor_hardware, wheel_kt_only
     from steadybot.training.mjlab_pipeline.mit_eval import choose
 
     with Path("docs/mit_2700.csv").open() as stream:
@@ -153,7 +167,15 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     actuator = terrain["actuator"]
     assert actuator["max_slew_nm_s"] == slew
     mit = actuator["mit_mode"]
-    assert same_motor_hardware(flat["actuator"]["mit_mode"], mit)
+    old = {**mit, "wheel": flat["actuator"]["mit_mode"]["wheel"]}
+    assert same_motor_hardware(flat["actuator"]["mit_mode"], old)
+    assert not same_motor_hardware(old, mit)
+    assert not wheel_kt_only(old, mit)
+    old = {**mit, "wheel": {"kt_nm_a": 0.16}}
+    assert wheel_kt_only(old, mit)
+    assert not wheel_kt_only(old, {**mit, "wheel": {"kt_nm_a": 0.45}})
+    assert not wheel_kt_only(old, {**mit, "current_limit_a": 25})
+    assert not wheel_kt_only({**old, "calibrated": True}, {**mit, "calibrated": True})
     for joint in ("hip", "knee"):
         assert (mit[joint]["kp"], mit[joint]["kd"]) == (leg, damping)
     assert (mit["roll"]["kp"], mit["roll"]["kd"]) == (roll, .25)
