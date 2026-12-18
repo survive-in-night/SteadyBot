@@ -372,6 +372,19 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                                for k, v in limits.items() if k != "grace_s")):
                     raise ScenarioValidationError("Invalid ReachPoint hold thresholds")
+            if "leg_assist" in u:
+                legs = u["leg_assist"]
+                if ("wheel_assist" not in u or not isinstance(legs, dict)
+                        or set(legs) != {"hip", "knee", "roll"}):
+                    raise ScenarioValidationError("Leg assistance requires three groups and wheel guidance")
+                for group in legs.values():
+                    if (not isinstance(group, dict)
+                            or not all(type(group.get(k)) is int for k in ("start", "full", "fade", "off"))
+                            or not 0 <= group["start"] < group["full"] <= group["fade"] < group["off"]
+                            or not all(type(group.get(k)) in (int, float) and math.isfinite(group[k])
+                                       and group[k] > 0 for k in ("peak", "loss"))
+                            or group["peak"] > 1):
+                        raise ScenarioValidationError("Invalid ReachPoint leg assistance")
             if "wheel_assist" in u:
                 a = u["wheel_assist"]
                 times = ("start", "full", "fade", "off")

@@ -144,6 +144,14 @@ def _reach_conditions(frame, i):
                    f"Reference L/R {tl:+.2f} / {tr:+.2f} rad/s<br>"
                    f"Final L/R {fl:+.2f} / {fr:+.2f} rad/s<br>"
                    f"Update {update:.0f} · Last weighted imitation loss {loss:.6f} (batch)</p>")
+    if "leg_guide" in frame:
+        data = frame["leg_guide"][i]
+        credit += "<p><b>Leg residual · L/R degrees</b><br>Policy → reference → final · weighted loss (batch)"
+        for k, name in enumerate(("Hip", "Knee", "Hip Roll")):
+            pairs = [f"{data[n+2*k]:+.1f}/{data[n+2*k+1]:+.1f}" for n in (3, 9, 15)]
+            credit += (f"<br><b>{name} · {data[k]:.1%}</b> · {data[21+k]:.6f}<br>"
+                       + " → ".join(pairs))
+        credit += "</p>"
     if "reach_turn" in frame:
         turn, away, weight, yaw = frame["reach_turn"][i]
         state = ("Braking zone" if distance <= .7 else "Turning away" if away > 0

@@ -14,6 +14,7 @@ def fixture():
     xyz = torch.tensor([[0., 1., .2], [1., 0., .2], [0., 0., .2], [0., -1., .2]])
     j = NS(cfg=cfg, manual=False, xyz=xyz, task=torch.full((4,), REACH),
            skills=NS(updates=2222), guide=NS(demo=torch.zeros(4, 8)))
+    del j.cfg["universal"]["leg_assist"]
     return j
 
 
@@ -111,3 +112,54 @@ def test_graph_replay_changes_schedule_without_recapture():
         assert bool(gradient.any()) == bool(action.any()) == (500 <= step < 2500)
         assert not gradient[3::4].any() and not action[3::4].any()
         assert torch.isfinite(gradient).all()
+
+
+def test_leg_reference_loss_and_reset():
+    from steadybot.training.mjlab_pipeline.jump_residual import Guide
+    from steadybot.training.mjlab_pipeline.universal import pack
+
+    j = fixture()
+    j.cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    j.age = torch.zeros(4)
+    j.ticks = j.age.long()
+    j.guide = Guide(j)
+    imu = torch.zeros(4, 5, 6)
+    imu[:, 0, 2] = 9.81
+    imu[0, 0, 3:5] = 1.
+    cmd = torch.zeros(4, 8)
+    cmd[1, 2::4] = .5
+    packet = pack(imu, torch.zeros_like(cmd), torch.zeros_like(cmd), cmd, torch.zeros(4,3))
+    term = NS(dead_zone=torch.zeros(4,1))
+    env = NS(jump=j, ppo_updates=750, step_dt=.02, hardware=packet,
+             action_manager=NS(get_term=lambda name: term))
+    algo = NS(storage=NS(actions=torch.zeros(1,4,8), num_envs=4),
+              world_replay=True, num_mini_batches=1)
+    im = Imitation(algo, env, j.cfg["imitation"])
+    im.start(None, None)
+    w = im.guide.wheels
+    g = w.legs
+    for step in (750, 2200, 2400, 2500):
+        w.schedule(step)
+        im.before_step(0, None)
+        action = torch.full((4,8), .15)
+        w.apply(j, action, False)
+        assert torch.all(action[3] == .15)
+        assert g.teacher[0, 2] < g.teacher[0, 3]
+        assert g.teacher[0, 4] < 0 and g.teacher[0, 5] < 0
+        assert g.teacher[0, :2].mean() < g.teacher[2, :2].mean() < g.teacher[1, :2].mean()
+        assert g.snapshot(torch.arange(4)).shape == (4, 24)
+        j.guide.reset(torch.tensor([0]))
+        assert not g.tilt[0].any()
+        im.after_step(0, None, torch.tensor([True, True, False, True]))
+        mean = torch.full((1,4,8), .2, requires_grad=True)
+        aux = losses(mean, im.targets, None, None, wheels=True, legs_cfg=im.legs_cfg)
+        (aux * im.weights).sum().backward()
+        assert not mean.grad[0, 2:].any()
+        for i, end in enumerate((2200, 2400, 2500)):
+            assert bool(aux[i]) == (step < end)
+            assert bool(mean.grad[0, 0, [0,1,3][i]]) == (step < end)
+        env.ppo_updates = step + 1
+        im.finish()
+    w.schedule(750)
+    w.apply(j, action, True)
+    assert not g.strength.any()

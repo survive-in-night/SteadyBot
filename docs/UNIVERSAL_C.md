@@ -527,3 +527,24 @@ and invalid samples contribute zero. Evaluation and ONNX use the actor alone.
 Viser displays the selected world's policy, reference and final targets in
 rad/s before the PI loop, plus the previous update's weighted imitation loss
 across the batch. Compare unassisted trials when measuring learned skill.
+
+### Leg assistance during mountain ReachPoint
+
+The same 75% of worlds that receive wheel guidance also receive leg guidance.
+The controller estimates pitch and roll with a complementary filter on the
+delayed torso IMU. It uses measured knee angles to retain part of the current
+leg length difference and wheel speed errors to shift the hips during acceleration
+and braking. The estimator resets independently for each robot. It has no access
+to terrain normals or true body pose. These references are heuristic.
+
+| Pair | Peak blend | Loss weight | Fully off at update |
+| --- | ---: | ---: | ---: |
+| Hip | 25% | 0.30 | 2200 |
+| Knee | 30% | 0.30 | 2400 |
+| Hip Roll | 20% | 0.20 | 2500 |
+
+Each blend ramps from update 500 to 750, holds through 1250, then decreases
+linearly. Each imitation loss uses the same per-sample blend as its joint pair.
+Viser shows the original, reference and blended setpoints in degrees before
+actuator delay. The losses are batch averages from the last PPO update.
+Jump Mix uses its own posture and jump guides.

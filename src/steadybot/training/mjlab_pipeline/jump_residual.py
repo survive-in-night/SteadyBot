@@ -224,6 +224,8 @@ class Guide:
         self.demo = j.age.new_zeros((len(j.age), 8)) if j.cfg.get("imitation") else None
 
     def reset(self, ids):
+        if self.wheels is not None and self.wheels.legs is not None:
+            self.wheels.legs.tilt[ids] = 0
         self.strength[ids] = 0
         if self.pose is not None:
             self.pose.reset(ids)

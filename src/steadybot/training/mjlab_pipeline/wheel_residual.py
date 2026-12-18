@@ -30,8 +30,14 @@ class WheelGuide:
         self.policy = torch.zeros_like(self.teacher)
         self.final = torch.zeros_like(self.teacher)
         self.loss = 0.0
+        self.legs = None
+        if "leg_assist" in u:
+            from .leg_residual import LegGuide
+            self.legs = LegGuide(j)
 
     def schedule(self, update):
+        if self.legs is not None:
+            self.legs.schedule(update)
         self.update = update
         self.peak = ramp(self.cfg, update)
         for i, key in enumerate(("turn", "drive", "brake")):
@@ -52,6 +58,8 @@ class WheelGuide:
         self.teacher.copy_((pair / (0.075 * self.limit)).clamp(-1, 1))
         enabled = (j.task == REACH) & ~self.solo & (not (off or j.manual))
         self.strength.copy_(torch.where(enabled, self.scale[self.phase], 0.0))
+        if self.legs is not None:
+            self.legs.apply(action, enabled)
         self.policy.copy_(action[:, 2::4])
         self.final.copy_(torch.lerp(self.policy, self.teacher, self.strength[:, None]))
         action[:, 2::4].copy_(self.final)

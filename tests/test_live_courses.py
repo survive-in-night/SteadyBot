@@ -48,6 +48,12 @@ def test_reach_conditions_use_selected_hold_and_instantaneous_checks():
     text = _reach_conditions(frame, 1)
     assert "Assisted" in text and "Turn · 60.0%" in text
     assert "Final L/R -1.40 / +2.60" in text and "0.012000" in text
+    frame["leg_guide"] = np.zeros((2, 24))
+    frame["leg_guide"][1, :3] = [.25, .3, .2]
+    frame["leg_guide"][1, 19:21] = [-1.5, 1.5]
+    text = _reach_conditions(frame, 1)
+    assert "Hip · 25.0%" in text and "Knee · 30.0%" in text
+    assert "Hip Roll · 20.0%" in text and "-1.5/+1.5" in text
     del frame["reach_flat"]
     assert not _reach_conditions(frame, 1)
 

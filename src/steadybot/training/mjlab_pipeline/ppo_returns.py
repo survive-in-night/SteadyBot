@@ -290,7 +290,8 @@ class SteadyBotPPO(PPO):
             from .jump_imitation import losses
             aux = losses(self.actor.output_mean[keep], b.demo[keep],
                          self.imitation.guide.bounds, self.imitation.env.jump.cfg["link_m"],
-                         wheels=self.imitation.guide.wheels is not None)
+                         wheels=self.imitation.guide.wheels is not None,
+                         legs_cfg=self.imitation.legs_cfg)
             loss = loss + (aux * self.imitation.weights).sum()
         if self.velocity is not None and self.velocity.enabled:
             from .velocity import velocity_loss
@@ -315,7 +316,10 @@ class SteadyBotPPO(PPO):
         completed_batches = 0
         totals = dict(value=0., surrogate=0., entropy=0.)
         if self.imitation is not None:
-            totals.update(imitation_angles=0., imitation_height=0., movement_anchor=0.)
+            if self.imitation.legs_cfg is not None:
+                totals.update(hip_imitation=0., knee_imitation=0., roll_imitation=0., movement_anchor=0.)
+            else:
+                totals.update(imitation_angles=0., imitation_height=0., movement_anchor=0.)
         steps_by_head = {}
         kl_sum = clip_sum = 0.
         kl_batches = 0

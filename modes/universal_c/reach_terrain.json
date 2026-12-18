@@ -187,6 +187,11 @@
         "max_xy_speed_m_s": 0.20,
         "max_yaw_rate_rad_s": 0.40
       },
+      "leg_assist": {
+        "hip":  {"start": 500, "full": 750, "fade": 1250, "off": 2200, "peak": 0.25, "loss": 0.3},
+        "knee": {"start": 500, "full": 750, "fade": 1250, "off": 2400, "peak": 0.30, "loss": 0.3},
+        "roll": {"start": 500, "full": 750, "fade": 1250, "off": 2500, "peak": 0.20, "loss": 0.2}
+      },
       "wheel_assist": {
         "start": 500, "full": 750, "fade": 1250, "off": 2500,
         "peak": 0.6, "loss": 0.5,

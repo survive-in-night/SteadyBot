@@ -153,6 +153,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 if wheels is not None:
                     wheels.loss = float(result.pop("movement_anchor")) * wheels.cfg["loss"]
                     result["wheel_imitation"] = wheels.loss
+                    if wheels.legs is not None:
+                        for i, group in enumerate(("hip", "knee", "roll")):
+                            key = group + "_imitation"
+                            result[key] *= wheels.legs.cfg[group]["loss"]
+                            wheels.legs.losses[i] = result[key]
+                        result["total_imitation"] = wheels.loss + sum(wheels.legs.losses)
             if self.lr_decay:
                 self.lr_decay_updates += 1
             self._set_or_clamp_action_std()
@@ -175,6 +181,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                                       reach_mastery=jump.skills.reach_mastery,
                                       reach_hold_rate=jump.skills.reach_rate)
                     imitation_key = "wheel_imitation" if "wheel_imitation" in result else "imitation_angles"
+                    if "total_imitation" in result:
+                        imitation_key = "total_imitation"
                     jump.metrics=[float(result.get(k,0)) for k in ("surrogate","value","velocity_loss",imitation_key,"learning_rate")]
                 from .jump_skills import SKILLS
                 result.update({f"skill_{k}":v for k,v in zip(SKILLS,jump.skills.rates) if v>=0})
