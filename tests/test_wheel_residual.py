@@ -163,3 +163,63 @@ def test_leg_reference_loss_and_reset():
     w.schedule(750)
     w.apply(j, action, True)
     assert not g.strength.any()
+
+
+def test_feedback_boost_for_stalled_drive_and_turn():
+    j = fixture()
+    w = WheelGuide(j)
+    w.schedule(650)
+    packet = torch.zeros(4, 57)
+    w.prepare(packet, .02)
+    w.apply(j, torch.zeros(4, 8), False)
+    assert w.extra[0, 0] < 0 < w.extra[0, 1]
+    assert w.extra[0].sum() == 0
+    assert torch.allclose(w.final[1] * w.limit, torch.full((2,), 6.4))
+    assert not w.extra[2:].any()
+    # Full yaw feedback and full rolling speed remove the extra correction.
+    packet[0, 5] = 1.4
+    packet[1, 43:48:3] = 12.
+    w.prepare(packet, .02)
+    w.apply(j, torch.zeros(4, 8), False)
+    assert not w.extra.any()
+    packet.zero_()
+    packet[:, 4] = 1.6
+    w.prepare(packet, .02)
+    w.apply(j, torch.zeros(4, 8), False)
+    assert not w.extra.any()
+    w.prepare(packet.zero_(), .02)
+    w.apply(j, torch.full((4, 8), -1.), False)
+    assert w.extra[1, 0] * w.limit == pytest.approx(8.)
+    assert w.final.abs().max() <= 1
+    w.apply(j, torch.zeros(4, 8), True)
+    assert not w.extra.any()
+    w.schedule(1250)
+    w.apply(j, torch.zeros(4, 8), False)
+    peak = w.extra.clone()
+    w.schedule(1875)
+    w.apply(j, torch.zeros(4, 8), False)
+    # The base blend also fades, so compare with a fixed unassisted input.
+    w.final.zero_()
+    w.correct(~w.solo, w.phase == 2, torch.ones(4)*.8, torch.zeros(4), torch.zeros(4))
+    assert w.extra[1, 0] * w.limit == pytest.approx(3.2)
+    assert peak[1, 0] > 0
+    w.schedule(2500)
+    w.apply(j, torch.zeros(4, 8), False)
+    assert not w.extra.any()
+
+
+def test_feedback_yields_to_balance_and_braking():
+    j = fixture()
+    j.cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    w = WheelGuide(j)
+    w.schedule(750)
+    w.legs.tilt[0, 0] = .21
+    w.legs.tilt[1, 1] = -.21
+    j.xyz[2, :2] = .2
+    w.apply(j, torch.zeros(4, 8), False)
+    assert not w.extra.any()
+    w.legs.tilt.zero_()
+    j.xyz[0, 1] = -1
+    w.apply(j, torch.zeros(4, 8), False)
+    assert w.extra[0, 0] > 0 > w.extra[0, 1]
+    assert not w.extra[2:].any()

@@ -54,6 +54,8 @@ def test_reach_conditions_use_selected_hold_and_instantaneous_checks():
     text = _reach_conditions(frame, 1)
     assert "Hip · 25.0%" in text and "Knee · 30.0%" in text
     assert "Hip Roll · 20.0%" in text and "-1.5/+1.5" in text
+    frame["wheel_boost"] = [[0, 0], [1, 3]]
+    assert "Drive +2.00 · Steering +1.00" in _reach_conditions(frame, 1)
     del frame["reach_flat"]
     assert not _reach_conditions(frame, 1)
 

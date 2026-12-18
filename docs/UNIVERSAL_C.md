@@ -517,7 +517,7 @@ runs independently. Jump Mix retains its own leg assistance schedule.
 
 The teacher converts the actor's local XY command into left/right speeds.
 Forward speed follows the squared positive X component. Yaw follows the
-signed bearing and tapers to zero near the goal. The applied normalized
+signed bearing and tapers to zero near the goal. The initial normalized
 wheel command is reference plus (1 - assistance) times the policy deviation
 from that reference. PPO scores the original sample. A separate mean squared
 error trains the deterministic wheel outputs against the inverse-dead-zone
@@ -527,6 +527,19 @@ and invalid samples contribute zero. Evaluation and ONNX use the actor alone.
 Viser displays the selected world's policy, reference and final targets in
 rad/s before the PI loop, plus the previous update's weighted imitation loss
 across the batch. Compare unassisted trials when measuring learned skill.
+
+#### Closed-loop wheel boost
+
+After blending, low measured wheel speed can trigger a common forward
+correction toward 60% of the reference. Insufficient yaw in the requested
+direction can trigger a differential correction toward 80% of the reference
+half-difference. Both use the same delayed encoder and gyro packet as the
+policy. Their combined addition is limited to 8 rad/s per wheel. The actuator
+speed and torque limits still apply. The boost ramps from update 500 to 650,
+holds through 1250 and reaches zero at 2500. It is disabled during braking,
+in solo worlds, in evaluation and during rapid tipping or large estimated tilt.
+The velocity targets for imitation remain the original teacher commands.
+Viser shows the actual boost after clipping and includes it in Final L/R.
 
 ### Leg assistance during mountain ReachPoint
 

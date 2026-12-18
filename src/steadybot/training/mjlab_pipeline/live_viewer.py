@@ -144,6 +144,10 @@ def _reach_conditions(frame, i):
                    f"Reference L/R {tl:+.2f} / {tr:+.2f} rad/s<br>"
                    f"Final L/R {fl:+.2f} / {fr:+.2f} rad/s<br>"
                    f"Update {update:.0f} · Last weighted imitation loss {loss:.6f} (batch)</p>")
+    if "wheel_boost" in frame:
+        left, right = frame["wheel_boost"][i]
+        credit += (f"<p><b>Wheel boost</b> · L/R {left:+.2f} / {right:+.2f} rad/s<br>"
+                   f"Drive {(left+right)*.5:+.2f} · Steering {(right-left)*.5:+.2f} rad/s</p>")
     if "leg_guide" in frame:
         data = frame["leg_guide"][i]
         credit += "<p><b>Leg residual · L/R degrees</b><br>Policy → reference → final · weighted loss (batch)"

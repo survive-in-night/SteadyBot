@@ -528,6 +528,8 @@ class LiveTrainingBridge:
                 g=jump.guide
                 if g.wheels is not None:
                     fields["wheel_guide"] = g.wheels.snapshot(ids)
+                    if g.wheels.boost:
+                        fields["wheel_boost"] = g.wheels.extra[ids] * g.wheels.limit
                     if g.wheels.legs is not None:
                         fields["leg_guide"] = g.wheels.legs.snapshot(ids)
                 term=self.env.action_manager.get_term("torque")

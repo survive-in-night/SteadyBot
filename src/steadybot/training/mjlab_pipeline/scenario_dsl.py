@@ -397,6 +397,16 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                                    and a[k] > 0 for k in gains + params)
                         or any(a[k] > 1 for k in gains)):
                     raise ScenarioValidationError("Invalid ReachPoint wheel assistance")
+                if "boost" in a:
+                    boost = a["boost"]
+                    if (not isinstance(boost, dict) or type(boost.get("full")) is not int
+                            or not a["start"] < boost["full"] <= a["fade"]
+                            or not all(type(boost.get(k)) in (int, float)
+                                       and math.isfinite(boost[k]) and boost[k] > 0
+                                       for k in ("forward", "steering", "max_added_rad_s",
+                                                 "tilt_rad", "rate_rad_s"))
+                            or max(boost["forward"], boost["steering"]) > 1):
+                        raise ScenarioValidationError("Invalid wheel boost")
             if "reach_course" in u:
                 course = u["reach_course"]
                 def finite(v):

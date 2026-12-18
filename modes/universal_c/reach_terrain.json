@@ -196,6 +196,8 @@
         "start": 500, "full": 750, "fade": 1250, "off": 2500,
         "peak": 0.6, "loss": 0.5,
         "turn": 1.0, "drive": 0.6, "brake": 0.8,
+        "boost": {"full": 650, "forward": 0.60, "steering": 0.80,
+                  "max_added_rad_s": 8.0, "tilt_rad": 0.20, "rate_rad_s": 1.5},
         "brake_xy": 0.4, "turn_rad": 0.52,
         "speed_m_s": 0.8, "yaw_gain": 2.0, "yaw_rad_s": 1.3
       },

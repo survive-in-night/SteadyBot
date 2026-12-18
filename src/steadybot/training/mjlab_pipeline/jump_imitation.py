@@ -112,8 +112,8 @@ class Imitation:
     def before_step(self, step, obs):
         if self.teacher is None:
             self.targets[step,:,9:].zero_()
-            if self.legs_cfg is not None:
-                self.guide.wheels.legs.prepare(self.env.hardware, self.env.step_dt)
+            if self.guide.wheels is not None:
+                self.guide.wheels.prepare(self.env.hardware, self.env.step_dt)
         else:
             self.targets[step, :, 9:].copy_(self.teacher(obs)[..., :7].tanh())
         self.targets[step, :, 4].copy_(

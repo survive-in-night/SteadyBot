@@ -30,6 +30,10 @@ class WheelGuide:
         self.policy = torch.zeros_like(self.teacher)
         self.final = torch.zeros_like(self.teacher)
         self.loss = 0.0
+        self.boost = self.cfg.get("boost")
+        self.boost_scale = j.xyz.new_zeros(())
+        self.feedback = j.xyz.new_zeros((len(j.xyz), 5))
+        self.extra = torch.zeros_like(self.teacher)
         self.legs = None
         if "leg_assist" in u:
             from .leg_residual import LegGuide
@@ -38,10 +42,49 @@ class WheelGuide:
     def schedule(self, update):
         if self.legs is not None:
             self.legs.schedule(update)
+        if self.boost:
+            self.boost_scale.fill_(ramp(dict(self.cfg, full=self.boost["full"], peak=1.), update))
         self.update = update
         self.peak = ramp(self.cfg, update)
         for i, key in enumerate(("turn", "drive", "brake")):
             self.scale[i] = self.peak * self.cfg[key]
+
+    def prepare(self, packet, dt):
+        if self.legs is not None:
+            self.legs.prepare(packet, dt)
+        if self.boost:
+            # Measured L/R wheel speeds and body gyro, from universal.pack.
+            self.feedback[:, :2].copy_(packet[:, 43:48:3])
+            self.feedback[:, 2:].copy_(packet[:, 3:6])
+
+    def correct(self, enabled, brake, speed, yaw, delta):
+        # Separate common and differential commands so extra forward drive
+        # preserves steering and steering preserves the balancing component.
+        cfg = self.boost
+        left, right, gx, gy, gz = self.feedback.unbind(1)
+        stable = (2 - torch.hypot(gx, gy) * (2 / cfg["rate_rad_s"])).clamp(0, 1)
+        if self.legs is not None:
+            stable *= (2 - self.legs.tilt.norm(dim=1) * (2 / cfg["tilt_rad"])).clamp(0, 1)
+        gain = self.boost_scale * stable * (enabled & ~brake)
+        unit = .075 * self.limit
+        common = self.final.mean(1)
+        diff = (self.final[:, 1] - self.final[:, 0]) * .5
+        # Only intervene below target speed. Taper near zero demand and when
+        # encoders already indicate sufficient speed (including wheel spin).
+        need = ((speed - .0375 * (left + right)) / speed.clamp_min(.2)).clamp(0, 1)
+        forward = (cfg["forward"] * speed / unit - common).relu()
+        forward *= need * (speed / .20).clamp(0, 1)
+        sign = yaw.sign()
+        slow_turn = ((yaw.abs() - sign * gz) / yaw.abs().clamp_min(.4)).clamp(0, 1)
+        steering = (cfg["steering"] * delta.abs() / unit - sign * diff).relu()
+        steering *= slow_turn * sign * (yaw.abs() / .6).clamp_max(1)
+        # Limit the combined correction while preserving its direction.
+        cap = cfg["max_added_rad_s"] / self.limit
+        scale = gain * cap / (forward + steering.abs()).clamp_min(cap)
+        change = torch.stack((forward - steering, forward + steering), 1) * scale[:, None]
+        corrected = (self.final + change.nan_to_num()).clamp(-1, 1)
+        self.extra.copy_(corrected - self.final)
+        self.final.copy_(corrected)
 
     def apply(self, j, action, off):
         # Use the same command as the actor. No oracle heading or body velocity.
@@ -62,6 +105,8 @@ class WheelGuide:
             self.legs.apply(action, enabled)
         self.policy.copy_(action[:, 2::4])
         self.final.copy_(torch.lerp(self.policy, self.teacher, self.strength[:, None]))
+        if self.boost:
+            self.correct(enabled, brake, speed, yaw, delta)
         action[:, 2::4].copy_(self.final)
 
     def snapshot(self, ids):
