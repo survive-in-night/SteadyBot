@@ -192,6 +192,10 @@
         "knee": {"start": 500, "full": 750, "fade": 1250, "off": 2400, "peak": 0.30, "loss": 0.3},
         "roll": {"start": 500, "full": 750, "fade": 1250, "off": 2500, "peak": 0.20, "loss": 0.2}
       },
+      "climb_assist": {
+        "filter_s": 0.20, "prepare_s": 0.20, "hip_deg": 5.0,
+        "shorten_m": 0.006, "pitch_deg": 3.5, "load_rad_s": 0.5
+      },
       "wheel_assist": {
         "start": 500, "full": 750, "fade": 1250, "off": 2500,
         "peak": 0.6, "loss": 0.5,
@@ -246,6 +250,10 @@
       "terrain_seed": 42,
       "body_height_reward": "all",
       "drive_balance_floor": 0.5,
+      "uphill_balance": {
+        "weight": 1.5, "penalty": 0.6, "width_m": 0.012,
+        "lead_m": 0.004, "progress_m_s": 0.15
+      },
       "terrain_drive": {
         "uphill_speed": 8.0,
         "full_grade": 0.30,

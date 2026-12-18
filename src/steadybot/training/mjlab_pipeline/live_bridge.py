@@ -472,6 +472,11 @@ class LiveTrainingBridge:
                         torch.full_like(jump.age[ids], u["wheel"]["limit_rad_s"]),
                         torch.full_like(jump.age[ids], jump.forward_cfg["lookahead_s"]),
                     ), 1)
+                if jump.uphill_cfg:
+                    fields["uphill_balance"] = torch.stack((
+                        jump.uphill_grade[ids], jump.pitch_extra[ids] + jump.forward_cfg["start_deg"],
+                        jump.com_offset[ids] * 1000, jump.com_target[ids] * 1000,
+                        jump.com_reward[ids] * self.env.step_dt, jump.uphill_active[ids]), 1)
                 if jump.slope_cfg:
                     fields["slope_alignment"] = torch.stack((
                         jump.slope_cos[ids], jump.tilt_cosine[ids], -jump.slope_cost[ids] * self.env.step_dt
@@ -528,6 +533,8 @@ class LiveTrainingBridge:
                 g=jump.guide
                 if g.wheels is not None:
                     fields["wheel_guide"] = g.wheels.snapshot(ids)
+                    if g.wheels.climb is not None:
+                        fields["climb_assist"] = g.wheels.climb.state[ids, 3:]
                     if g.wheels.boost:
                         fields["wheel_boost"] = g.wheels.extra[ids] * g.wheels.limit
                     if g.wheels.legs is not None:

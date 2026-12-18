@@ -561,3 +561,29 @@ linearly. Each imitation loss uses the same per-sample blend as its joint pair.
 Viser shows the original, reference and blended setpoints in degrees before
 actuator delay. The losses are batch averages from the last PPO update.
 Jump Mix uses its own posture and jump guides.
+
+### Uphill balance and coordinated assistance
+
+Mountain ReachPoint and ground driving in Jump Mix use an uphill term in
+the level reward. Each wheel contact is approximated by projecting the local
+surface normal into the wheel plane. The target is the midpoint between
+these contacts with up to 4 mm of lead during acceleration or lag during
+deceleration. The projected whole-robot COM receives credit for matching
+this target while advancing. Error beyond 12 mm incurs a bounded penalty.
+Both wheels must support the robot. Braking, approach within 0.7 m of a
+goal, flight, standing and turns away from the climb are excluded.
+
+The forward pitch threshold interpolates through 3°, 4°, 6° and 8° at
+forward grades of 0°, 5°, 10° and 15°. Roll, backward pitch and the 12°
+total tilt cutoff retain their original protection. Viser reports the signed
+grade, threshold, COM offset, target and contribution per step.
+
+In assisted ReachPoint worlds the controller estimates sustained resistance
+or rollback from encoder tracking error, the previous command and measured
+velocity with radar fallback to wheel speed. This can also detect resistance
+on flat ground. The IMU estimate gates a small hip adjustment, symmetric
+leg shortening and temporary reduction of forward drive. The controller
+restores drive as pitch recovers. Steering and PI gains are unchanged.
+The adjusted references feed the existing imitation losses and fade with
+their respective schedules. The actor never receives the terrain gradient
+or the COM. Jump Mix retains its separate exercise guides.

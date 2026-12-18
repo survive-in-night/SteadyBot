@@ -349,6 +349,17 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or not pitch["start_deg"] < pitch["limit_deg"] < 90
                         or pitch["lookahead_s"] > 1):
                     raise ScenarioValidationError("Invalid forward pitch penalty")
+            if "uphill_balance" in u:
+                balance = u["uphill_balance"]
+                if (not {"tilt_credit", "forward_pitch", "terrain_drive"} <= u.keys()
+                        or not isinstance(balance, dict)
+                        or set(balance) != {"weight", "penalty", "width_m", "lead_m", "progress_m_s"}
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+                               for v in balance.values())
+                        or balance["lead_m"] >= balance["width_m"]
+                        or not 0 < u["forward_pitch"]["start_deg"] < min(
+                            u["tilt_credit"][-1][0], u["forward_pitch"]["limit_deg"]) - 5):
+                    raise ScenarioValidationError("Invalid uphill balance settings")
             if "slope_alignment" in u:
                 slope = u["slope_alignment"]
                 if (not isinstance(slope, dict)
@@ -372,6 +383,16 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                                for k, v in limits.items() if k != "grace_s")):
                     raise ScenarioValidationError("Invalid ReachPoint hold thresholds")
+            if "climb_assist" in u:
+                settings = u["climb_assist"]
+                if ("leg_assist" not in u or not isinstance(settings, dict)
+                        or set(settings) != {"filter_s", "prepare_s", "hip_deg", "shorten_m",
+                                              "pitch_deg", "load_rad_s"}
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+                               for v in settings.values())
+                        or settings["hip_deg"] > 10 or settings["shorten_m"] > .02
+                        or settings["pitch_deg"] > 8):
+                    raise ScenarioValidationError("Invalid climb assistance")
             if "leg_assist" in u:
                 legs = u["leg_assist"]
                 if ("wheel_assist" not in u or not isinstance(legs, dict)

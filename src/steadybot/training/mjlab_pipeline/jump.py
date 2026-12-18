@@ -194,9 +194,11 @@ def guard_ground_rewards(terms, blocked, improving):
     terms["recovery"] = torch.where(blocked & ~improving, recovery.clamp_max(0), recovery)
 
 
-def forward_pitch_guard(gravity, omega, enabled, cfg):
+def forward_pitch_guard(gravity, omega, enabled, cfg, extra=None):
     """Anticipate a growing nose-down lean while leaving recovery unpenalized by rate."""
     start = math.sin(math.radians(cfg["start_deg"]))
+    if extra is not None:
+        start = (cfg["start_deg"] + extra).deg2rad().sin()
     limit = math.sin(math.radians(cfg["limit_deg"]))
     # The body-frame gravity derivative is -omega cross gravity.
     pitch = gravity[:, 0]
@@ -309,6 +311,13 @@ class Jump:
         self.pitch_rate = torch.zeros_like(zero)
         self.forward_cost = torch.zeros_like(zero)
         self.pitch_sine = torch.zeros_like(zero)
+        self.uphill_cfg = cfg.get("universal", {}).get("uphill_balance")
+        if self.uphill_cfg:
+            self.uphill_grade = zero.clone()
+            self.com_offset = zero.clone()
+            self.com_target = zero.clone()
+            self.com_reward = zero.clone()
+            self.pitch_extra = zero.clone()
         self.slope_cfg = cfg.get("universal", {}).get("slope_alignment")
         if self.slope_cfg:
             self.slope_offsets = zero.new_tensor([[1, 0], [0, 1], [-1, 0], [0, -1]]) * self.slope_cfg["probe_m"]
@@ -781,15 +790,31 @@ class Jump:
         self.pitch_cost = (
             torch.where(stationary, w["stand_pitch"], w["moving_pitch"]) * gravity[:, 0].square()
         )
+        reward_cos = self.tilt_cosine
+        extra = None
+        if self.uphill_cfg:
+            from .uphill import measure, adjusted_tilt
+
+            eligible = (ground_motion(self.task, posture) & both & ~fall & ~self.mix.brake
+                        & (~self.mix.goal_task | (self.mix.distance > .7))
+                        & (self.xyz[:, 0] > self.xyz[:, 1].abs()))
+            extra = measure(self, env, torch.stack((yaw.cos(), yaw.sin()), 1),
+                            eligible, dx + self.xyz[:, 0])
+            self.pitch_extra = extra
+            reward_cos, effective = adjusted_tilt(
+                gravity, extra, self.forward_cfg["start_deg"], self.tilt_curve[-1][0])
+            reduced = w["moving_pitch"] * effective.square()
+            self.pitch_cost = torch.where((extra > 0) & (gravity[:, 0] > 0)
+                                          & (reward_cos > self.tilt_cosine), reduced, self.pitch_cost)
         if self.forward_cfg:
             self.pitch_sine = gravity[:, 0]
             self.forward_cost, self.mix.motion_credit = forward_pitch_guard(
-                gravity, d.root_link_ang_vel_b, posture & ~fall, self.forward_cfg
+                gravity, d.root_link_ang_vel_b, posture & ~fall, self.forward_cfg, extra
             )
             self.pitch_cost = self.pitch_cost + self.forward_cost
             if self.tilt_curve:
                 self.mix.tilt_credit, self.tilt_blocked = tilt_credit(
-                    self.tilt_cosine, posture & (old_phase == 0) & ~fall, self.tilt_curve
+                    reward_cos, posture & (old_phase == 0) & ~fall, self.tilt_curve
                 )
                 # Both limits apply to the same bonus, without multiplying them twice.
                 self.mix.motion_credit = torch.minimum(self.mix.motion_credit, self.mix.tilt_credit)
@@ -859,9 +884,15 @@ class Jump:
                 env, sim.geom_xpos[:, self.wheels, :2].mean(1), self.slope_offsets, samples
             )
             self.slope_cost = slope_level_cost(
-                self.tilt_cosine, self.slope_cos, self.support.any(1) & posture & ~fall, self.slope_cfg
+                reward_cos, self.slope_cos, self.support.any(1) & posture & ~fall, self.slope_cfg
             )
             self.terms["level"] = self.terms["level"] - self.slope_cost
+        if self.uphill_cfg:
+            from .uphill import support_reward
+            self.com_reward = support_reward(
+                self.com_offset - self.com_target, self.uphill_grade, self.mix.terrain.along,
+                self.mix.motion_credit, self.uphill_active, self.uphill_cfg)
+            self.terms["level"] += self.com_reward
         if g is not None:
             # Progress is paid once per attempt. Flight credit is bounded by
             # time and withheld until both wheels have cleared the floor.

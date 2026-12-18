@@ -226,6 +226,8 @@ class Guide:
     def reset(self, ids):
         if self.wheels is not None and self.wheels.legs is not None:
             self.wheels.legs.tilt[ids] = 0
+            if self.wheels.climb is not None:
+                self.wheels.climb.reset(ids)
         self.strength[ids] = 0
         if self.pose is not None:
             self.pose.reset(ids)

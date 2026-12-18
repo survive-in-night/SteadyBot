@@ -224,6 +224,10 @@
       "terrain_seed": 42,
       "body_height_reward": "all",
       "drive_balance_floor": 0.5,
+      "uphill_balance": {
+        "weight": 1.5, "penalty": 0.6, "width_m": 0.012,
+        "lead_m": 0.004, "progress_m_s": 0.15
+      },
       "terrain_drive": {
         "uphill_speed": 8.0,
         "full_grade": 0.30,

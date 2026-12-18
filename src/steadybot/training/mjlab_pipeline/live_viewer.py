@@ -981,6 +981,15 @@ class ViserLiveViewer:
             pitch = np.degrees(np.arcsin(np.clip(sine, -1, 1)))
             signals += (f"<p>Pitch (+ forward) {pitch:+.1f}° | Motion credit {fraction:.0%}<br>"
                         f"Forward penalty/step {penalty:+.5f} (included in pitch)</p>")
+        if "uphill_balance" in frame:
+            grade, threshold, offset, target, bonus, active = frame["uphill_balance"][selected]
+            signals += (f"<p><b>Uphill balance · {'active' if active else 'off'}</b><br>"
+                        f"Forward grade {grade:+.1f}° · Pitch threshold {threshold:.1f}°<br>"
+                        f"COM vs support {offset:+.1f} mm · Target {target:+.1f} mm<br>"
+                        f"COM reward/step {bonus:+.5f}</p>")
+        if "climb_assist" in frame:
+            load, prepare = frame["climb_assist"][selected]
+            signals += (f"<p>Climb response {load:.0%} · Forward boost reduction {prepare:.0%}</p>")
         if "slope_alignment" in frame:
             slope, tilt, penalty = frame["slope_alignment"][selected]
             angle, error = np.degrees(np.arccos(np.clip([slope, tilt], -1, 1)))

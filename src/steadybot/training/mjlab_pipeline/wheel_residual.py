@@ -38,6 +38,10 @@ class WheelGuide:
         if "leg_assist" in u:
             from .leg_residual import LegGuide
             self.legs = LegGuide(j)
+        self.climb = None
+        if "climb_assist" in u and self.legs is not None:
+            from .climb_assist import ClimbAssist
+            self.climb = ClimbAssist(j)
 
     def schedule(self, update):
         if self.legs is not None:
@@ -52,6 +56,8 @@ class WheelGuide:
     def prepare(self, packet, dt):
         if self.legs is not None:
             self.legs.prepare(packet, dt)
+        if self.climb is not None:
+            self.climb.observe(packet, self.limit, dt)
         if self.boost:
             # Measured L/R wheel speeds and body gyro, from universal.pack.
             self.feedback[:, :2].copy_(packet[:, 43:48:3])
@@ -74,6 +80,8 @@ class WheelGuide:
         need = ((speed - .0375 * (left + right)) / speed.clamp_min(.2)).clamp(0, 1)
         forward = (cfg["forward"] * speed / unit - common).relu()
         forward *= need * (speed / .20).clamp(0, 1)
+        if self.climb is not None:
+            forward *= 1 - self.climb.prepare_weight
         sign = yaw.sign()
         slow_turn = ((yaw.abs() - sign * gz) / yaw.abs().clamp_min(.4)).clamp(0, 1)
         steering = (cfg["steering"] * delta.abs() / unit - sign * diff).relu()
@@ -97,9 +105,11 @@ class WheelGuide:
         speed = self.cfg["speed_m_s"] * x.relu().square()
         yaw = (angle * self.cfg["yaw_gain"]).clamp(-self.cfg["yaw_rad_s"], self.cfg["yaw_rad_s"])
         delta = self.track * yaw * (length / self.cfg["brake_xy"]).clamp_max(1)
+        enabled = (j.task == REACH) & ~self.solo & (not (off or j.manual))
+        if self.climb is not None:
+            speed = self.climb.coordinate(self.legs, speed, enabled & ~brake & ~turn, self.scale[1])
         pair = torch.stack((speed - delta, speed + delta), 1)
         self.teacher.copy_((pair / (0.075 * self.limit)).clamp(-1, 1))
-        enabled = (j.task == REACH) & ~self.solo & (not (off or j.manual))
         self.strength.copy_(torch.where(enabled, self.scale[self.phase], 0.0))
         if self.legs is not None:
             self.legs.apply(action, enabled)
