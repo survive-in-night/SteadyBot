@@ -392,6 +392,13 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or not 0 < course["success_rate"] <= 1
                         or not finite(course.get("turn_per_rad")) or course["turn_per_rad"] < 0):
                     raise ScenarioValidationError("Invalid ReachPoint course")
+            turn = u.get("reach_turn", u.get("reach_course", {}))
+            if "reach_turn" in u or "away_per_rad" in turn:
+                if (not isinstance(turn, dict) or
+                        ("reach_turn" in u and ("reach_course" in u or u.get("focus") != "jump_mix")) or
+                        any(type(turn.get(k)) not in (int, float) or not math.isfinite(turn[k])
+                            or turn[k] < 0 for k in ("turn_per_rad", "away_per_rad"))):
+                    raise ScenarioValidationError("Invalid ReachPoint steering rewards")
             if "recovery" in u:
                 r = u["recovery"]
                 keys = {"cutoff_deg", "lookahead_s", "deadband", "span", "angle",

@@ -37,6 +37,12 @@ def test_reach_conditions_use_selected_hold_and_instantaneous_checks():
     frame["reach_grace"] = [[0, 0, .1, 0], [1, .04, .1, 12]]
     text = _reach_conditions(frame, 1)
     assert "Paused" in text and "0.04 / 0.10 s" in text and "Yaw rate, Support" in text
+    frame["goal_error"][1] = 4.
+    frame["reach_turn"] = [[0, 0, 1, 0], [.025, 0, .5, .5]]
+    text = _reach_conditions(frame, 1)
+    assert "Turning toward" in text and "+0.0250" in text and "50%" in text
+    frame["reach_turn"][1] = [0, .01, 1, -.5]
+    assert "Away -0.0100" in _reach_conditions(frame, 1)
     del frame["reach_flat"]
     assert not _reach_conditions(frame, 1)
 

@@ -85,7 +85,23 @@ def height_score(error, w):
     )
 
 
-def travel_score(cmd, velocity, age, w):
+def turn_feedback(angle_deg, previous, best, yaw_rate, enabled, tilt, dt, cfg):
+    """Signed target bearing in degrees. History is absolute radians."""
+    bearing = angle_deg.abs().deg2rad()
+    change = (previous - bearing) / dt
+    toward = yaw_rate * angle_deg.sign()
+    # Do not reward translation masquerading as steering. Crossing the rear
+    # bearing can legitimately reverse the shortest direction of rotation.
+    useful = enabled & (toward > .05) & (change > 0)
+    relief = ((angle_deg.abs() - 15.) / 30.).clamp(0, 1) * useful
+    gain = ((best - bearing) / dt).clamp(0, 1.3)
+    bonus = cfg["turn_per_rad"] * torch.minimum(gain, toward.relu()) * useful * tilt
+    away = enabled & (angle_deg.abs() > 5.) & (toward < -.05)
+    penalty = cfg["away_per_rad"] * torch.minimum(-change, -toward).clamp(0, 1.3) * away
+    return bearing, torch.minimum(best, bearing), 1 - relief, bonus, penalty
+
+
+def travel_score(cmd, velocity, age, w, approach_weight=1.):
     speed = cmd.norm(dim=1)
     unit = cmd / speed[:, None].clamp_min(1e-6)
     along = (unit * velocity).sum(1)
@@ -98,7 +114,7 @@ def travel_score(cmd, velocity, age, w):
     direction = (along / velocity.norm(dim=1).clamp_min(0.05)).clamp(0, 1) * useful
     ignore = (1 - useful) * ((age - 1.0) / 0.5).clamp(0, 1)
     reward = w["speed_match"] * match * useful + w["direction"] * direction
-    cost = w["ignore"] * ignore + w["reverse"] * (-ratio).clamp(0, 1)
+    cost = w["ignore"] * ignore * approach_weight + w["reverse"] * (-ratio).clamp(0, 1)
     return reward, cost, useful * match, error <= tolerance
 
 
@@ -141,10 +157,19 @@ class Exercises:
         self.hold_speed = limits.get("max_xy_speed_m_s", 0.10)
         self.hold_yaw = limits.get("max_yaw_rate_rad_s", 0.25)
         self.grace_s = limits.get("grace_s", 0.)
+        self.turn_cfg = self.course or j.cfg.get("universal", {}).get("reach_turn")
+        if self.turn_cfg and "away_per_rad" in self.turn_cfg:
+            self.previous_bearing = zero.clone()
+            self.approach_weight = torch.ones_like(zero)
+            self.turn_bonus = zero.clone()
+            self.away_cost = zero.clone()
+        else:
+            self.turn_cfg = None
+        if self.course or self.turn_cfg:
+            self.best_bearing = zero.clone()
         if self.course:
             self.spawn_level = torch.zeros_like(j.ticks)
             self.initial_radius = zero.clone()
-            self.best_bearing = zero.clone()
             self.course_counts = zero.new_zeros(3)
 
     def quiet_motion(self, speed, yaw_rate):
@@ -241,6 +266,12 @@ class Exercises:
                 w, x, y, z = orientations.unbind(1)
                 yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
             command = self.target_command(self.offset[ids], radius, yaw, is_reach, ids)
+            if self.turn_cfg:
+                start = torch.atan2(command[:, 1], command[:, 0]).abs()
+                self.previous_bearing[ids] = start
+                self.best_bearing[ids] = start
+                self.approach_weight[ids] = 1.
+                self.turn_bonus[ids] = self.away_cost[ids] = 0.
             j.commanded[ids, :2] = torch.where(
                 self.goal_task[ids, None], command, j.commanded[ids, :2]
             )
@@ -427,13 +458,16 @@ class Exercises:
             | (follow & inside & (self.near >= 0.7 * j.age))
         )
         self.last_success = self.finished & self.passed
-        if self.course:
+        if self.turn_cfg:
+            reach_reward += self.turn_bonus - self.away_cost
+        elif self.course:
             # Pay only new best alignment outside braking range. Oscillating
             # around the same heading cannot repeatedly collect this bonus.
             bearing = torch.deg2rad(self.heading_error.abs())
             gain = (self.best_bearing - bearing).clamp(0, 1.3 * dt)
             self.best_bearing = torch.minimum(self.best_bearing, bearing)
             reach_reward += self.course["turn_per_rad"] * gain * self.tilt_credit / dt * (self.distance > 0.7)
+        if self.course:
             # Old episodes keep their target when the level advances.
             done = self.finished & (self.spawn_level == j.skills.reach_level)
             advanced = self.initial_radius - self.best >= 0.3 * (self.initial_radius - self.radius)
@@ -462,8 +496,17 @@ class Exercises:
         speed = cmd.norm(dim=1)
         moving = posture & ~stationary
         self.heading_error = torch.rad2deg(torch.atan2(cmd[:, 1], cmd[:, 0]))
+        approach_weight = 1.
+        if self.turn_cfg:
+            enabled = (j.task == REACH) & (self.distance > .7) & moving & ~fall
+            (self.previous_bearing, self.best_bearing, self.approach_weight,
+             self.turn_bonus, self.away_cost) = turn_feedback(
+                self.heading_error, self.previous_bearing, self.best_bearing,
+                j.yaw_rate, enabled, self.tilt_credit, dt, self.turn_cfg,
+            )
+            approach_weight = self.approach_weight
         reward, cost, quality, accurate = travel_score(
-            cmd, velocity, self.last_along, w
+            cmd, velocity, self.last_along, w, approach_weight
         )
         if self.terrain is not None:
             from .terrain_drive import terrain_factors
@@ -486,7 +529,7 @@ class Exercises:
             climb, traction_cost = self.terrain.step(
                 dt, wheels, surface, direction, forward, omega, j.support, active,
                 (cmd[:, 0] > .5 * speed) & (j.yaw_rate.abs() < .6), self.last_along == 0,
-                grade=grade,
+                grade=grade, approach_weight=approach_weight,
             )
             extra = (cfg["uphill_speed"] - w["speed_match"]) * grade
             mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])

@@ -541,6 +541,12 @@ class LiveTrainingBridge:
                         jump.held[:,None],pose.checks,pose.level[:,None]+1),1)[ids]
             if jump.mix is not None:
                 m=jump.mix
+                if m.turn_cfg:
+                    fields["reach_turn"] = torch.stack((
+                        m.turn_bonus[ids] * self.env.step_dt,
+                        m.away_cost[ids] * self.env.step_dt,
+                        m.approach_weight[ids], jump.yaw_rate[ids],
+                    ), 1)
                 counts=torch.zeros(9,device=ids.device).scatter_add_(0,jump.task,torch.ones_like(jump.age))
                 fields.update(goal_xy=m.target[ids],wheel_xy=m.xy[ids],goal_error=m.distance[ids],
                     goal_active=m.goal_task[ids],hold_radius=m.radius[ids],

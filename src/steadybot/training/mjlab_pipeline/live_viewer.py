@@ -135,6 +135,13 @@ def _reach_conditions(frame, i):
                                if int(reason) & (1 << k))
             credit += (f"<p><b>{state}</b> · Grace used {gap:.2f} / {budget:.2f} s"
                        f"<br>Last interruption · {causes or 'none'}</p>")
+    if "reach_turn" in frame:
+        turn, away, weight, yaw = frame["reach_turn"][i]
+        state = ("Braking zone" if distance <= .7 else "Turning away" if away > 0
+                 else "Turning toward" if turn > 0 or weight < 1 else "Tracking")
+        credit += (f"<p><b>{state}</b> · Yaw {yaw:+.2f} rad/s<br>"
+                   f"Turn bonus {turn:+.4f} · Away {-away:+.4f} this step<br>"
+                   f"No-progress penalty weight {weight:.0%}</p>")
     return (f"<h4>ReachPoint · Hold {hold:.2f} / 2.00 s</h4>"
             f'<progress value="{hold:.4f}" max="2" style="width:100%"></progress>'
             + credit + "<br>".join(rows)

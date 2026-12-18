@@ -194,7 +194,8 @@
         "min_trials": 128,
         "success_rate": 0.5,
         "windows": 2,
-        "turn_per_rad": 1.0
+        "turn_per_rad": 2.5,
+        "away_per_rad": 1.0
       },
       "wheel": {
         "limit_rad_s": 28.0,

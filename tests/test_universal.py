@@ -1076,3 +1076,30 @@ def test_whole_map_lr_across_resume_and_stage_boundary():
     assert rates[-1] == 1e-6 and all(a >= b for a, b in zip(rates, rates[1:]))
     assert rates[1750] == pytest.approx(6e-6, abs=2e-9)
     assert rates[6750] == pytest.approx(1.5e-6, abs=1e-9)
+
+
+def test_turn_reward_requires_yaw_and_new_best_and_only_relaxes_stall():
+    from steadybot.training.mjlab_pipeline.jump_mix import turn_feedback, travel_score
+
+    cfg = {"turn_per_rad": 2.5, "away_per_rad": 1.}
+    angle = torch.tensor([60., -60., 45., 30., 15., 60., 60., 60., 60., 60.])
+    yaw = torch.tensor([1., -1., 1., 1., 1., 0., -1., 1., 1., 1.])
+    prev = angle.abs().deg2rad() + .02
+    prev[6] -= .04
+    prev[7] -= .02
+    best = prev.clone()
+    best[8] -= .1
+    active = torch.arange(len(angle)) != 9
+    _, _, weight, bonus, away = turn_feedback(
+        angle, prev, best, yaw, active, torch.ones_like(angle), .02, cfg
+    )
+    torch.testing.assert_close(weight, torch.tensor([0., 0., 0., .5, 1., 1., 1., 1., 0., 1.]))
+    torch.testing.assert_close(bonus[:5], torch.full((5,), 2.5))
+    assert not bonus[5:].any()
+    assert away.count_nonzero() == 1 and away[6].item() == pytest.approx(1.)
+    cmd = torch.ones(len(angle), 2)
+    w = dict(speed_match=6., direction=1.5, ignore=2., reverse=2.)
+    _, cost, _, _ = travel_score(cmd, cmd * 0, angle.abs(), w, weight)
+    torch.testing.assert_close(cost, 2 * weight)
+    _, reverse, _, _ = travel_score(cmd, -cmd, angle.abs(), w, weight)
+    torch.testing.assert_close(reverse, cost + 2)

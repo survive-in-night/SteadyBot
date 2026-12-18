@@ -291,9 +291,14 @@ Jump commands and flight are exempt. Viser displays signed pitch, remaining
 motion credit and the added cost, already included in the pitch penalty.
 
 Both terrain profiles weight squared longitudinal tilt by 9 for standing
-and 1.5 for moving commands. Mountain ReachPoint awards up to 1 point
-per radian of improvement over the best absolute bearing outside 0.7 m.
-Turning back and forth cannot repeatedly earn the same alignment bonus.
+and 1.5 for moving commands. Mountain ReachPoint and stationary-target trials in Jump Mix award up to
+2.5 points per radian of new best alignment outside 0.7 m. Turning away
+beyond a 5° deadband costs up to 1 point per radian. Both signals require
+matching yaw and bearing changes and cap the credited rate at 1.3 rad/s.
+While yaw toward the goal exceeds 0.05 rad/s and absolute bearing improves,
+the no-progress and stall costs fade linearly from full at 15° to zero at
+45°. Reverse travel, circling, wheel slip and excess spin retain their costs.
+Viser shows the per-step turn bonus, turn-away penalty and no-progress weight.
 
 ### Mixed stage
 

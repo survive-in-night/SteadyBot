@@ -188,6 +188,7 @@
         "max_xy_speed_m_s": 0.20,
         "max_yaw_rate_rad_s": 0.40
       },
+      "reach_turn": {"turn_per_rad": 2.5, "away_per_rad": 1.0},
       "wheel": {
         "limit_rad_s": 28.0,
         "kd": 0.75,

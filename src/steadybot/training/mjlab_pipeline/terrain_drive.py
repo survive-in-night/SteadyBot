@@ -44,6 +44,7 @@ class TerrainDrive:
         aligned,
         new_route,
         grade=None,
+        approach_weight=1.,
     ):
         cfg = self.cfg
         valid = self.ready & ~new_route
@@ -68,7 +69,9 @@ class TerrainDrive:
         slip = (excess.clamp_max(1) * (self.slip_time > cfg["slip_s"])).amax(1)
         self.along = torch.where(valid, along, 0.)
         stopped = along.abs() < .05
-        self.stuck_time = torch.where(trying & stopped, self.stuck_time + dt, 0.)
+        self.stuck_time = torch.where(
+            trying & stopped & (approach_weight > 0), self.stuck_time + dt, 0.
+        )
         # A short reverse correction is useful for balance. Penalize only
         # sustained retreat from an uphill command outside the braking zone.
         if grade is not None and "rollback" in cfg:
@@ -79,5 +82,5 @@ class TerrainDrive:
         stuck = (self.stuck_time - cfg["stall_s"]).clamp(0, 1)
         # Do not charge twice for the same stalled wheel.
         return cfg["climb"] * climb, torch.maximum(
-            cfg["slip"] * slip, cfg["stuck"] * stuck
+            cfg["slip"] * slip, cfg["stuck"] * stuck * approach_weight
         )
