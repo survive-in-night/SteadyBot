@@ -762,7 +762,7 @@ def test_forward_pitch_guard_distinguishes_growth_from_recovery():
     cost, credit = forward_pitch_guard(gravity, omega, torch.arange(8) != 7, cfg)
     torch.testing.assert_close(cost[[0, 1, 7]], torch.zeros(3), atol=1e-7, rtol=0)
     assert credit[0] == credit[1] == credit[7] == 1
-    assert 0 < cost[2] == cost[3] < cost[4] < cost[5] == cost[6] == 7.5
+    assert 0 < cost[2] == cost[3] < cost[4] < cost[5] == cost[6] == 5.625
     assert 1 > credit[2] == credit[3] > credit[4] > credit[5] == credit[6] == 0
 
 

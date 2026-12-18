@@ -110,6 +110,7 @@ WEIGHTS = {
     "stand_drift": 1.0,
     "stand_roll": 6.0,
     "stand_pitch": 2.0,
+    "moving_pitch": 2.0,
     "stand_credit_power": 1.0,
     "spin": 1.5,
     "drift": 1.0,

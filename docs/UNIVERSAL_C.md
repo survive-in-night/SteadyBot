@@ -286,9 +286,14 @@ accelerating into a fall. The extra cost starts above 3° nose-down from horizon
 The risk estimate blends in up to 0.1 s of increasing pitch, using the derivative
 of body-frame gravity. Recovering robots pay only for their current lean.
 At full risk (16° or earlier during a growing lean), the extra cost reaches
-7.5 points/s and the positive drive and approach terms fade to zero.
+5.625 points/s and the positive drive and approach terms fade to zero.
 Jump commands and flight are exempt. Viser displays signed pitch, remaining
 motion credit and the added cost, already included in the pitch penalty.
+
+Both terrain profiles weight squared longitudinal tilt by 9 for standing
+and 1.5 for moving commands. Mountain ReachPoint awards up to 1 point
+per radian of improvement over the best absolute bearing outside 0.7 m.
+Turning back and forth cannot repeatedly earn the same alignment bonus.
 
 ### Mixed stage
 

@@ -779,7 +779,7 @@ class Jump:
             torch.where(stationary, w["stand_roll"], 6.0) * gravity[:, 1].square()
         )
         self.pitch_cost = (
-            torch.where(stationary, w["stand_pitch"], 2.0) * gravity[:, 0].square()
+            torch.where(stationary, w["stand_pitch"], w["moving_pitch"]) * gravity[:, 0].square()
         )
         if self.forward_cfg:
             self.pitch_sine = gravity[:, 0]

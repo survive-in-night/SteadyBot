@@ -140,7 +140,8 @@
       "stand_spin": 3.0,
       "stand_drift": 3.0,
       "stand_roll": 15.0,
-      "stand_pitch": 12.0,
+      "stand_pitch": 9.0,
+      "moving_pitch": 1.5,
       "stand_credit_power": 3.0,
       "spin": 1.5,
       "drift": 1.0,
@@ -193,7 +194,7 @@
         "min_trials": 128,
         "success_rate": 0.5,
         "windows": 2,
-        "turn_per_rad": 0.8
+        "turn_per_rad": 1.0
       },
       "wheel": {
         "limit_rad_s": 28.0,
@@ -249,7 +250,7 @@
         "start_deg": 3.0,
         "limit_deg": 16.0,
         "lookahead_s": 0.1,
-        "max_cost": 7.5
+        "max_cost": 5.625
       },
       "slope_alignment": {
         "probe_m": 0.15,
