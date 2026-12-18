@@ -182,7 +182,7 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     for name in ("reach_terrain", "jump_mix"):
         import json
         scenario = json.loads(Path(f"modes/universal_c/{name}.json").read_text())
-        assert scenario["jump"]["universal"]["wheel"] == {"kd": 1.1, "ki": 1., "limit_rad_s": 28.}
+        assert scenario["jump"]["universal"]["wheel"] == {"kd": 1.1, "ki": 5., "limit_rad_s": 28.}
         assert scenario["jump"]["weights"]["speed_match"] == 6.0
         assert scenario["jump"]["universal"]["terrain_drive"]["uphill_speed"] == 8.0
 

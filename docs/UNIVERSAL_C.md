@@ -214,9 +214,11 @@ in every group, including the proportional baseline. Counts cover 128 trials.
 | 5 | 24 | 9 | 60 |
 
 Ki 1 achieved the most holds and tied for fewest falls. No controller
-advanced 1.4 m on any of the 32 uphill starts. Repeat after retraining.
+advanced 1.4 m on any of the 32 uphill starts. The new training run
+uses Ki 5 and Kd 1.1 from scratch for both ReachPoint and Jump Mix.
+Repeat the comparison after retraining.
 
-For the matched restart, run
+For a separate checkpoint-based comparison with the current gains, run
 `python -m steadybot.entrypoints.hill_queue path/to/model_450.pt docs/hills_1600.json`
 with the previous run's `hill_eval` report. The queue accepts mountain
 checkpoints 350 through 1599. It releases the GPU and
@@ -229,8 +231,8 @@ Kd 0.95 and a 3.2 Nm cap at evaluation. On uphill trials, 11/32 advanced
 1.4 m and 3/32 held the target for two seconds. During slow or reversing
 steps outside 0.7 m, mean absolute wheel commands were 1.12 rad/s and
 mean delivered torque was 0.17 Nm. Only 0.20% of those wheel samples hit
-the dynamic torque limit. The new run switches to Kd 1.1 after checkpoint
-425 and enables Ki 1 after checkpoint 450. The comparison reflects changes
+the dynamic torque limit. The earlier resumed run switched to Kd 1.1 after
+checkpoint 425 and enabled Ki 1 after checkpoint 450. The comparison reflects changes
 in both rewards and wheel settings.
 
 ### Whole-map resets
