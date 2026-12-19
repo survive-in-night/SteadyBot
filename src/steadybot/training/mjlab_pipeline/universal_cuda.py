@@ -337,7 +337,7 @@ def temporal(q, history, age, past, summary, window, ring):
     valid = age[..., None] >= window.lag
     if window.summary:
         valid = torch.cat(
-            (valid, age[..., None] >= torch.arange(1, 5, device=q.device) * 32), -1
+            (valid, age[..., None] >= window.ends), -1
         )
     current, cursor = (None, None) if ring is None else ring
     return _Temporal.apply(

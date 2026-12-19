@@ -605,7 +605,22 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             for key in ("ppo_objectives", "ppo_passes"):
                 if current.get(key) != previous.get(key):
                     raise ValueError("PPO objectives differ from the checkpoint; use --initialize-actor for transfer")
-        infos = super().load(path, load_cfg=load_cfg, strict=strict, map_location=map_location)
+        hook = None
+        if load_cfg is None and hasattr(self.alg.actor, "pool"):
+            def migrate_pool(optimizer, state):
+                # Insert an empty Adam slot exactly at the new parameter's index.
+                for live, saved_group in zip(optimizer.param_groups, state["param_groups"]):
+                    if len(live["params"]) == len(saved_group["params"]) + 1:
+                        for index, param in enumerate(live["params"]):
+                            if param is self.alg.actor.pool["query"]:
+                                saved_group["params"].insert(index, -1)
+                                print("[Resume] Added learned pooling query to Adam", flush=True)
+            hook = self.alg.optimizer.register_load_state_dict_pre_hook(migrate_pool)
+        try:
+            infos = super().load(path, load_cfg=load_cfg, strict=strict, map_location=map_location)
+        finally:
+            if hook is not None:
+                hook.remove()
         if load_cfg is None and self.alg.schedule == "fixed":
             for group in self.alg.optimizer.param_groups:
                 group["lr"] = self.alg.learning_rate

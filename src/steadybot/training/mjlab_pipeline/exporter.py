@@ -261,7 +261,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
     graph = (DeltaTorquePolicy(actor) if delta else StatefulTorquePolicy(actor, include_velocity)).eval()
     memory = torch.zeros(2,4,16,16) if delta else torch.zeros(2,16,1,actor.width)
     if universal:
-        memory=torch.zeros(144,1,64)
+        memory = actor.empty_state(obs, 1)[:-1]
     length = torch.zeros(1, dtype=torch.long)
     inputs = ["observation", "memory", "length"]
     outputs = ["normalized_torque", "next_memory", "next_length"]
@@ -278,7 +278,7 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
     generator = torch.Generator().manual_seed(seed)
     error = 0.0
     with torch.no_grad():
-        for episode_steps in ((103, 5, 148) if options else (37, 5, 23)):
+        for episode_steps in ((520, 5) if universal else (103, 5, 148) if options else (37, 5, 23)):
             h, n = memory, length
             oh, on = memory.numpy(), length.numpy()
             for _ in range(episode_steps):

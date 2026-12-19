@@ -6,6 +6,8 @@ from torch import nn
 import torch.nn.functional as F
 from .transformer import SpatialPursuitTransformer
 
+EDGES = (32, 128, 256, 512)
+HISTORY = EDGES[-1]
 WIDTHS = (6, 9, 9, 9, 9, 6, 6, 6)
 
 
@@ -119,7 +121,8 @@ class Window(nn.Module):
         self.fused = os.getenv("STEADYBOT_UC_FUSED", "0") == "1"
         self.st = os.getenv("STEADYBOT_UC_ST", "0") == "1"
         if summary:
-            lag = torch.cat((lag, torch.arange(4) * 32 + 16))
+            self.register_buffer("ends", torch.tensor(EDGES), persistent=False)
+            lag = torch.cat((lag, torch.tensor([16, 80, 192, 384])))
         angle = lag.float()[:, None] * torch.tensor([1.0, 0.01])
         self.register_buffer("cos", angle.cos())
         self.register_buffer("sin", angle.sin())
@@ -154,7 +157,7 @@ class Window(nn.Module):
         if self.summary:
             rows = torch.cat((rows, summary), -2)
             valid = torch.cat(
-                (valid, age[..., None] >= torch.arange(1, 5, device=q.device) * 32), -1
+                (valid, age[..., None] >= self.ends), -1
             )
         k, v = rows.chunk(2, -1)
         a, b = k.chunk(2, -1)
@@ -199,9 +202,47 @@ class Universal(SpatialPursuitTransformer):
             ),
         )
 
+        # Register last so legacy Adam slots retain their order.
+        self.pool = nn.ParameterDict({"query": nn.Parameter(torch.zeros(8, 4))})
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        if prefix + "pool.query" not in state_dict and prefix + "scales.0.cos" in state_dict:
+            state_dict[prefix + "pool.query"] = torch.zeros_like(self.pool.query)
+            for i, window in enumerate(self.scales):
+                for name in ("cos", "sin"):
+                    state_dict[f"{prefix}scales.{i}.{name}"] = getattr(window, name)
+        return super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
+    def weighted(self, kv):
+        # Bounded logits allow rolling softmax without storing a running maximum.
+        score = (kv[..., :4] * self.pool["query"]).sum(-1, keepdim=True) * .5
+        w = (3 * torch.tanh(score / 3)).exp()
+        return torch.cat((kv * w, w), -1)
+
+    @staticmethod
+    def pooled(stats):
+        return stats[..., :8] / stats[..., 8:].clamp_min(.01)
+
+    @torch.no_grad()
+    def rebase(self, ordered):
+        # Re-score cached keys after PPO changes the query. Chunk across time
+        # to avoid materializing a second FP32 history for all 16k robots.
+        end = HISTORY
+        for i, edge in enumerate(EDGES):
+            start = HISTORY - edge
+            self.sums[i].zero_()
+            for chunk in ordered[start:end].split(16):
+                self.sums[i].add_(self.weighted(chunk.float()).sum(0))
+            end = start
+
+    def clear_sums(self):
+        # Empty KV rows have logit zero and therefore unit softmax mass.
+        self.sums.zero_()
+        self.sums[..., 8].copy_(self.edges.diff(prepend=self.edges.new_zeros(1))[:, None, None])
+
     def empty_state(self, x, worlds):
         return x.new_zeros(
-            145, worlds, 64, dtype=torch.float16 if x.is_cuda else torch.float32
+            HISTORY + 17, worlds, 64, dtype=torch.float16 if x.is_cuda else torch.float32
         )
 
     def sequence(self, observations, memory, lengths, dones=None, *, return_state=True):
@@ -225,36 +266,34 @@ class Universal(SpatialPursuitTransformer):
         x, norm = shared.finish(x, y, shared, self.passes[1])
         (x, norm), cross = shared.spatial(x, last, normalized=norm)
         q, kv = last.project(x, norm)
-        long = torch.cat((memory[16:].reshape(128, n, 8, 8).float(), kv.float()))
-        # Four disjoint completed 32-step segments, never including current input.
-        prefix = F.pad(long.cumsum(0), (0, 0, 0, 0, 0, 0, 1, 0))
-        summaries = torch.stack(
-            [
-                (prefix[i + 32 : i + 32 + t] - prefix[i : i + t]) / 32
-                for i in (96, 64, 32, 0)
-            ],
-            -2,
-        )
+        long = torch.cat((memory[16:].reshape(HISTORY, n, 8, 8).float(), kv.float()))
+        # Prefix differences exclude the current step. The age mask excludes
+        # every incomplete interval, including those straddling a reset.
+        prefix = F.pad(self.weighted(long).cumsum(0), (0, 0, 0, 0, 0, 0, 1, 0))
+        summaries = self.pooled(torch.stack([
+            prefix[HISTORY-lo:HISTORY-lo+t] - prefix[HISTORY-hi:HISTORY-hi+t]
+            for lo, hi in zip((0, *EDGES), EDGES)
+        ], -2))
         heads = [
-            w(q[..., i : i + 1, :], long, age, 128, summaries)
+            w(q[..., i : i + 1, :], long, age, HISTORY, summaries)
             for i, w in enumerate(self.scales)
         ]
         x = last.finish(x, torch.cat([v for v, _ in heads], -2))
 
         # PPO replays complete windows and discards the next recurrent state.
         nxt = (
-            torch.cat((history[-16:], long[-128:])).flatten(-2)
+            torch.cat((history[-16:], long[-HISTORY:])).flatten(-2)
             if return_state
             else None
         )
-        return x.flatten(-2), nxt, (age[-1] + 1).clamp_max(128)
+        return x.flatten(-2), nxt, (age[-1] + 1).clamp_max(HISTORY)
 
     def step(self, x):
         # Ring cursor is a device scalar so replay advances inside a CUDA graph.
         n = x.shape[0]
         age = self._memory[-1, :, 0][None]
         short = self._memory[:16].view(16, n, 8, 8)
-        long = self._memory[16:144].view(128, n, 8, 8)
+        long = self._memory[16:-1].view(HISTORY, n, 8, 8)
         chunks = (x * self.units).split(WIDTHS, -1)
         h = (
             torch.stack([proj(part) for proj, part in zip(self.embedding, chunks)], 1)[
@@ -270,11 +309,11 @@ class Universal(SpatialPursuitTransformer):
         h, norm = shared.finish(h, y, shared, self.passes[1])
         (h, norm), cross = shared.spatial(h, last, normalized=norm)
         q, kv = last.project(h, norm)
-        summaries = self.sums.permute(1, 2, 0, 3)[None] / 32
+        summaries = self.pooled(self.sums.permute(1, 2, 0, 3))[None]
         if self.local.fused:
             summaries = summaries.contiguous()
         heads = [
-            w(q[..., i : i + 1, :], long, age, 128, summaries, (kv, self.cursor))
+            w(q[..., i : i + 1, :], long, age, HISTORY, summaries, (kv, self.cursor))
             for i, w in enumerate(self.scales)
         ]
         h = last.finish(h, torch.cat([v for v, _ in heads], -2))
@@ -282,12 +321,13 @@ class Universal(SpatialPursuitTransformer):
             self.attention = tuple(
                 a[0].detach() for a in (spatial, local, cross, *(a for _, a in heads))
             )
-        departing = long.index_select(0, (self.cursor - self.edges) % 128).float()
+        departing = long.index_select(0, (self.cursor - self.edges) % HISTORY).float()
         rounded = kv.to(long.dtype)
-        self.sums.add_(torch.cat((rounded.float(), departing[:-1])) - departing)
-        long.index_copy_(0, self.cursor % 128, rounded)
-        self.cursor.add_(1).remainder_(128)
-        self._memory[-1, :, 0].copy_((age[0] + 1).clamp_max(128))
+        stats = self.weighted(torch.cat((rounded.float(), departing)))
+        self.sums.add_(stats[:-1] - stats[1:])
+        long.index_copy_(0, self.cursor % HISTORY, rounded)
+        self.cursor.add_(1).remainder_(HISTORY)
+        self._memory[-1, :, 0].copy_((age[0] + 1).clamp_max(HISTORY))
         return self.mlp(self.actor_features(h[0].flatten(-2)))
 
     def forward(self, obs, masks=None, hidden_state=None, stochastic_output=False):
@@ -299,8 +339,9 @@ class Universal(SpatialPursuitTransformer):
             self.graph = None
             self.warm = False
             self.cursor = torch.zeros(1, device=x.device, dtype=torch.long)
-            self.edges = torch.arange(1, 5, device=x.device) * 32
-            self.sums = x.new_zeros(4, len(x), 8, 8)
+            self.edges = torch.tensor(EDGES, device=x.device)
+            self.sums = x.new_zeros(4, len(x), 8, 9)
+            self.clear_sums()
         if (
             x.is_cuda
             and self.cache_backend == "graph"
@@ -346,8 +387,8 @@ class Universal(SpatialPursuitTransformer):
         order = torch.cat(
             (
                 (torch.arange(16, device=self.cursor.device) + self.cursor) % 16,
-                16 + (torch.arange(128, device=self.cursor.device) + self.cursor) % 128,
-                self.cursor * 0 + 144,
+                16 + (torch.arange(HISTORY, device=self.cursor.device) + self.cursor) % HISTORY,
+                self.cursor * 0 + HISTORY + 16,
             )
         )
         return self._memory.index_select(0, order)
@@ -356,16 +397,15 @@ class Universal(SpatialPursuitTransformer):
         if hidden_state is not None:
             self._memory = hidden_state.clone()
             self.cursor = torch.zeros(1, device=self._memory.device, dtype=torch.long)
-            self.edges = torch.arange(1, 5, device=self.cursor.device) * 32
-            self.sums = (
-                self._memory[16:144].view(4, 32, -1, 8, 8).float().sum(1).flip(0)
-            )
+            self.edges = torch.tensor(EDGES, device=self.cursor.device)
+            self.sums = torch.zeros(4, hidden_state.size(1), 8, 9, device=self.cursor.device)
+            self.rebase(self._memory[16:-1].view(HISTORY, -1, 8, 8))
             self.warm = False
             self.graph = None
         elif self._memory is not None:
             if dones is None:
                 self._memory.zero_()
-                self.sums.zero_()
+                self.clear_sums()
             else:
                 self._memory[-1, :, 0].masked_fill_(dones.reshape(-1).bool(), 0)
 

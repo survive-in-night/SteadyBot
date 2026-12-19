@@ -134,7 +134,10 @@ class SteadyBotPPO(PPO):
 
     def _compact_act(self, obs):
         if self.storage.step == 0:
+            self.initial_context = None
             self.initial_context = self.actor.get_hidden_state()
+            if self.initial_context is not None and hasattr(self.actor, "rebase"):
+                self.actor.rebase(self.initial_context[16:-1].view(-1, self.storage.num_envs, 8, 8))
         transition = self.transition
         stream = self.critic_stream
         if stream is None:

@@ -79,8 +79,9 @@ def test_stand_gate_resume():
 @torch.no_grad()
 def test_ring_and_causality():
     a = model()
-    x = torch.randn(145, 2, 60)
-    dones = torch.zeros(145, 2, 1, dtype=torch.bool)
+    a.pool["query"].normal_(std=.4)
+    x = torch.randn(533, 2, 60)
+    dones = torch.zeros(533, 2, 1, dtype=torch.bool)
     dones[37, 0] = True
     state = a.empty_state(x, 2)
     latent, _, _ = a.sequence(x, state[:-1], state[-1, :, 0], dones)
@@ -91,6 +92,7 @@ def test_ring_and_causality():
         a.reset(dones[i])
     torch.testing.assert_close(torch.stack(actual), expected, rtol=0, atol=1e-5)
     b = model()
+    b.load_state_dict(a.state_dict())
     b.reset(hidden_state=a.get_hidden_state())
     torch.testing.assert_close(
         a({"actor": x[0]}), b({"actor": x[0]}), atol=1e-5, rtol=0
@@ -550,8 +552,8 @@ def test_fused_ppo_and_ring_equivalence(monkeypatch, st):
     torch.manual_seed(42)
     obs = torch.randn(96, 32, 60, device="cuda")
     resets = torch.rand(96, 32, 1, device="cuda") < .03
-    context = torch.randn(145, 32, 64, device="cuda", dtype=torch.float16)
-    context[-1, :, 0] = torch.arange(32, device="cuda") * 4
+    context = torch.randn(529, 32, 64, device="cuda", dtype=torch.float16)
+    context[-1, :, 0] = torch.arange(32, device="cuda") * 17
     outputs = []
     for fused in ("0", "1"):
         monkeypatch.setenv("STEADYBOT_UC_FUSED", fused)
@@ -1163,3 +1165,16 @@ def test_evaluation_spawn_schedule():
     assert evaluation_updates(Path("model_498.pt"), None) == 499
     assert evaluation_updates(Path("model_499.pt"), None) == 500
     assert evaluation_updates(Path("latest.pt"), 750) == 750
+
+
+def test_learned_pool():
+    a = model()
+    kv = torch.randn(32, 2, 8, 8)
+    torch.testing.assert_close(a.pooled(a.weighted(kv).sum(0)), kv.mean(0))
+    x = torch.randn(3, 2, 60)
+    state = torch.randn(528, 2, 64)
+    latent, _, age = a.sequence(x, state, torch.full((2,), 512))
+    latent.square().mean().backward()
+    assert a.pool["query"].grad.abs().sum() > 0
+    assert (age == 512).all()
+    assert a.scales[0].ends.tolist() == [32, 128, 256, 512]

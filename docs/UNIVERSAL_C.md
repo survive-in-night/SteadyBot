@@ -44,7 +44,7 @@ flowchart TD
     P --> M[Six position and two speed commands]
 ```
 
-Temporal heads use the current sample plus 16 recent states in block 2. Block 3 uses 8 and 16 dense lags, 16 every fourth step and 16 every eighth step. Four preceding 32-sample means supplement each final head. The training cache is circular. ONNX takes chronological memory shaped [144,1,64] and a valid length. Initialize both to zero and feed back both outputs at 50 Hz. Reset them on every episode boundary. Outputs are left hip, knee, wheel, roll followed by the same four right drives. The ONNX wrapper returns joint angles in radians and wheel commands in Nm for direct drive or rad/s for legacy velocity profiles. The local MIT loop still runs outside the graph.
+Temporal heads use the current sample plus 16 recent states in block 2. Block 3 uses 8 and 16 dense lags, 16 every fourth step and 16 every eighth step. Four learned attention pools cover past steps 1–32, 33–128, 129–256 and 257–512 (10.24 seconds total). Each physical group has a trainable four-channel query shared across scales. Bounded query/key logits weight both keys and values. Incomplete intervals stay masked after reset. The training cache is circular. ONNX takes chronological memory shaped [528,1,64] and a valid length. Initialize both to zero and feed back both outputs at 50 Hz. Reset them on every episode boundary. Outputs are left hip, knee, wheel, roll followed by the same four right drives. The ONNX wrapper returns joint angles in radians and wheel commands in Nm for direct drive or rad/s for legacy velocity profiles. The local MIT loop still runs outside the graph.
 
 ### Reading attention in Viser
 

@@ -88,7 +88,7 @@ def attention_panel(frame, index, head=0):
         '0 bits = one source · 3 bits = uniform<hr>',
         _spatial("Spatial · pass 1", maps[0]),
         _spatial("Spatial · shared pass 3", maps[1]),
-        '<hr><b>Time · token average (%)</b><br>Now → past · orange = memory<br>',
+        '<hr><b>Time · token average (%)</b><br>Now → past · orange = learned memory<br>0–0.64 · 0.64–2.56 · 2.56–5.12 · 5.12–10.24 s<br>',
         _time("Shared pass 2 · 1-step", local, 1, False),
         'Pass 4 · separate scales<br>',
     ]
