@@ -110,7 +110,7 @@ Look for the iteration time in the terminal. This short run checks the pipeline.
 
 Edit [config/robot.json](config/robot.json) before starting an MJLab training process. Each process reads it once. Keep a copy with your checkpoint when changing hardware.
 
-- `base` sets chassis dimensions (XYZ), mass and the centre of mass relative to the midpoint of the two hip mounts. The torque reference is 8.75 mm forward and 20 mm up.
+- `base` sets chassis dimensions (XYZ), mass and the centre of mass relative to the midpoint of the two hip mounts. The default is 10.75 mm forward and 20 mm up, 2 mm farther forward than the torque reference.
 - `legs` sets the common link length, masses, hip spacing from the centreline and crouched, normal and extended heights in metres. `wheels` controls tyre dimensions, mass and friction.
 - `limits`, `joint_dynamics`, `actuator` and `mit_mode` configure motor and joint physics. Scenarios select the wheel controller. Direct torque uses `wheel_torque` and velocity control uses `wheel_velocity`.
 

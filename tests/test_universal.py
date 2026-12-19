@@ -1246,14 +1246,14 @@ def test_universal_body_mass():
         np.testing.assert_allclose(base.inertia, np.array([.010, .015, .018]) * 2.5 / 1.05)
 
 
-def test_shared_hardware_matches_torque_mount_reference():
+def test_shared_hardware_chassis_com_from_hip_midpoint():
     import numpy as np
     from steadybot.training.mjlab_pipeline.robot import get_steadybot_cfg
     from steadybot.training.mjlab_pipeline.hardware import LEGS
     for spec in (get_steadybot_cfg().spec_fn(), centered_spec(.14, .2, True, "planar_v4", 100)):
         model = spec.compile()
         midpoint = sum(model.body(side + "_hip_roll_carrier").pos for side in ("left", "right")) / 2
-        np.testing.assert_allclose(model.body("base").ipos - midpoint, [.00875, 0, .020])
+        np.testing.assert_allclose(model.body("base").ipos - midpoint, [.01075, 0, .020])
         for side in ("left", "right"):
             assert model.body(side + "_wheel").pos[2] == pytest.approx(-LEGS["link_m"])
         assert model.body("base").mass[0] == pytest.approx(2.5)
