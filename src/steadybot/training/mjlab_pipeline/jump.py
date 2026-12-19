@@ -39,7 +39,7 @@ def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy",
     for side in ("left", "right"):
         if dual and wheel_limit_nm is not None:
             spec.actuator(side + "_wheel_motor").ctrlrange[:] = (-wheel_limit_nm, wheel_limit_nm)
-        # MJCF uses degrees. The lower link starts at -100В° relative to the thigh.
+        # MJCF uses degrees. The lower link starts at -100Р’В° relative to the thigh.
         spec.joint(side + "_knee_joint").range[1] = knee_max_deg
         spec.body(side + "_hip_roll_carrier").pos[2] = 0.05
         if dual and geometry == "offset_v2":
@@ -304,6 +304,10 @@ class Jump:
         self.body_contact_limit = cfg.get("universal", {}).get("body_contact_fall_s", 0.0)
         if self.body_contact_limit:
             self.buffers.append("body_contact_time")
+            shell = env.sim.mj_model.geom("robot/base_collision")
+            self.shell_id = shell.id
+            from itertools import product
+            self.shell_corners = zero.new_tensor(list(product((-1, 1), repeat=3))) * zero.new_tensor(shell.size)
         self.forward_cfg = cfg.get("universal", {}).get("forward_pitch")
         self.tilt_curve = cfg.get("universal", {}).get("tilt_credit")
         if self.tilt_curve:
@@ -584,6 +588,16 @@ class Jump:
         if self.body_contact_limit:
             # An uphill corner can support the robot while the base origin is still high.
             touching = contact_count(env, ("base_collision",), ("floor",)) > 0
+            from .universal import ground
+            rotation = sim.geom_xmat[:, self.shell_id].reshape(-1, 3, 3)
+            corners = sim.geom_xpos[:, self.shell_id, None] + torch.matmul(
+                self.shell_corners, rotation.transpose(1, 2)
+            )
+            terrain_z = ground(env, corners[..., :2]) + env.scene.env_origins[:, 2:3]
+            clearance = (corners[..., 2] - terrain_z).amin(dim=1)
+            # A solver contact may disappear between control ticks. Only latch
+            # after contact/penetration, and release once the shell lifts 5 mm.
+            touching |= (clearance <= 0) | ((self.body_contact_time > 0) & (clearance <= 0.005))
             self.body_contact_time.add_(dt).masked_fill_(~touching, 0.0)
             fall |= self.body_contact_time >= self.body_contact_limit - 1e-6
         upright = gravity[:, 2] < -0.94

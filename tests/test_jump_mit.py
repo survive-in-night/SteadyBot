@@ -114,6 +114,12 @@ def test_sustained_shell_contact_ends_episode(simulation, monkeypatch):
     j, robot, tick = simulation
     j.body_contact_limit = 0.1
     j.body_contact_time = torch.zeros(1)
+    from steadybot.training.mjlab_pipeline import universal
+    j.shell_id = 0
+    j.shell_corners = torch.zeros(8, 3)
+    # The fixture places geom 0 at z=75 mm.
+    floor = torch.zeros(1, 8)
+    monkeypatch.setattr(universal, "ground", lambda env, xy: floor)
     j.xyz[:, 2] = 0.2
     shell = torch.ones(1)
     monkeypatch.setattr(
@@ -124,8 +130,13 @@ def test_sustained_shell_contact_ends_episode(simulation, monkeypatch):
     assert not j.fall.item()
     shell.zero_()
     tick(1)
+    floor[:, 0] = 0.073
+    tick(6)
+    assert not j.fall.item()  # proximity alone cannot start the timer
     shell.fill_(1)
-    tick(4)
+    tick(1)
+    shell.zero_()
+    tick(3)
     assert not j.fall.item()
     tick(1)
     assert j.fall.item() and j.terms["failure"].item() < 0
