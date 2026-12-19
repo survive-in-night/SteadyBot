@@ -300,12 +300,25 @@ def evaluate_stand(wrapper, policy, env):
                 survived=int(alive.sum()), seed=742)
 
 
+def evaluation_updates(checkpoint, updates):
+    if updates is not None:
+        return int(updates)
+    if checkpoint.name == "initial.pt":
+        return 0
+    if checkpoint.stem.startswith("model_") and checkpoint.stem[6:].isdigit():
+        return int(checkpoint.stem[6:]) + 1
+    return int(torch.load(checkpoint, map_location="cpu", weights_only=False)["iter"]) + 1
+
+
 @torch.inference_mode()
 def evaluate(wrapper, policy, env, checkpoint, updates):
     """First trial only. Keep all nine cohorts in one GPU batch."""
     import json
 
     j = env.jump
+    # Actor-only loading does not restore the simulator's spawn schedule.
+    updates = evaluation_updates(checkpoint, updates)
+    env.ppo_updates = updates
     j.skills.updates = 2000
     j.guide.off = True
     j.guide.fade = 0.0
@@ -365,6 +378,9 @@ def evaluate(wrapper, policy, env, checkpoint, updates):
     }
     out = checkpoint.parent / "evaluations"
     out.mkdir(exist_ok=True)
+    course = j.cfg["universal"].get("reach_course", {})
+    report["evaluation"] = dict(seed=742, updates=updates, trials_per_task=128,
+                                front_only=updates < course.get("front_only_updates", 0))
     (out / f"universal_{updates}.json").write_text(json.dumps(report, indent=2))
     print(report)
     return report

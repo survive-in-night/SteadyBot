@@ -101,7 +101,16 @@ def turn_feedback(angle_deg, previous, best, yaw_rate, enabled, tilt, dt, cfg):
     return bearing, torch.minimum(best, bearing), 1 - relief, bonus, penalty
 
 
-def travel_score(cmd, velocity, age, w, approach_weight=1.):
+def final_approach_reward(distance, radius, progress, speed, yaw, stopped, dt, cfg, w):
+    # Only new distance counts. Reversing over the same patch cannot farm progress.
+    outside = (distance > radius) & (distance <= .7)
+    advance = (progress / (.2 * dt)).clamp(0, 1)
+    control = ((.6 - speed) / .4).clamp(0, 1) * (1 - yaw.abs() / 1.3).clamp(0, 1)
+    stall = (stopped - 1.).clamp(0, 1) * (speed < .05) * (yaw.abs() < .25)
+    return outside * (cfg["final_approach"] * advance * control - w["stall"] * stall)
+
+
+def travel_score(cmd, velocity, age, w, approach_weight=1., linear_share=0.):
     speed = cmd.norm(dim=1)
     unit = cmd / speed[:, None].clamp_min(1e-6)
     along = (unit * velocity).sum(1)
@@ -113,9 +122,14 @@ def travel_score(cmd, velocity, age, w, approach_weight=1.):
     useful = ratio.clamp(0, 1)
     direction = (along / velocity.norm(dim=1).clamp_min(0.05)).clamp(0, 1) * useful
     ignore = (1 - useful) * ((age - 1.0) / 0.5).clamp(0, 1)
-    reward = w["speed_match"] * match * useful + w["direction"] * direction
+    quality = useful * match
+    if linear_share:
+        # Project onto the command, retaining a penalty for lateral motion and overshoot.
+        linear = (1 - error / speed.clamp_min(.1)).clamp(0, 1).minimum(useful)
+        quality = torch.lerp(quality, linear, linear_share)
+    reward = w["speed_match"] * quality + w["direction"] * direction
     cost = w["ignore"] * ignore * approach_weight + w["reverse"] * (-ratio).clamp(0, 1)
-    return reward, cost, useful * match, error <= tolerance
+    return reward, cost, quality, error <= tolerance
 
 
 class Exercises:
@@ -139,7 +153,7 @@ class Exercises:
         self.period = zero.clone()
         self.last_segment = j.ticks.clone()
         self.buffers = "distance best hold hold_bonus reset_cost near speed_hold tracked last_error next_change match heading_error last_along inside entered stopped route_phase".split()
-        self.buffers += ["hold_gap", "hold_pause", "last_break"]
+        self.buffers += ["best_hold", "hold_gap", "hold_pause", "last_break"]
         for key in self.buffers:
             setattr(self, key, zero.clone())
         self.forced = False
@@ -438,6 +452,13 @@ class Exercises:
                     + ((j.tilt_cosine - 0.94) / 0.06).clamp(0, 1)
                 )
                 rate = rate + u["hold_quality"] * (margins / 5)
+            if shaping := u.get("drive_shaping"):
+                fresh = self.hold > self.best_hold
+                rate = rate + shaping["hold_progress"] * fresh * (self.hold / 2.).clamp_max(1)
+                self.best_hold = torch.maximum(self.best_hold, self.hold)
+                finish = final_approach_reward(self.distance, self.radius, progress, j.xy_speed,
+                                               j.yaw_rate, self.stopped, dt, shaping, w)
+                reach_reward += torch.where(finish > 0, finish * self.motion_credit, finish)
             self.hold_bonus = rate * (reach & holding) * self.tilt_credit
             # Charge a lost streak once, in points rather than points/second.
             # Falls already have their own terminal cost. Episode reset clears hold.
@@ -445,6 +466,8 @@ class Exercises:
             self.reset_cost = interrupted * (
                 u.get("hold_reset", 0) + u.get("hold_reset_per_s", 0) * previous_hold
             )
+            if u.get("drive_shaping"):
+                brake = torch.where((brake > 0) & ~inside, brake * (progress > 0), brake)
             brake = torch.where(brake > 0, brake * self.tilt_credit, brake)
             reach_reward += self.hold_bonus - self.reset_cost / dt + u["brake"] * near * brake
             reach_reward+=u["return_gain"]*self.entered*~inside*approach
@@ -505,9 +528,11 @@ class Exercises:
                 j.yaw_rate, enabled, self.tilt_credit, dt, self.turn_cfg,
             )
             approach_weight = self.approach_weight
-        reward, cost, quality, accurate = travel_score(
-            cmd, velocity, self.last_along, w, approach_weight
-        )
+        shaping = j.cfg.get("universal", {}).get("drive_shaping")
+        if not shaping:
+            reward, cost, quality, accurate = travel_score(
+                cmd, velocity, self.last_along, w, approach_weight
+            )
         if self.terrain is not None:
             from .terrain_drive import terrain_factors
             from .universal import ground
@@ -523,6 +548,15 @@ class Exercises:
             direction = world / speed[:, None].clamp_min(1e-6)
             grade, height_weight = terrain_factors(samples, surface, direction, j.slope_offsets[0, 0], cfg)
             driving = (j.task == DRIVE) | (j.task == MANEUVER) | self.goal_task
+            if shaping:
+                # Accept the whole attainable uphill band. Matching the original
+                # command must never pay less than slowing down on a climb.
+                along_ratio = (cmd * velocity).sum(1) / speed.square().clamp_min(1e-8)
+                minimum = 1 - shaping["uphill_relief"] * grade
+                reference = cmd * torch.maximum(minimum, along_ratio.clamp_max(1))[:, None]
+                reward, cost, quality, accurate = travel_score(
+                    reference, velocity, self.last_along, w, approach_weight, shaping["linear_share"]
+                )
             near = self.goal_task & (self.distance <= .7)
             active = driving & moving & ~near & ~fall & ~self.brake
             omega = env.action_manager.get_term("torque").mit_diag[:, 2::4, 1]
@@ -538,6 +572,9 @@ class Exercises:
             # A stationary wheel already incurs the tracking "ignore" cost.
             # Use the stronger signal, preserving the legacy reverse cost.
             cost = torch.maximum(cost + self.terrain.rollback_cost, traction_cost)
+            if shaping:
+                # The final approach has its own stall and braking terms.
+                cost = torch.where(near & (j.task == REACH), 0., cost)
         elif "universal" in j.cfg:
             mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])
             reward=torch.where(self.goal_task & (self.distance<=.7),0.,reward+mastery*w["speed_match"]*quality)
@@ -565,8 +602,15 @@ class Exercises:
         # A fresh policy needs a balance signal before it can match speed.
         balance = quality * drive
         if self.balance_floor:
+            floor = self.balance_floor
+            if shaping:
+                floor *= 1 - shaping["balance_decay"] * min(1., mastery)
+                # No passive income for parking in the braking ring.
+                ring = near & (j.task == REACH) & (self.distance > self.radius)
+                closing = (cmd * velocity).sum(1) / speed.clamp_min(1e-6)
+                floor = floor * torch.where(ring, (closing / .1).clamp(0, 1), 1.)
             balance = ((1 - self.balance_floor) * balance
-                       + self.balance_floor * drive * both * self.tilt_credit).masked_fill(fall, 0.)
+                       + floor * drive * both * self.tilt_credit).masked_fill(fall, 0.)
         j.terms["height"] = (
             w["height"] * credit * stationary * h * self.tilt_credit * both
             + w["drive_height"] * h * balance * both

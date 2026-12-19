@@ -212,7 +212,7 @@
         "min_trials": 128,
         "success_rate": 0.5,
         "windows": 2,
-        "turn_per_rad": 2.5,
+        "turn_per_rad": 3.25,
         "away_per_rad": 1.0
       },
       "fall_on_body_contact": true,
@@ -249,6 +249,13 @@
       "terrain_seed": 42,
       "body_height_reward": "all",
       "drive_balance_floor": 0.5,
+      "drive_shaping": {
+        "linear_share": 0.7,
+        "uphill_relief": 0.4,
+        "balance_decay": 0.5,
+        "final_approach": 1.2,
+        "hold_progress": 1.2
+      },
       "uphill_balance": {
         "weight": 1.5, "penalty": 0.6, "width_m": 0.012,
         "lead_m": 0.004, "progress_m_s": 0.15
@@ -299,7 +306,7 @@
       "brake": 0.55,
       "return_gain": 0.45,
       "lr_steps": 3500,
-      "lr_floor": 2e-06,
+      "lr_floor": 1.6e-06,
       "action_rate": 0.04
     }
   },

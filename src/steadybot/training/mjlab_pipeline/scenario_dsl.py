@@ -285,6 +285,16 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             raise ScenarioValidationError("Universal profile requires universal-c-128")
         if "universal" in j:
             u=j["universal"]
+            if isinstance(u, dict) and "drive_shaping" in u:
+                shaping = u["drive_shaping"]
+                if ("terrain_drive" not in u or not isinstance(shaping, dict)
+                        or set(shaping) != {"linear_share", "uphill_relief", "balance_decay",
+                                            "final_approach", "hold_progress"}
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
+                               for v in shaping.values())
+                        or shaping["linear_share"] > 1 or shaping["uphill_relief"] >= 1
+                        or shaping["balance_decay"] > 1):
+                    raise ScenarioValidationError("Invalid drive shaping")
             if isinstance(u, dict) and "terrain_drive" in u:
                 drive = u["terrain_drive"]
                 keys = {"uphill_speed", "full_grade", "relief_m", "min_height_weight",

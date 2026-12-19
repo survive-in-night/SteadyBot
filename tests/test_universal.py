@@ -163,7 +163,7 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     assert kd == .65  # Historical sweep on model 2700.
     flat = load_overlay(Path("modes/universal_c/reach_flat_training.json"))
     terrain = load_overlay(Path("modes/universal_c/terrain_training.json"))
-    assert terrain["ppo"] == {**flat["ppo"], "learning_rate": 1e-5}
+    assert terrain["ppo"] == {**flat["ppo"], "learning_rate": 8e-6}
     actuator = terrain["actuator"]
     assert actuator["max_slew_nm_s"] == slew
     mit = actuator["mit_mode"]
@@ -719,7 +719,7 @@ def test_reach_hold_quality_and_single_interruption():
     settled[8] = False
     m.entered.fill_(1)
     m.targets(j, .02, no, settled, z)
-    torch.testing.assert_close(m.hold_bonus, torch.tensor([4.] + [3.8]*5 + [0.]*3))
+    torch.testing.assert_close(m.hold_bonus, torch.tensor([4.012] + [3.812]*5 + [0.]*3))
     assert not m.reset_cost.any()
     m.hold[:6] = 1.
     j.quiet[0] = False
@@ -1091,10 +1091,10 @@ def test_whole_map_lr_across_resume_and_stage_boundary():
         assert cfg.get("lr_start_step", 0) == start and cfg["lr_steps"] == count
         rates.extend(cosine_lr(initial, cfg, i) for i in range(start, start + count))
         assert cosine_lr(initial, cfg, start + count) == cfg["lr_floor"]
-    assert rates[0] == 1e-5 and rates[3499] == rates[3500] == 2e-6
-    assert rates[-1] == 1e-6 and all(a >= b for a, b in zip(rates, rates[1:]))
-    assert rates[1750] == pytest.approx(6e-6, abs=2e-9)
-    assert rates[6750] == pytest.approx(1.5e-6, abs=1e-9)
+    assert rates[0] == 8e-6 and rates[3499] == rates[3500] == 1.6e-6
+    assert rates[-1] == 8e-7 and all(a >= b for a, b in zip(rates, rates[1:]))
+    assert rates[1750] == pytest.approx(4.8e-6, abs=2e-9)
+    assert rates[6750] == pytest.approx(1.2e-6, abs=1e-9)
 
 
 def test_turn_reward_requires_yaw_and_new_best_and_only_relaxes_stall():
@@ -1122,3 +1122,33 @@ def test_turn_reward_requires_yaw_and_new_best_and_only_relaxes_stall():
     torch.testing.assert_close(cost, 2 * weight)
     _, reverse, _, _ = travel_score(cmd, -cmd, angle.abs(), w, weight)
     torch.testing.assert_close(reverse, cost + 2)
+
+
+def test_direct_drive_shaping():
+    from steadybot.training.mjlab_pipeline.jump_mix import final_approach_reward, travel_score
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
+    w, s = cfg["weights"], cfg["universal"]["drive_shaping"]
+    v = torch.tensor([[x, 0.] for x in (-.2, 0., .2, .4, .6, .8, 1.)])
+    cmd = torch.zeros_like(v)
+    cmd[:, 0] = 1.
+    age = torch.full((len(v),), 3.)
+    old = travel_score(cmd, v, age, w)[0]
+    reward, cost, quality, _ = travel_score(cmd, v, age, w, linear_share=s["linear_share"])
+    assert reward[0] == reward[1] == 0 and cost[0] > cost[1]
+    assert (reward[2:-1] > old[2:-1]).all() and (quality[2:].diff() > 0).all()
+    hill = travel_score(cmd * (1 - s["uphill_relief"]), v, age, w, linear_share=s["linear_share"])
+    assert hill[2].argmax() == 4 and hill[1][4] == 0
+    z = torch.zeros(6)
+    r = final_approach_reward(torch.tensor([.35, .45, .45, .45, .75, .45]), z + .35,
+        torch.tensor([0., 0., .004, .004, 0., 0.]), torch.tensor([0., 0., .2, .8, 0., 0.]),
+        torch.tensor([0., 0., 0., 0., 0., .5]), z + 2, .02, s, w)
+    assert r[1] < 0 < r[2] and not r[[0, 3, 4, 5]].any()
+
+
+def test_evaluation_spawn_schedule():
+    from steadybot.training.mjlab_pipeline.universal import evaluation_updates
+    assert evaluation_updates(Path("initial.pt"), None) == 0
+    assert evaluation_updates(Path("model_498.pt"), None) == 499
+    assert evaluation_updates(Path("model_499.pt"), None) == 500
+    assert evaluation_updates(Path("latest.pt"), 750) == 750

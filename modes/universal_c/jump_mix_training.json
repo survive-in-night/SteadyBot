@@ -1,4 +1,4 @@
 {
   "extends": "terrain_training.json",
-  "ppo": {"learning_rate": 0.000002}
+  "ppo": {"learning_rate": 0.0000016}
 }

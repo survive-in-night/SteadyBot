@@ -160,12 +160,25 @@ Run `python -m steadybot.entrypoints.universal_queue` from the repository root i
 
 Mountain ReachPoint and Jump Mix use direct wheel torque. Slots 2 and 6 request up to +/-3.2 Nm per wheel after action shaping. Wheel speed feedback control, integral control and wheel guidance are disabled. The six leg joints retain MIT position control. Wheel response time is 15 ms and torque slew is 100 Nm/s. The motor speed envelope, battery sag, current limit, friction and backlash still apply. Legacy velocity checkpoints require their matching profiles. Both scenarios reset on the first detected chassis contact or corner penetration, without a dwell timer.
 
-For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 1e-5 to 2e-6 over indices 0–3499 and from 2e-6 to 1e-6 over 3500–9999. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
+For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 8e-6 to 1.6e-6 over indices 0–3499 and from 1.6e-6 to 8e-7 over 3500–9999. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
 Mountain ReachPoint and Jump Mix use a speed matching weight of 6 on level
 ground. It rises linearly to 8 at a 30% uphill grade in the commanded direction.
 The existing mastery multiplier still applies. Speed and climbing bonuses stop
 within 0.7 m of a target. Flat ReachPoint retains 3.25.
+
+The two terrain profiles blend 70% linear tracking quality with 30% of
+the original speed curve. On a climb the acceptable speed band widens
+downwards by up to 40%. Passive balance credit during travel gradually
+drops by up to half as the approach success metric rises.
+
+Between the ReachPoint radius and 0.7 m, controlled progress earns up to
+1.2 points/s for new ground. Near-stationary stalls incur a penalty after
+one second. Holding adds up to 1.2 points/s above the standard 2 to 4
+points/s only while setting a new best continuous hold in this episode.
+The evaluation uses the completed update count before resetting the
+seeded worlds, switching to full-circle starts at 500 updates. Compare
+only reports with matching start conditions.
 
 The climb bonus uses new ground elevation records during supported progress.
 Extending the legs does not increase ground elevation. While driving within
@@ -292,7 +305,7 @@ motion credit and the added cost, already included in the pitch penalty.
 
 Both terrain profiles weight squared longitudinal tilt by 9 for standing
 and 1.5 for moving commands. Mountain ReachPoint and stationary-target trials in Jump Mix award up to
-2.5 points per radian of new best alignment outside 0.7 m. Turning away
+3.25 points per radian of new best alignment outside 0.7 m. Turning away
 beyond a 5° deadband costs up to 1 point per radian. Both signals require
 matching yaw and bearing changes and cap the credited rate at 1.3 rad/s.
 While yaw toward the goal exceeds 0.05 rad/s and absolute bearing improves,
