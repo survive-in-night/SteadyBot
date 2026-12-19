@@ -192,7 +192,7 @@
       "body_contact_fall_s": 0.1,
       "wheel": {
         "limit_rad_s": 28.0,
-        "kd": 10.0,
+        "kd": 15.0,
         "ki": 5.0,
         "max_slew_nm_s": 100.0,
         "response_time_s": 0.015
