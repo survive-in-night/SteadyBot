@@ -1,4 +1,5 @@
 """Training-only stance reference from the same delayed hardware packet as the actor."""
+from .hardware import HEIGHT_OFFSET
 import math
 
 import torch
@@ -46,7 +47,7 @@ class LegGuide:
         knee_q = packet[:, 30:42:9]
         length = 2 * self.link * torch.cos(math.radians(50) - .5 * knee_q)
         offset = .6 * (length - length.mean(1, keepdim=True))
-        length = self.height - .025 + (offset - .08 * roll[:, None] * self.side).clamp(-.03, .03)
+        length = self.height - HEIGHT_OFFSET + (offset - .08 * roll[:, None] * self.side).clamp(-.03, .03)
         flex = torch.acos((length / (2 * self.link)).clamp(0, 1)) - math.radians(50)
         # Compare previous wheel setpoints with measured speeds, including braking.
         speed_error = (torch.zeros_like(pitch) if self.limit is None else

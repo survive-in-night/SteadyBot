@@ -102,18 +102,11 @@
   "id": "universal-c-128",
   "jump": {
     "z_interval_s": 20,
-    "link_m": 0.14,
-    "heights_m": [
-      0.151,
-      0.2,
-      0.242
-    ],
     "peak_m": [
       0.01,
       0.1
     ],
     "settle_s": 0.3,
-    "leg_speed_rad_s": 50.0,
     "push_kd": 0.25,
     "common_preload_z": 0.6,
     "min_push_gain": 0.65,
@@ -179,8 +172,6 @@
     },
     "universal": {
       "geometry": "planar_v4",
-      "base_mass_kg": 2.5,
-      "knee_max_deg": 100,
       "focus": "jump_mix",
       "map_spawn": {"uphill_fraction": 0.0},
       "mountain_reach_radius_m": 0.35,
@@ -191,11 +182,7 @@
       },
       "reach_turn": {"turn_per_rad": 3.25, "away_per_rad": 1.0},
       "fall_on_body_contact": true,
-      "wheel": {
-        "mode": "torque",
-        "max_slew_nm_s": 100.0,
-        "response_time_s": 0.015
-      },
+      "wheel": {"mode": "torque"},
       "recovery": {
         "cutoff_deg": 18.0,
         "lookahead_s": 0.12,

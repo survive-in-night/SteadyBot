@@ -102,18 +102,11 @@
   "id": "universal-c-128",
   "jump": {
     "z_interval_s": 20,
-    "link_m": 0.14,
-    "heights_m": [
-      0.151,
-      0.2,
-      0.242
-    ],
     "peak_m": [
       0.01,
       0.1
     ],
     "settle_s": 0.3,
-    "leg_speed_rad_s": 50.0,
     "push_kd": 0.25,
     "common_preload_z": 0.6,
     "min_push_gain": 0.65,
@@ -178,7 +171,6 @@
     },
     "universal": {
       "geometry": "planar_v4",
-      "knee_max_deg": 100,
       "focus": "reach_flat",
       "body_height_reward": "posture",
       "reach_hold": {
@@ -194,10 +186,7 @@
         "windows": 2,
         "turn_per_rad": 0.8
       },
-      "wheel": {
-        "limit_rad_s": 18.0,
-        "kd": 0.35
-      },
+      "wheel": {"mode": "velocity"},
       "recovery": {
         "cutoff_deg": 18.0,
         "lookahead_s": 0.12,

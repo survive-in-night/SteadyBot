@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+from .hardware import BASE, LEGS, WHEELS, TORQUE, RADIUS, HALF_WIDTH, LINK, ROBOT
+import math
 import mujoco
 from mjlab.actuator import XmlActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
@@ -43,7 +45,7 @@ ACTUATED_JOINT_NAMES = (
 ACTIVE_ACTION_INDICES = (0, 1, 2, 3, 4, 5, 6)
 ACTIVE_JOINT_MASK = (1.0,) * 8
 ACTION_MASK = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0)
-TORQUE_LIMITS_NM = (4.0, 4.0, 2.2, 1.5, 4.0, 4.0, 2.2, 0.0)
+TORQUE_LIMITS_NM = TORQUE + TORQUE[:3] + (0.,)
 
 
 def _robot_only_xml() -> str:
@@ -64,6 +66,49 @@ def _robot_only_xml() -> str:
     option = root.find("option")
     if option is not None:
         root.remove(option)
+    def vector(v):
+        return " ".join(map(str, v))
+
+    def mass(body, kg, factors=(1., 1., 1.)):
+        inertial = body.find("inertial")
+        ratio = kg / float(inertial.get("mass"))
+        inertial.set("mass", str(kg))
+        inertial.set("diaginertia", vector(float(i)*ratio*f for i, f in
+                     zip(inertial.get("diaginertia").split(), factors)))
+
+    dims = BASE["size_m"]
+    def moments(d):
+        x, y, z = d
+        return (y*y+z*z, x*x+z*z, x*x+y*y)
+    mass(robot_body, BASE["mass_kg"], [a/b for a,b in zip(moments(dims), moments((.22,.18,.18)))])
+    cx, cy, cz = BASE["com_from_hip_midpoint_m"]
+    robot_body.find("inertial").set("pos", vector((cx, cy, cz - .005)))
+    for name in ("base_visual", "base_collision"):
+        geom = robot_body.find(f"geom[@name='{name}']")
+        geom.set("size", vector(x/2 for x in dims))
+        geom.set("pos", "0 0 .05")
+    for side in ("left", "right"):
+        for name, dynamics in ROBOT["joint_dynamics"].items():
+            joint = root.find(f".//joint[@name='{side}_{name}_joint']")
+            for key, value in dynamics.items():
+                joint.set(key, str(value))
+        roll = root.find(f".//joint[@name='{side}_hip_roll_joint']")
+        for key in ("armature", "damping"):
+            roll.set(key, str(ROBOT["actuator"]["hip_roll_"+key]))
+        for part in ("upper", "lower"):
+            body = root.find(f".//body[@name='{side}_{part}_leg']")
+            mass(body, LEGS[part+"_mass_kg"])
+            body.find(f"geom[@name='{side}_{part}_link_geom']").set("size", str(LEGS["link_radius_m"]))
+        wheel = root.find(f".//body[@name='{side}_wheel']")
+        transverse = (3*RADIUS**2 + 4*HALF_WIDTH**2)/(3*.075**2 + .036**2)
+        mass(wheel, WHEELS["mass_kg"], (transverse, (RADIUS/.075)**2, transverse))
+        tread = wheel.find(f"geom[@name='{side}_wheel_geom']")
+        tread.set("size", vector((RADIUS, HALF_WIDTH)))
+        tread.set("friction", vector(WHEELS["friction"]))
+    for motor in root.find("actuator").findall("motor"):
+        joint = motor.get("joint")
+        limit = TORQUE[3 if "roll" in joint else 2 if "wheel" in joint else 1 if "knee" in joint else 0]
+        motor.set("ctrlrange", vector((-limit, limit)))
     return ET.tostring(root, encoding="unicode")
 
 
@@ -71,13 +116,14 @@ HIP_OFFSET = .130
 KNEE_OFFSET = .040
 AXLE_OFFSET = .042
 HALF_TRACK = HIP_OFFSET + KNEE_OFFSET + AXLE_OFFSET
-PLANAR_HIPS = {"planar_v3": .125, "planar_v4": .124}
+PLANAR_HIPS = {"planar_v3": .125, "planar_v4": LEGS["hip_offset_m"]}
 HALF_TRACKS = {"legacy": .132, "offset_v2": HALF_TRACK}
 HALF_TRACKS.update({version: hip + .038 for version, hip in PLANAR_HIPS.items()})
 
 
 def _offset_links(root, geometry):
     """Move the entire planar leg together. Retain the wide v2 for replay."""
+    half = BASE["size_m"][1] / 2
     hip = PLANAR_HIPS.get(geometry, HIP_OFFSET)
     base = root.find(".//body[@name='base']")
     skin = base.find("geom[@name='base_visual']")
@@ -95,8 +141,8 @@ def _offset_links(root, geometry):
 
         lateral(part("body", "hip_roll_carrier"), hip)
         ET.SubElement(base, "geom", name=f"{side}_hip_shaft",
-                      type="cylinder", size=f".012 {(hip-.090)/2}",
-                      pos=f"0 {sign*(hip+.090)/2} .05", euler="90 0 0",
+                      type="cylinder", size=f".012 {(hip-half)/2}",
+                      pos=f"0 {sign*(hip+half)/2} .05", euler="90 0 0",
                       rgba=".48 .5 .54 1", contype="0", conaffinity="0", group="1")
         if geometry in PLANAR_HIPS:
             continue
@@ -138,7 +184,14 @@ def universal_spec(geometry="legacy"):
 
 def get_steadybot_spec() -> mujoco.MjSpec:
     """Return a fresh robot-only spec suitable for MJLab namespacing."""
-    return mujoco.MjSpec.from_string(_robot_only_xml())
+    root = ET.fromstring(_robot_only_xml())
+    _offset_links(root, "planar_v4")
+    return mujoco.MjSpec.from_string(ET.tostring(root, encoding="unicode"))
+
+
+def shared_spec():
+    from .jump import centered_spec
+    return centered_spec(LINK, LEGS["heights_m"][1], knee_max_deg=LEGS["knee_max_deg"])
 
 
 STEADYBOT_ARTICULATION = EntityArticulationInfoCfg(
@@ -152,13 +205,16 @@ STEADYBOT_ARTICULATION = EntityArticulationInfoCfg(
 
 
 def get_steadybot_cfg() -> EntityCfg:
+    height = LEGS["heights_m"][1]
+    hip = math.acos((height + .05 - RADIUS) / (2 * LINK)) - math.radians(50)
     return EntityCfg(
-        spec_fn=get_steadybot_spec,
+        spec_fn=shared_spec,
         articulation=STEADYBOT_ARTICULATION,
         sort_actuators=False,
         init_state=EntityCfg.InitialStateCfg(
-            pos=(0.0, 0.0, 0.20856),
-            joint_pos={name: 0.0 for name in OBSERVED_JOINT_NAMES},
+            pos=(0.0, 0.0, height),
+            joint_pos={name: hip if "_hip_joint" in name else -2*hip if "_knee_joint" in name else 0.
+                       for name in OBSERVED_JOINT_NAMES},
             joint_vel={".*": 0.0},
         ),
     )

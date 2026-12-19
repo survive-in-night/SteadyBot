@@ -1,5 +1,6 @@
 """Body velocity supervision and the separately versioned hardware observation contract."""
 
+from .hardware import RADIUS
 import math
 import torch
 
@@ -275,7 +276,7 @@ def sensor_vector(
     """Build 61 physical columns for both MJLab and an external sensor reader."""
     lengths = 2 * link * torch.cos(math.radians(50) - q[:, 1::4] * 0.5)
     features = sensors.update(gyro, accel, contacts, lengths, z, step, dt)
-    wheel = 0.075 * dq[:, 2::4].mean(1, keepdim=True)
+    wheel = RADIUS * dq[:, 2::4].mean(1, keepdim=True)
     return torch.cat(
         (
             gyro,

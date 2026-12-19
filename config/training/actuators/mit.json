@@ -1,17 +1,4 @@
 {
   "simulation": {"timestep": 0.002, "decimation": 10},
-  "actuator": {
-    "delay_steps": 1, "response_time_s": 0.015,
-    "mit_mode": {
-      "calibrated": false,
-      "voltage_v": 24.0,
-      "current_limit_a": 20.0,
-      "gain_variation": 0.2,
-      "hip":   {"kp": 12, "kd": 0.4, "kt_nm_a": 0.2},
-      "knee":  {"kp": 12, "kd": 0.4, "kt_nm_a": 0.2},
-      "roll":  {"kp": 8, "kd": 0.25, "kt_nm_a": 0.075},
-      "wheel": {"kt_nm_a": 0.11}
-    }
-  },
   "randomization": {"delay_jitter_steps": [0, 2], "response_time_scale_range": [0.8, 1.2]}
 }

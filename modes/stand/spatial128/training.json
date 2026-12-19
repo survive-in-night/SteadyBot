@@ -71,23 +71,6 @@
     "yaw_tracking": 0.1,
     "yaw_rate_error_l2": -2.0
   },
-  "actuator": {
-    "delay_steps": 1,
-    "dead_zone": 0.02,
-    "response_time_s": 0.015,
-    "max_slew_nm_s": 20.0,
-    "battery_sag_fraction": 0.08,
-    "viscous_friction_nm_s_rad": 0.01,
-    "coulomb_friction_nm": 0.015,
-    "stribeck_friction_nm": 0.01,
-    "stribeck_speed_rad_s": 0.5,
-    "backlash_rad": 0.002,
-    "hip_roll_torque_limit_nm": 1.5,
-    "hip_roll_soft_limit_rad": 0.1396263402,
-    "hip_roll_hard_limit_rad": 0.1745329252,
-    "hip_roll_damping": 0.03,
-    "hip_roll_armature": 0.001
-  },
   "randomization": {
     "strength_range": [
       0.75,

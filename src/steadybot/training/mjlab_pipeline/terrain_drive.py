@@ -1,5 +1,6 @@
 """Terrain signals for ground driving only. No privileged input reaches the actor."""
 
+from .hardware import RADIUS
 import torch
 
 
@@ -17,7 +18,7 @@ def terrain_factors(samples, center, direction, radius, cfg):
 def gravity_credit(torque, slope, climb, support, mass, weight):
     # The two wheels share mg sin(theta). Cap credit at the required torque
     # and pay only on fresh elevation gain, never for spinning in place.
-    load = .075 * mass * 9.81 * .5 * slope / torch.sqrt(1 + slope.square())
+    load = RADIUS * mass * 9.81 * .5 * slope / torch.sqrt(1 + slope.square())
     fraction = (torque.mean(1) / load.clamp_min(.02)).clamp(0, 1)
     return fraction * (slope > 0) * support.all(1) * climb / weight
 
@@ -69,7 +70,7 @@ class TerrainDrive:
         # Compare each supported wheel with its own centre travel, including grade.
         vx = (delta[:, :, :2] * forward[:, None]).sum(2)
         rolling = vx.sign() * torch.hypot(vx, delta[:, :, 2])
-        excess = (0.075 * omega.abs() - rolling.abs() - cfg["slip_m_s"]).relu()
+        excess = (RADIUS * omega.abs() - rolling.abs() - cfg["slip_m_s"]).relu()
         trying = enabled & aligned
         self.slip_time = torch.where(
             contact & trying[:, None] & (excess > 0), self.slip_time + dt, 0.0

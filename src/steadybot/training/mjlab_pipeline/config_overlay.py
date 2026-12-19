@@ -74,10 +74,19 @@ def load_overlay(path: Path, *, mit_mode: bool = False) -> dict[str, Any]:
     enable_mit = data.pop("mit_mode", False)
     if type(enable_mit) is not bool:
         raise ValueError("mit_mode must be boolean")
+    from copy import deepcopy
+    from .hardware import ROBOT, ROOT
+    if path == ROOT / "config/training/actuators/mit.json":
+        data["actuator"] = {"mit_mode": deepcopy(ROBOT["mit_mode"])}
     merged = _merge(merged, data)
     if (mit_mode or enable_mit) and "mit_mode" not in merged.get("actuator", {}):
         profile = Path(__file__).resolve().parents[4] / "config/training/actuators/mit.json"
         merged = _merge(merged, load_overlay(profile))
+    if path.is_relative_to(ROOT / "modes") or path.is_relative_to(ROOT / "config/training"):
+        shared = dict(ROBOT["actuator"])
+        if "mit_mode" in merged.get("actuator", {}):
+            shared["mit_mode"] = deepcopy(ROBOT["mit_mode"])
+        merged = _merge(merged, {"actuator": shared})
     _reject_unknown(merged, _TOP_LEVEL - {"extends"}, "top-level")
     for key, allowed in (
         ("adaptive", _ADAPTIVE), ("environment", _ENVIRONMENT),

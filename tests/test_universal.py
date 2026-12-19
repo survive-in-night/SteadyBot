@@ -113,7 +113,7 @@ def test_gradient():
 
 
 @pytest.mark.parametrize("scenario,training,limit", [
-    ("scenario", "training", 2.2),
+    ("scenario", "training", 3.2),
     ("reach_terrain", "terrain_training", 3.2),
     ("jump_mix", "jump_mix_training", 3.2),
 ])
@@ -137,7 +137,7 @@ def test_registered_profile(scenario, training, limit):
     model = env.scene.entities["robot"].spec_fn().compile()
     for index, side in ((2, "left"), (6, "right")):
         assert torque.torque_limits_nm[index] == limit
-        assert motor_rows(torque.mit_mode)[index][4] == (2.2 if scenario == "scenario" else 9.0)
+        assert motor_rows(torque.mit_mode)[index][4] == 9.0
         motor = model.actuator(side + "_wheel_motor")
         assert motor.ctrllimited[0]
         assert tuple(motor.ctrlrange) == (-limit, limit)
@@ -169,8 +169,8 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     actuator = terrain["actuator"]
     assert actuator["max_slew_nm_s"] == slew
     mit = actuator["mit_mode"]
-    old = {**mit, "wheel": flat["actuator"]["mit_mode"]["wheel"]}
-    assert same_motor_hardware(flat["actuator"]["mit_mode"], old)
+    assert flat["actuator"]["mit_mode"] == mit
+    old = {**mit, "wheel": {"kt_nm_a": .11}}
     assert not same_motor_hardware(old, mit)
     assert not wheel_kt_only(old, mit)
     old = {**mit, "wheel": {"kt_nm_a": 0.16}}
@@ -183,7 +183,8 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     assert (mit["roll"]["kp"], mit["roll"]["kd"]) == (roll, .25)
     for name in ("reach_terrain", "jump_mix"):
         import json
-        scenario = json.loads(Path(f"modes/universal_c/{name}.json").read_text())
+        from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+        scenario = load_scenario_program(Path(f"modes/universal_c/{name}.json")).document
         assert scenario["jump"]["universal"]["wheel"] == {
             "mode": "torque",
             "max_slew_nm_s": 100., "response_time_s": .015,
@@ -1236,9 +1237,23 @@ def test_universal_body_mass():
     import json
     import numpy as np
     for name in ("reach_terrain", "jump_mix"):
-        profile = json.loads(Path(f"modes/universal_c/{name}.json").read_text())["jump"]["universal"]
+        from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+        profile = load_scenario_program(Path(f"modes/universal_c/{name}.json")).document["jump"]["universal"]
         m = centered_spec(.14, .2, True, profile["geometry"], base_mass_kg=profile["base_mass_kg"]).compile()
         base = m.body("base")
         assert base.mass[0] == pytest.approx(2.5)
         assert base.subtreemass[0] == pytest.approx(3.040002)
         np.testing.assert_allclose(base.inertia, np.array([.010, .015, .018]) * 2.5 / 1.05)
+
+
+def test_shared_hardware_matches_torque_mount_reference():
+    import numpy as np
+    from steadybot.training.mjlab_pipeline.robot import get_steadybot_cfg
+    from steadybot.training.mjlab_pipeline.hardware import LEGS
+    for spec in (get_steadybot_cfg().spec_fn(), centered_spec(.14, .2, True, "planar_v4", 100)):
+        model = spec.compile()
+        midpoint = sum(model.body(side + "_hip_roll_carrier").pos for side in ("left", "right")) / 2
+        np.testing.assert_allclose(model.body("base").ipos - midpoint, [.00875, 0, .020])
+        for side in ("left", "right"):
+            assert model.body(side + "_wheel").pos[2] == pytest.approx(-LEGS["link_m"])
+        assert model.body("base").mass[0] == pytest.approx(2.5)

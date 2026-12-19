@@ -9,6 +9,7 @@ from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
 from mjlab.managers.event_manager import requires_model_fields
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
+from .hardware import SPEED, LEGS
 from .robot import ACTUATED_JOINT_NAMES, TORQUE_LIMITS_NM
 from .world_rng import uniform_batch
 
@@ -58,7 +59,7 @@ class SteadyBotTorqueActionCfg(ActionTermCfg):
     dead_zone: float = 0.02
     response_time_s: float = 0.015
     max_slew_nm_s: float = 20.0
-    no_load_speed_rad_s: tuple[float, ...] = (35.0, 35.0, 85.0, 12.0, 35.0, 35.0, 85.0)
+    no_load_speed_rad_s: tuple[float, ...] = SPEED + SPEED[:3]
     battery_sag_fraction: float = 0.08
     viscous_friction_nm_s_rad: float = 0.01
     coulomb_friction_nm: float = 0.015
@@ -68,7 +69,7 @@ class SteadyBotTorqueActionCfg(ActionTermCfg):
     calibrated: bool = False
     wheel_velocity: dict | None = None
     wheel_torque: dict | None = None
-    knee_max_deg: float = 26.
+    knee_max_deg: float = LEGS["knee_max_deg"]
     mit_mode: dict | None = None
     push_kd: float | None = None
     hip_roll_soft_limit_rad: float = 0.1396263402  # 8 deg

@@ -1,4 +1,5 @@
 """Training-only response to sustained wheel load or rollback, using actor sensors."""
+from .hardware import RADIUS
 import math
 
 import torch
@@ -20,7 +21,7 @@ class ClimbAssist:
         omega = packet[:, 43:48:3].mean(1)
         error = packet[:, 44:48:3].mean(1) * limit - omega
         confidence = packet[:, 56].clamp(0, 1)
-        speed = torch.lerp(.075 * omega, packet[:, 54], confidence)
+        speed = torch.lerp(RADIUS * omega, packet[:, 54], confidence)
         alpha = 1 - math.exp(-dt / self.cfg["filter_s"])
         self.speed.lerp_(speed.nan_to_num().clamp(-2, 2), alpha)
         self.load.lerp_(error.nan_to_num().clamp(-2, 2), alpha)

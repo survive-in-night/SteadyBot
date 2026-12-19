@@ -102,18 +102,11 @@
   "id": "jump-mit-v1",
   "jump": {
     "z_interval_s": 20,
-    "link_m": 0.14,
-    "heights_m": [
-      0.151,
-      0.2,
-      0.242
-    ],
     "peak_m": [
       0.01,
       0.1
     ],
     "settle_s": 0.3,
-    "leg_speed_rad_s": 50.0,
     "push_kd": 0.25,
     "common_preload_z": 0.6,
     "min_push_gain": 0.65,

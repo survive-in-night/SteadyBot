@@ -1,4 +1,5 @@
 """Matched first-episode wheel trials for Universal C ReachPoint."""
+from .hardware import RADIUS
 import hashlib
 import json
 from pathlib import Path
@@ -72,7 +73,7 @@ def compare(wrapper, policy, env, limits):
             vx = (delta[:, :, :2] * forward[:, None]).sum(2) / env.step_dt
             rolling = vx.sign() * torch.hypot(vx, delta[:, :, 2] / env.step_dt)
             mask = j.support & alive[:, None]
-            slip += ((rolling - .075 * diag[:, :, 1]).abs() * mask).sum(1)
+            slip += ((rolling - RADIUS * diag[:, :, 1]).abs() * mask).sum(1)
             supported += mask.sum(1)
             if t % 100 == 99 and not alive.any():
                 break

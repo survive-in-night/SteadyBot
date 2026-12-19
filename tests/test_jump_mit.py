@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -10,7 +9,9 @@ import mjlab.tasks  # noqa: F401
 from steadybot.training.mjlab_pipeline import jump, scenario_runtime
 from steadybot.training.mjlab_pipeline.robot import get_steadybot_spec
 
-CFG = json.loads(Path("modes/jump_mit/scenario.json").read_text())["jump"]
+from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+CFG = load_scenario_program(Path("modes/jump_mit/scenario.json")).document["jump"]
 
 
 def test_independent_commands():

@@ -1,5 +1,6 @@
 """Training-only differential drive reference for mountain ReachPoint."""
 
+from .hardware import RADIUS
 import torch
 
 from .jump_mix import REACH
@@ -73,7 +74,7 @@ class WheelGuide:
         if self.legs is not None:
             stable *= (2 - self.legs.tilt.norm(dim=1) * (2 / cfg["tilt_rad"])).clamp(0, 1)
         gain = self.boost_scale * stable * (enabled & ~brake)
-        unit = .075 * self.limit
+        unit = RADIUS * self.limit
         common = self.final.mean(1)
         diff = (self.final[:, 1] - self.final[:, 0]) * .5
         # Only intervene below target speed. Taper near zero demand and when
@@ -115,7 +116,7 @@ class WheelGuide:
         if self.climb is not None:
             speed = self.climb.coordinate(self.legs, speed, enabled & ~brake & ~turn, self.scale[1])
         pair = torch.stack((speed - delta, speed + delta), 1)
-        self.teacher.copy_((pair / (0.075 * self.limit)).clamp(-1, 1))
+        self.teacher.copy_((pair / (RADIUS * self.limit)).clamp(-1, 1))
         self.strength.copy_(torch.where(enabled, self.scale[self.phase], 0.0))
         if self.legs is not None:
             self.legs.apply(action, enabled)

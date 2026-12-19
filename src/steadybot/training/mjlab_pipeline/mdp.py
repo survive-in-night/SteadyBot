@@ -6,6 +6,7 @@ Simulator truth is confined to rewards and the privileged critic group.
 
 from __future__ import annotations
 
+from .hardware import RADIUS, LEGS
 import math
 
 import torch
@@ -143,7 +144,7 @@ def requested_previous_action(env, action_name: str = "torque") -> torch.Tensor:
 
 
 def encoder_forward_speed(
-    env, wheel_radius_m: float = 0.075, asset_cfg: SceneEntityCfg = ROBOT_CFG, forward_sign: float = -1.
+    env, wheel_radius_m: float = RADIUS, asset_cfg: SceneEntityCfg = ROBOT_CFG, forward_sign: float = -1.
 ) -> torch.Tensor:
     velocity = joint_velocities_8d(env, asset_cfg)
     speed = forward_sign * 0.5 * wheel_radius_m * (velocity[:, 2] + velocity[:, 6])
@@ -268,7 +269,7 @@ def leg_asymmetry_l2(env) -> torch.Tensor:
     return torch.sum(difference.square(), dim=1)
 
 
-def body_height_reward(env, target_m: float = 0.20856, std_m: float = 0.04) -> torch.Tensor:
+def body_height_reward(env, target_m: float = LEGS["heights_m"][1], std_m: float = 0.04) -> torch.Tensor:
     error = _robot(env).data.root_link_pos_w[:, 2] - target_m
     return torch.exp(-(error / std_m) ** 2)
 

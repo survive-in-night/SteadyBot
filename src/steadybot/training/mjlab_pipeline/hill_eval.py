@@ -1,5 +1,6 @@
 """Seeded, head-on 2 m terrain trials. Run with python -m ...hill_eval model.pt report.json."""
 
+from .hardware import RADIUS
 import itertools
 import hashlib
 import json
@@ -162,7 +163,7 @@ def trial(wrapper, policy, env):
         diag = motor.mit_diag[:, 2::4]
         speed = (delta[:, :, :2].mean(1) * unit).sum(1)
         stalled = (speed.abs() < 0.05) & (j.mix.distance > 0.7)
-        slip = (0.075 * diag[:, :, 1].abs() - delta.norm(dim=2) > 0.18) & j.support
+        slip = (RADIUS * diag[:, :, 1].abs() - delta.norm(dim=2) > 0.18) & j.support
         gravity = env.scene["robot"].data.projected_gravity_b
         stats.append(
             torch.stack(

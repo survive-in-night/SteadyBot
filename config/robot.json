@@ -1,0 +1,110 @@
+{
+  "base": {
+    "mass_kg": 2.5,
+    "com_from_hip_midpoint_m": [
+      0.00875,
+      0,
+      0.02
+    ],
+    "size_m": [
+      0.22,
+      0.18,
+      0.18
+    ]
+  },
+  "legs": {
+    "link_m": 0.14,
+    "upper_mass_kg": 0.06,
+    "lower_mass_kg": 0.06,
+    "link_radius_m": 0.017,
+    "hip_offset_m": 0.124,
+    "knee_max_deg": 100,
+    "heights_m": [
+      0.151,
+      0.2,
+      0.242
+    ]
+  },
+  "wheels": {
+    "radius_m": 0.075,
+    "width_m": 0.036,
+    "mass_kg": 0.15,
+    "friction": [
+      1.25,
+      0.004,
+      0.0001
+    ]
+  },
+  "limits": {
+    "hip_nm": 4,
+    "knee_nm": 4,
+    "leg_rad_s": 50,
+    "roll_rad_s": 12,
+    "wheel_rad_s": 85
+  },
+  "actuator": {
+    "delay_steps": 1,
+    "dead_zone": 0.02,
+    "response_time_s": 0.015,
+    "max_slew_nm_s": 40,
+    "battery_sag_fraction": 0.08,
+    "viscous_friction_nm_s_rad": 0.01,
+    "coulomb_friction_nm": 0.015,
+    "stribeck_friction_nm": 0.01,
+    "stribeck_speed_rad_s": 0.5,
+    "backlash_rad": 0.002,
+    "hip_roll_torque_limit_nm": 1.5,
+    "hip_roll_soft_limit_rad": 0.1396263402,
+    "hip_roll_hard_limit_rad": 0.1745329252,
+    "hip_roll_damping": 0.03,
+    "hip_roll_armature": 0.001
+  },
+  "mit_mode": {
+    "calibrated": false,
+    "voltage_v": 24.0,
+    "current_limit_a": 20.0,
+    "gain_variation": 0.2,
+    "hip": {
+      "kp": 12,
+      "kd": 0.4,
+      "kt_nm_a": 0.2
+    },
+    "knee": {
+      "kp": 12,
+      "kd": 0.4,
+      "kt_nm_a": 0.2
+    },
+    "roll": {
+      "kp": 12,
+      "kd": 0.25,
+      "kt_nm_a": 0.075
+    },
+    "wheel": {
+      "kt_nm_a": 0.45,
+      "torque_limit_nm": 3.2
+    }
+  },
+  "wheel_torque": {
+    "mode": "torque",
+    "max_slew_nm_s": 100,
+    "response_time_s": 0.015
+  },
+  "wheel_velocity": {
+    "limit_rad_s": 18,
+    "kd": 0.35
+  },
+  "joint_dynamics": {
+    "hip": {
+      "damping": 0.02,
+      "armature": 0.0006
+    },
+    "knee": {
+      "damping": 0.02,
+      "armature": 0.0006
+    },
+    "wheel": {
+      "damping": 0.003,
+      "armature": 0.0002
+    }
+  }
+}

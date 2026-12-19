@@ -106,7 +106,15 @@ Look for the iteration time in the terminal. This short run checks the pipeline.
 
 ### Choose the actuator model
 
-Add `--mit-mode` to an MJLab task to command five leg angles and two wheel torques. The simulated motor controllers use [shared MIT settings](config/training/actuators/mit.json). Start a separate experiment with fresh weights or a compatible MIT checkpoint. See [MIT examples and checkpoint compatibility](modes/stand_mit/README.md).
+### Robot hardware
+
+Edit [config/robot.json](config/robot.json) before starting an MJLab training process. Each process reads it once. Keep a copy with your checkpoint when changing hardware.
+
+- `base` sets chassis dimensions (XYZ), mass and the centre of mass relative to the midpoint of the two hip mounts. The torque reference is 8.75 mm forward and 20 mm up.
+- `legs` sets the common link length, masses, hip spacing from the centreline and crouched, normal and extended heights in metres. `wheels` controls tyre dimensions, mass and friction.
+- `limits`, `joint_dynamics`, `actuator` and `mit_mode` configure motor and joint physics. Scenarios select the wheel controller. Direct torque uses `wheel_torque` and velocity control uses `wheel_velocity`.
+
+Add `--mit-mode` to an MJLab task to command five leg angles and two wheel torques. The simulated motor controllers use [shared MIT settings](config/robot.json). Start a separate experiment with fresh weights or a compatible MIT checkpoint. See [MIT examples and checkpoint compatibility](modes/stand_mit/README.md).
 
 ## Scenarios and documentation
 

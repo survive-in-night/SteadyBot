@@ -1,4 +1,5 @@
 """Privileged uphill reward geometry. Never used for motor references."""
+from .hardware import RADIUS
 import math
 
 import torch
@@ -9,7 +10,7 @@ def support_geometry(wheels, axes, gradient, com, forward):
     # centre of its contact patch. A positive offset points uphill.
     normal = torch.cat((-gradient, torch.ones_like(gradient[..., :1])), -1)
     radial = normal - axes * (normal * axes).sum(-1, keepdim=True)
-    contact = wheels - .075 * torch.nn.functional.normalize(radial, dim=-1)
+    contact = wheels - RADIUS * torch.nn.functional.normalize(radial, dim=-1)
     offset = ((com - contact.mean(1))[:, :2] * forward).sum(1)
     grade = (gradient.mean(1) * forward).sum(1).atan().rad2deg()
     return grade, offset

@@ -3,6 +3,7 @@
 import math
 
 import torch
+from .hardware import BASE, LEGS, RADIUS, HALF_WIDTH, HEIGHT_OFFSET, SPEED
 from .jump_skills import Skills, WEIGHTS
 from .world_rng import uniform_batch
 
@@ -25,8 +26,8 @@ TERMS = (
 
 
 def stance_angles(link_m, height):
-    # Equal links, wheel radius 75 mm and hip 50 mm above the base origin.
-    hip = math.acos((height - 0.025) / (2 * link_m)) - math.radians(50)
+    # Equal links, configured wheel radius and hip 50 mm above the base origin.
+    hip = math.acos((height - HEIGHT_OFFSET) / (2 * link_m)) - math.radians(50)
     return hip, -2 * hip
 
 
@@ -55,6 +56,7 @@ def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy",
             spec.body(side + "_wheel").pos[2] = -link_m
     if normal_height is None:
         normal_height = {0.1: 0.15356, 0.12: 0.17927, 0.14: 0.200}[link_m]
+    spec.body("base").ipos[2] = .05 + BASE["com_from_hip_midpoint_m"][2]
     if base_mass_kg is not None:
         # Keep the original mass distribution and centre of gravity.
         base = spec.body("base")
@@ -143,7 +145,7 @@ def configure(cfg, agent):
         limits[2] = limits[6] = wheel_limit
         limits[7] = limits[3]
         torque.torque_limits_nm = tuple(limits)
-        torque.no_load_speed_rad_s=(speed,speed,85.,speed)*2
+        torque.no_load_speed_rad_s=(speed,speed,SPEED[2],speed)*2
         torque.push_kd=None
         wheel = params["universal"]["wheel"]
         direct = wheel.get("mode") == "torque"
@@ -153,13 +155,13 @@ def configure(cfg, agent):
     robot.spec_fn = partial(
         centered_spec, params.get("link_m", 0.1), params["heights_m"][1], dual="universal" in params,
         geometry=params.get("universal", {}).get("geometry", "legacy"),
-        knee_max_deg=params.get("universal", {}).get("knee_max_deg", 26),
+        knee_max_deg=params.get("universal", {}).get("knee_max_deg", LEGS["knee_max_deg"]),
         base_mass_kg=params.get("universal", {}).get("base_mass_kg"),
         wheel_limit_nm=wheel_limit if "universal" in params else None,
     )
     robot.init_state.pos = (0.0, 0.0, params["heights_m"][1])
-    if params.get("link_m") == 0.14:
-        hip, knee = stance_angles(0.14, params["heights_m"][1])
+    if "link_m" in params:
+        hip, knee = stance_angles(params["link_m"], params["heights_m"][1])
         for side in ("left", "right"):
             robot.init_state.joint_pos[side + "_hip_joint"] = hip
             robot.init_state.joint_pos[side + "_knee_joint"] = knee
@@ -572,8 +574,8 @@ class Jump:
         )
         bottom = (
             sim.geom_xpos[:, self.wheels, 2]
-            - 0.075 * (1 - axis.square()).sqrt()
-            - 0.018 * axis
+            - RADIUS * (1 - axis.square()).sqrt()
+            - HALF_WIDTH * axis
         )
         gap = bottom - env.scene.env_origins[:, 2:3]
         if "universal" in self.cfg:

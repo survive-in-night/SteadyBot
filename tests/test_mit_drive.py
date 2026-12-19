@@ -45,14 +45,14 @@ def test_delay_limits_and_feedback():
     for step in range(4):
         Action.apply_actions(t)
         assert (t.mit_diag[:, 0, 0] > 0).tolist() == [step > n for n in range(3)]
-    torch.testing.assert_close(t.mit_diag[0, :4, 0].rad2deg(), torch.tensor([30., 26., 0., 10.]))
-    assert t.mit_diag[0, 2, 2].item() == pytest.approx(2.2)
+    torch.testing.assert_close(t.mit_diag[0, :4, 0].rad2deg(), torch.tensor([30., 100., 0., 10.]))
+    assert t.mit_diag[0, 2, 2].item() == pytest.approx(3.2)
     assert t.mit_diag[0, 0, 3] == 1
     t._entity.data.joint_pos[:, 0] = t.mit_diag[:, 0, 0]
     t._entity.data.joint_vel[:, 0] = 1.
     Action.apply_actions(t)
     torch.testing.assert_close(t.mit_diag[:, 0, 2], torch.full((3,), -.4))
-    t._entity.data.joint_vel[:, 1] = 35.
+    t._entity.data.joint_vel[:, 1] = 50.
     t.mit_params[0, 4] = .01
     Action.apply_actions(t)
     assert t._applied_torque[:, 0].abs().max() <= .01

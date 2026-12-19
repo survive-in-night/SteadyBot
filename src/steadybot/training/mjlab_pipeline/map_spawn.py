@@ -1,4 +1,5 @@
 """Continuous Universal C starts on the compiled MuJoCo heightfield."""
+from .hardware import RADIUS, HALF_WIDTH, LINK, LEGS
 import math
 
 import torch
@@ -52,16 +53,16 @@ def fit_stance(grid, xy, yaw, half_track=.132):
     side = torch.stack((-forward[:, 1], forward[:, 0]), 1)
     # Sample the lower arc and both rims of each 75 x 18 mm half-cylinder.
     arc = torch.linspace(-.90, .90, 19, device=xy.device)
-    lateral = (torch.arange(3, device=xy.device) - 1) * .018
+    lateral = (torch.arange(3, device=xy.device) - 1) * HALF_WIDTH
     lateral = lateral + (half_track * (1 - 2 * torch.arange(2, device=xy.device)))[:, None]
     points = (xy[:, None, None, None] + lateral[None, :, :, None, None] * side[:, None, None, None]
-              + (.075 * arc.sin())[None, None, None, :, None] * forward[:, None, None, None])
-    axle = (heights(grid, points) + .075 * arc.cos()).amax((2, 3)) + .0006
-    base = axle.mean(1) + .125
+              + (RADIUS * arc.sin())[None, None, None, :, None] * forward[:, None, None, None])
+    axle = (heights(grid, points) + RADIUS * arc.cos()).amax((2, 3)) + .0006
+    base = axle.mean(1) + LEGS["heights_m"][1] - RADIUS
     # Keep starts within the original stance envelope even with full extension.
     base = torch.minimum(base, axle.amin(1) + .171)
     length = base[:, None] + .05 - axle
-    hip = torch.acos((length / .28).clamp(-1, 1)) - math.radians(50)
+    hip = torch.acos((length / (2 * LINK)).clamp(-1, 1)) - math.radians(50)
     joints = torch.stack((torch.zeros_like(hip), hip, -2 * hip), 2).flatten(1)
     return base, yaw, joints
 

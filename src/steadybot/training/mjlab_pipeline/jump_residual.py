@@ -1,5 +1,6 @@
 """Jump and stationary posture assistance. PPO samples and replays the original Gaussian actions."""
 
+from .hardware import HEIGHT_OFFSET
 import math
 import torch
 
@@ -267,7 +268,7 @@ class Guide:
             scale=torch.where(allowed,scale,1.)
         self.strength.copy_(assist if self.pose is not None else assist * (p > 0))
         hip = torch.acos(
-            ((height - 0.025) / (2 * j.cfg["link_m"])).clamp(-1, 1)
+            ((height - HEIGHT_OFFSET) / (2 * j.cfg["link_m"])).clamp(-1, 1)
         ) - math.radians(50)
         knee = -2 * hip + torch.where(p == 3, 0.0, 0.75 / 12)
         hip = torch.where(p == 2, -0.54 * self.bounds[1, 0], hip)

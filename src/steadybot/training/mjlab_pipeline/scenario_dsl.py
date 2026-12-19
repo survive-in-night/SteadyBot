@@ -245,6 +245,16 @@ def _load_inherited(path: Path, seen: set[Path]) -> dict[str, Any]:
 def load_scenario_program(path: Path) -> ScenarioProgram:
     path = path.resolve()
     document = _load_inherited(path, set())
+    from .hardware import BASE, LEGS, LIMITS, ROBOT, ROOT
+    if path.is_relative_to(ROOT / "modes") and "jump" in document:
+        j = document["jump"]
+        j.update(link_m=LEGS["link_m"], heights_m=LEGS["heights_m"].copy(),
+                 leg_speed_rad_s=LIMITS["leg_rad_s"])
+        if "universal" in j:
+            u = j["universal"]
+            drive = "wheel_torque" if u.get("wheel", {}).get("mode") == "torque" else "wheel_velocity"
+            u.update(base_mass_kg=BASE["mass_kg"], knee_max_deg=LEGS["knee_max_deg"],
+                     wheel=ROBOT[drive].copy())
     _keys(document, {"schema_version", "id", "family", "scenarios", "curriculum", "randomization", "collapse_dwell_s", "pursuit_limits", "pursuit_recovery", "observe_target_bearing", "group_weights", "ppo_objectives", "ppo_passes", "leg_posture", "vary_early_routes", "target_spawn_radius_m", "stationary_target", "full_speed_distance_m", "adaptive_reach_rewards", "far_speed_reward_boost", "terrain_seed", "jump"}, "document")
     if "jump" in document or document.get("id") == "jump-mit-v1":
         j = document.get("jump")
@@ -252,7 +262,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 or type(j.get("z_interval_s",20)) not in (int,float)
                 or not 1 <= j.get("z_interval_s",20) <= 3600
                 or set(j) - {"universal", "link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s", "residual", "posture_assist", "imitation", "common_preload_z", "min_push_gain"} != {"heights_m", "peak_m", "settle_s"}
-                or j.get("link_m", .1) not in (.1, .12, .14)
+                or j.get("link_m", .1) not in (.1, .12, .14, LEGS["link_m"])
                 or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
                 or any(not isinstance(j[k], list) or len(j[k]) != n
                        or not all(type(v) in (float, int) and 0 < v <= .25 for v in j[k])
@@ -310,7 +320,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 raise ScenarioValidationError("Missing Universal C instruments or wheel controller")
             if u.get("geometry", "legacy") not in ("legacy", "offset_v2", "planar_v3", "planar_v4"):
                 raise ScenarioValidationError("Unknown Universal C geometry")
-            if u.get("knee_max_deg", 26) not in (26, 100):
+            if u.get("knee_max_deg", 26) not in (26, 100, LEGS["knee_max_deg"]):
                 raise ScenarioValidationError("Expected legacy or full knee extension")
             if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat", "reach_terrain", "jump_mix"):
                 raise ScenarioValidationError("Unknown Universal C focus")
@@ -497,7 +507,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             for key,minimum in (("delay_steps",0),("radar_period",1)):
                 if type(sensors.get(key)) is not int or not minimum<=sensors[key]<=50:
                     raise ScenarioValidationError("Invalid instrument timing")
-            if not (j.get("imitation") and j.get("leg_speed_rad_s")==50 and j.get("posture_assist")):
+            if not (j.get("imitation") and j.get("leg_speed_rad_s") in (50, LIMITS["leg_rad_s"]) and j.get("posture_assist")):
                 raise ScenarioValidationError("Universal requires the timed 50 rad/s MIT curriculum")
         if "imitation" in j:
             im = j["imitation"]
@@ -511,7 +521,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 (j["posture_assist"] and not (j.get("residual") and j.get("z_interval_s")))):
             raise ScenarioValidationError("Posture assistance requires timed residual Jump commands")
         if "residual" in j and (type(j["residual"]) is not bool or "mix" not in j
-                or j.get("link_m") != .14 or not j.get("push_kd")):
+                or j.get("link_m") not in (.14, LEGS["link_m"]) or not j.get("push_kd")):
             raise ScenarioValidationError("Residual Jump requires the 140 mm MIT mixed scenario")
         if "mix" in j:
             mix = j["mix"]

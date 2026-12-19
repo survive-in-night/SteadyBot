@@ -3,6 +3,7 @@
 from copy import deepcopy
 import math
 import torch
+from .hardware import HEIGHT_OFFSET
 
 
 def assistance(cfg, updates):
@@ -52,7 +53,7 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
     motor = legs + (motor - legs).detach()
     radians = motor * torch.where(motor < 0, bounds[1], bounds[0])
     knee = radians[..., 1::2] - 0.75 / 12
-    height = 0.025 + 2 * link * torch.cos(math.radians(50) - knee * 0.5)
+    height = HEIGHT_OFFSET + 2 * link * torch.cos(math.radians(50) - knee * 0.5)
     vertical = average(((height - targets[..., 8:9]) / 0.05).square().mean(-1), pose)
     # The last action is unused. Moving jumps have their own phase references.
     anchor = average((output[..., :7] - targets[..., 9:]).square().mean(-1), move)
