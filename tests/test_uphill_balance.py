@@ -1,8 +1,9 @@
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import torch
+
+from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
 
 from steadybot.training.mjlab_pipeline.uphill import (
     adjusted_tilt, allowance, support_geometry, support_reward,
@@ -12,7 +13,7 @@ from steadybot.training.mjlab_pipeline.wheel_residual import REACH, WheelGuide
 
 
 def profile():
-    return json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    return load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
 
 
 def test_support_on_grade_and_banked_ground():
@@ -58,6 +59,9 @@ def test_support_requires_progress_and_ground_drive():
 def test_climb_response_releases_drive_without_changing_solo_or_turn():
     xyz = torch.tensor([[1.,0.,.2],[0.,1.,.2],[0.,0.,.2],[1.,0.,.2]])
     j = SimpleNamespace(xyz=xyz, cfg=profile(), manual=False, task=torch.full((4,), REACH))
+    # ClimbAssist operates on wheel speed commands only.
+    from steadybot.training.mjlab_pipeline.hardware import ROBOT
+    j.cfg["universal"]["wheel"] = ROBOT["wheel_velocity"].copy()
     w = WheelGuide(j)
     w.schedule(1076)
     packet = torch.zeros(4, 57)

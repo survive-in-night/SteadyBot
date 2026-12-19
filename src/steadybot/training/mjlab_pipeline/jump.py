@@ -452,20 +452,24 @@ class Jump:
         if self.mix is not None and not self.manual:
             from .jump_mix import sample_task
 
-            self.task[ids], self.commanded[ids] = sample_task(
-                sample,
-                self.skills.mix(),
-                self.level,
-                full_range="min_push_gain" in self.cfg,
-            )
-            if getattr(self,"evaluation",False):
-                self.task[ids]=ids//128
-                cases=self.xyz.new_tensor([[0,0,.2],[0,0,0],[0,0,.5],[.5,0,.2],[0,0,.8],[.5,0,.8],[.5,0,.2],[0,0,.2],[0,0,.2]])
-                self.commanded[ids]=cases[self.task[ids]]
             from .map_spawn import warming_up
+
             if warming_up(env, self.cfg.get("universal", {})):
                 self.task[ids] = 0
-                self.commanded[ids] = self.xyz.new_tensor([0., 0., .2])
+                self.commanded[ids, :2] = 0.
+                self.commanded[ids, 2] = .2
+            elif getattr(self, "evaluation", False):
+                self.task[ids] = ids // 128
+                if not hasattr(self, "_evaluation_cases"):
+                    self._evaluation_cases = self.xyz.new_tensor([
+                        [0,0,.2],[0,0,0],[0,0,.5],[.5,0,.2],[0,0,.8],
+                        [.5,0,.8],[.5,0,.2],[0,0,.2],[0,0,.2],
+                    ])
+                self.commanded[ids] = self._evaluation_cases[self.task[ids]]
+            else:
+                self.task[ids], self.commanded[ids] = sample_task(
+                    sample, self.skills.mix(), self.level, full_range="min_push_gain" in self.cfg,
+                )
             self.mix.reset(self, env, ids, orientations)
             if getattr(self,"evaluation",False):
                 self.mix.period[ids]=3.
@@ -518,7 +522,12 @@ class Jump:
         if not self.manual:
             self.ticks += 1
             changed = self.ticks == 1
-            if self.interval:
+            if (self.interval and self.mix is not None
+                    and self.cfg.get("universal", {}).get("focus") in ("reach_flat", "reach_terrain")):
+                # Mix.schedule always returns false here. No slot transition
+                # or per-slot clearing is possible in a fixed-target episode.
+                changed = torch.zeros_like(self.task, dtype=torch.bool)
+            elif self.interval:
                 previous = self.commanded[:, 2].clone()
                 changed = self.refresh_z()
                 prior = targets(previous, self.cfg)[0]
@@ -610,6 +619,11 @@ class Jump:
             terrain_z = ground(env, corners[..., :2]) + env.scene.env_origins[:, 2:3]
             clearance = (corners[..., 2] - terrain_z).amin(dim=1)
             fall |= touching | (clearance <= 0)
+            ids = getattr(env, "live_sample_ids", None)
+            if ids is not None:
+                # Preserve the measured trigger before the world is reset.
+                self.live_fall = torch.stack((fall[ids], touching[ids], clearance[ids],
+                    self.actual[ids], -gravity[ids, 2], self.age[ids]), 1)
         upright = gravity[:, 2] < -0.94
         still = both & upright & (self.vz.abs() < 0.18)
         self.stable = torch.where(still, self.stable + dt, 0.0)

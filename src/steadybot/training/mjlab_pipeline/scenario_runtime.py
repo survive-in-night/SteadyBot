@@ -804,6 +804,23 @@ def _matching_geom_ids(env, entity_name: str, patterns: tuple[str, ...]) -> torc
     return selected
 
 
+def active_contacts(env):
+    """Warp reuses capacity beyond the live global contact count."""
+    data = env.sim.data
+    contact = data.contact
+    valid = (contact.geom[:, 0] >= 0) & (contact.geom[:, 1] >= 0)
+    if getattr(contact, "dim", None) is not None:
+        valid &= contact.dim > 0
+    count = getattr(data, "nacon", None)
+    if count is not None:
+        slots = getattr(env, "_contact_slots", None)
+        if slots is None or slots.shape != valid.shape or slots.device != valid.device:
+            slots = torch.arange(len(valid), device=valid.device, dtype=torch.int32)
+            env._contact_slots = slots
+        valid &= slots < count[:1]
+    return valid
+
+
 def contact_count(
     env,
     robot_parts: tuple[str, ...] = (),
@@ -813,15 +830,7 @@ def contact_count(
     contact = env.sim.data.contact
     world_ids = contact.worldid.long()
     geom_pair = contact.geom.long()
-    valid = (
-        (world_ids >= 0)
-        & (world_ids < env.num_envs)
-        & (geom_pair[:, 0] >= 0)
-        & (geom_pair[:, 1] >= 0)
-    )
-    contact_dim = getattr(contact, "dim", None)
-    if contact_dim is not None:
-        valid &= contact_dim > 0
+    valid = active_contacts(env) & (world_ids >= 0) & (world_ids < env.num_envs)
     if robot_parts or objects:
         robot_ids = _matching_geom_ids(env, "robot", robot_parts)
         valid &= torch.isin(geom_pair[:, 0], robot_ids) | torch.isin(geom_pair[:, 1], robot_ids)

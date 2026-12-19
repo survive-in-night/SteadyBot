@@ -190,6 +190,7 @@ class LiveTrainingBridge:
         self.sample_ids = torch.linspace(
             0, self.env.num_envs - 1, count, device=self.env.device
         ).round().to(torch.long)
+        self.env.live_sample_ids = self.sample_ids
         self.reward_names = tuple(self.env.reward_manager.active_terms)
         device = torch.device(self.env.device)
         self.episode_reward = torch.zeros(count, device=device)
@@ -681,7 +682,8 @@ class LiveTrainingBridge:
             fields["target_speed"] = self.env.steadybot_motion_target_speed[ids][:,slots]
             fields["body_speed"] = data.cvel[ids][:,bodies,3:].norm(dim=-1)
         contact = data.contact
-        valid = (contact.geom[:,0] >= 0) & (contact.geom[:,1] >= 0) & (contact.dim > 0)
+        from .scenario_runtime import active_contacts
+        valid = active_contacts(self.env)
         matches = (ids[:,None] == contact.worldid[None,:]) & valid
         count = min(8, matches.size(1))
         if count:
@@ -689,6 +691,10 @@ class LiveTrainingBridge:
             fields["contact_points"] = contact.pos[indices]
             fields["contact_mask"] = mask
         fields["fall"] = self.env.termination_manager.get_term("collapse")[ids].to(torch.uint8)
+        jump = getattr(self.env, "jump", None)
+        if getattr(jump, "fall_on_body_contact", False):
+            fields["fall_info"] = getattr(jump, "live_fall", fields["body_xpos"].new_zeros((len(ids), 6)))
+            fields["fall"] = fields["fall"] | fields["fall_info"][:, 0].to(torch.uint8)
         return {name: value.detach().contiguous() for name, value in fields.items()}
 
     def _request_snapshot(

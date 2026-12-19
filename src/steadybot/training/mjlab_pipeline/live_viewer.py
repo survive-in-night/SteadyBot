@@ -486,6 +486,22 @@ def _body_scene(server, model, num_envs):
     return BodyScene(server, model, num_envs)
 
 
+def fall_description(info):
+    _, contact, clearance, height, cosine, age = info
+    causes = []
+    if contact:
+        causes.append("body contact")
+    if clearance <= 0:
+        causes.append("corner at ground")
+    if height < .087:
+        causes.append("low base")
+    if cosine < .55:
+        causes.append("tilt")
+    angle = np.degrees(np.arccos(np.clip(cosine, -1, 1)))
+    return (f"{', '.join(causes)} after {age:.2f} s · tilt {angle:.1f}° · "
+            f"base {height*1000:.0f} mm · clearance {clearance*1000:.1f} mm")
+
+
 class ViserLiveViewer:
     def __init__(self, reader: LiveSnapshotReader, *, open_browser: bool) -> None:
         import viser
@@ -968,6 +984,14 @@ class ViserLiveViewer:
                 "<div style='padding:8px;margin-bottom:8px;background:#176b3a;"
                 "color:white;border-radius:6px'><b>LIVE · UPDATING</b></div>"
             )
+        if not hasattr(self, "_last_falls"):
+            self._last_falls = {}
+        world_id = int(frame["env_ids"][selected])
+        if "fall_info" in frame and frame["fall_info"][selected, 0] and frame["done"][selected]:
+            self._last_falls[world_id] = fall_description(frame["fall_info"][selected])
+        if world_id in self._last_falls:
+            state_notice += f"Last observed fall · {self._last_falls[world_id]}<br>"
+        state_notice += f"Episode step {int(frame['episode_step'][selected])}<br>"
         training_label = _reach_label(frame) or ("Jump mix" if "jump_mix" in frame else session["task_id"])
         self.stats.content = (
             state_notice

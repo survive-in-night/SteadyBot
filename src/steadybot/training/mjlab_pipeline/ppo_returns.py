@@ -315,7 +315,7 @@ class SteadyBotPPO(PPO):
         generator = st.recurrent_mini_batch_generator if recurrent else st.mini_batch_generator
         count = 0
         staged = getattr(self, "staged_pursuit", False)
-        epoch_kl = 0.
+        pending = None
         completed_batches = 0
         totals = dict(value=0., surrogate=0., entropy=0.)
         if self.imitation is not None:
@@ -350,6 +350,21 @@ class SteadyBotPPO(PPO):
             flags = finite.view(finite.size(0), self.num_mini_batches, -1, finite.size(-1)).all((0, 2)).tolist()
         else:
             all_finite = bool(finite.all())
+        def flush_metrics():
+            nonlocal completed_batches, clip_sum, kl_sum, kl_batches
+            epoch_kl = 0.
+            # Preserve Python accumulation order and the original KL threshold.
+            for kl, clip, *losses in pending[:completed_batches].tolist():
+                clip_sum += clip
+                if self.desired_kl is not None:
+                    epoch_kl += kl
+                    kl_sum += kl
+                    kl_batches += 1
+                for key, value in zip(totals, losses, strict=True):
+                    totals[key] += value
+            completed_batches = 0
+            return epoch_kl
+
         used_graph = False
         for batch_index, b in enumerate(generator(self.num_mini_batches, self.num_learning_epochs)):
             if self.imitation is not None:
@@ -383,16 +398,19 @@ class SteadyBotPPO(PPO):
                 metrics = self.replay_graph.run(self, b, head, None if clean else keep)
             else:
                 metrics = self._gradients(b, head, keep, packed)
-            kl, clip, value_loss, surrogate, entropy, *aux = metrics.tolist()
-            clip_sum += clip
+            # Fixed LR needs KL only at the epoch boundary. Graph replay
+            # overwrites metrics in place, so save the row before replaying.
+            if pending is None:
+                pending = metrics.new_empty((self.num_mini_batches, metrics.numel()))
+            pending[completed_batches].copy_(metrics)
+            completed_batches += 1
             if self.desired_kl is not None:
-                epoch_kl += kl
-                kl_sum += kl
-                kl_batches += 1
-                if self.schedule == "adaptive" and kl > self.desired_kl * 2:
-                    self.learning_rate = max(5e-6 if staged else 1e-5, self.learning_rate / 1.5)
-                elif self.schedule == "adaptive" and 0 < kl < self.desired_kl / 2:
-                    self.learning_rate = min(getattr(self, "adaptive_lr_ceiling", 5e-5) if staged else 1e-2, self.learning_rate * 1.5)
+                if self.schedule == "adaptive":
+                    kl = metrics[0].item()
+                    if kl > self.desired_kl * 2:
+                        self.learning_rate = max(5e-6 if staged else 1e-5, self.learning_rate / 1.5)
+                    elif 0 < kl < self.desired_kl / 2:
+                        self.learning_rate = min(getattr(self, "adaptive_lr_ceiling", 5e-5) if staged else 1e-2, self.learning_rate * 1.5)
                 for group in self.optimizer.param_groups:
                     group["lr"] = self.learning_rate
             self.optimizer.step()
@@ -400,14 +418,12 @@ class SteadyBotPPO(PPO):
             if self.pass_heads is not None:
                 key = "optimizer_steps_" + self.objective_names[head]
                 steps_by_head[key] = steps_by_head.get(key, 0) + 1
-            for key, value in zip(totals, (value_loss, surrogate, entropy, *aux), strict=True):
-                totals[key] += value
-            completed_batches += 1
-            if staged and completed_batches == self.num_mini_batches:
-                if epoch_kl/completed_batches > .02:
+            if completed_batches == self.num_mini_batches:
+                epoch_kl = flush_metrics()
+                if staged and epoch_kl / self.num_mini_batches > .02:
                     break
-                epoch_kl = 0.
-                completed_batches = 0
+        if completed_batches:
+            flush_metrics()
         if used_graph and self.replay_graph.graph is not None:
             # Graph replay doesn't replace the Python distribution from rollout.
             # Refresh its std view after Adam so logging sees the current weights.

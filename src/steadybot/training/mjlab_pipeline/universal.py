@@ -246,6 +246,12 @@ def ground(env, xy):
             dtype=torch.float32,
             device=env.device,
         )
+    origins = env.scene.env_origins
+    if (xy.is_cuda and xy.dtype == torch.float32 and not xy.requires_grad
+            and xy.numel() and xy.shape[0] == len(origins) and xy.shape[-1] == 2
+            and origins.dtype == torch.float32 and env.ground_grid.numel() == N * N):
+        from .ground_kernel import sample
+        return sample(env.ground_grid, xy, origins)
     uv = (
         (xy - env.scene.env_origins[:, :2].view(-1, *([1] * (xy.ndim - 2)), 2)) + HALF
     ) / STEP

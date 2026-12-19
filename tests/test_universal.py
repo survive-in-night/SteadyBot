@@ -878,8 +878,10 @@ def test_total_tilt_curve_and_recovery_exception(profile):
     degrees = torch.tensor([0., 3., 5., 6.5, 8., 10., 12., 13.2, 22., 30.])
     enabled = torch.arange(len(degrees)) != 9
     fraction, blocked = tilt_credit(degrees.deg2rad().cos(), enabled, cfg["universal"]["tilt_credit"])
-    torch.testing.assert_close(fraction, torch.tensor([1., 1., .8, .6, .4, .15, 0., 0., 0., 1.]),
+    torch.testing.assert_close(fraction, torch.tensor([1., 1., .15, .08, .04, .01, 0., 0., 0., 1.]),
                                atol=1e-5, rtol=0)
+    at_four, _ = tilt_credit(torch.tensor([4.]).deg2rad().cos(), enabled[:1], cfg["universal"]["tilt_credit"])
+    torch.testing.assert_close(at_four, torch.tensor([.45]), atol=2e-5, rtol=0)
     assert blocked.nonzero().flatten().tolist() == [6, 7, 8]
     terms = {key: torch.full_like(degrees, 100.) for key in
              ("height", "support", "reach", "height_progress", "travel", "target", "level", "recovery")}

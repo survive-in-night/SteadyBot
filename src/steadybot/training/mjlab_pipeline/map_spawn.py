@@ -16,6 +16,10 @@ def inside_map(xy, offset):
 
 def heights(grid, xy):
     # MuJoCo splits each cell along its lower-left to upper-right diagonal.
+    if (xy.is_cuda and xy.dtype == torch.float32 and not xy.requires_grad
+            and xy.numel() and grid.dtype == torch.float32 and grid.numel() == N * N):
+        from .ground_kernel import sample
+        return sample(grid, xy)
     uv = ((xy + HALF) / STEP).clamp(0, N - 1)
     cell = uv.long().clamp_max(N - 2)
     a, b = (uv - cell).unbind(-1)
@@ -138,7 +142,25 @@ def spawn_map(env, ids, positions, orientations, cfg):
             candidates = uniform_batch(env, ids[pick], counters[pick], 1983, -112., 112., (512, 2))
             xy[pick] = approach(grid, candidates, unit[pick])
     from .robot import HALF_TRACKS
-    base, yaw, joints = fit_stance(grid, xy, yaw, HALF_TRACKS[cfg.get("geometry", "legacy")])
+    half_track = HALF_TRACKS[cfg.get("geometry", "legacy")]
+    # The Stand curriculum samples only the central 8 m square. Validate
+    # the flat patch once per map and reuse its exact wheel fit for all yaws.
+    if stand and half_track + HALF_WIDTH + RADIUS + STEP < 2:
+        if getattr(env, "_stance_grid", None) is not grid:
+            mid, span = N // 2, math.ceil(10 / STEP)
+            patch = grid.view(N, N)[mid-span:mid+span+1, mid-span:mid+span+1]
+            env._stance_grid = grid
+            env._flat_fit = None
+            if not torch.count_nonzero(patch).item():
+                base0, _, joints0 = fit_stance(grid, xy.new_zeros(1, 2), yaw.new_zeros(1), half_track)
+                env._flat_fit = base0, joints0
+        if env._flat_fit is not None:
+            base = env._flat_fit[0].expand(len(ids))
+            joints = env._flat_fit[1].expand(len(ids), -1).contiguous()
+        else:
+            base, yaw, joints = fit_stance(grid, xy, yaw, half_track)
+    else:
+        base, yaw, joints = fit_stance(grid, xy, yaw, half_track)
     course = cfg.get("reach_course", {})
     if not stand and cfg["focus"] == "reach_terrain" and getattr(env, "ppo_updates", 0) < course.get("front_only_updates", 0):
         # Fold the full-circle draw into the front hemisphere after edge reflection

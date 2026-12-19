@@ -398,6 +398,8 @@ def episode_outcome(env):
         result = torch.where(env.pursuit.fallen, 4, result)
     else:
         result = torch.where(tm.get_term("scenario"), 7, result)
+        if hasattr(getattr(env, "jump", None), "fall"):
+            result = torch.where(tm.get_term("scenario") & env.jump.fall, 4, result)
         program = env.cfg.commands["motion"].scenario_program
         if program and program.get("family") == "stand":
             from .scenario_runtime import scenario_condition
