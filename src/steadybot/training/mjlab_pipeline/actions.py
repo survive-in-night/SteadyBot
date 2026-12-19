@@ -67,6 +67,7 @@ class SteadyBotTorqueActionCfg(ActionTermCfg):
     backlash_rad: float = 0.002
     calibrated: bool = False
     wheel_velocity: dict | None = None
+    wheel_torque: dict | None = None
     knee_max_deg: float = 26.
     mit_mode: dict | None = None
     push_kd: float | None = None
@@ -159,7 +160,7 @@ class SteadyBotTorqueAction(ActionTerm):
         # deliberately inside the training action term (not just inference).
         action = torch.tanh(actions.to(self.device))
         action = action.clone()
-        if not self.cfg.wheel_velocity:
+        if len(self.cfg.actuator_names) < 8:
             action[:, 7] = 0.0
         magnitude = torch.abs(action)
         action = torch.sign(action) * torch.clamp(
@@ -252,7 +253,7 @@ class SteadyBotTorqueAction(ActionTerm):
         )
         self._backlash_remaining[reversed_direction] = self.cfg.backlash_rad
         takeup = velocity.abs()
-        if self.cfg.wheel_velocity:
+        if self.cfg.wheel_velocity or self.cfg.wheel_torque:
             takeup[:, 2::4] = torch.maximum(takeup[:, 2::4], .5 * (target[:, 2::4] != 0))
         self._backlash_remaining.sub_(takeup * self._env.physics_dt).clamp_(min=0.0)
         if self.cfg.mit_mode and ki:
@@ -272,7 +273,7 @@ class SteadyBotTorqueAction(ActionTerm):
         desired_delta = alpha * (target - self._applied_torque)
         max_delta = self.cfg.max_slew_nm_s * dt
         delta = desired_delta.clamp(-max_delta, max_delta)
-        if wheel := self.cfg.wheel_velocity:
+        if wheel := self.cfg.wheel_velocity or self.cfg.wheel_torque:
             tau = wheel.get("response_time_s", self.cfg.response_time_s)
             limit_step = wheel.get("max_slew_nm_s", self.cfg.max_slew_nm_s) * dt
             gain = 1 - torch.exp((-dt / tau) / self.response_time_scale)

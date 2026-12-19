@@ -20,7 +20,8 @@ class WheelGuide:
     def __init__(self, j):
         u = j.cfg["universal"]
         self.cfg = u["wheel_assist"]
-        self.limit = u["wheel"]["limit_rad_s"]
+        self.direct = u["wheel"].get("mode") == "torque"
+        self.limit = u["wheel"].get("limit_rad_s")
         self.track = HALF_TRACKS[u["geometry"]]
         self.solo = torch.arange(len(j.xyz), device=j.xyz.device) % 4 == 3
         self.scale = j.xyz.new_zeros(3)
@@ -30,7 +31,7 @@ class WheelGuide:
         self.policy = torch.zeros_like(self.teacher)
         self.final = torch.zeros_like(self.teacher)
         self.loss = 0.0
-        self.boost = self.cfg.get("boost")
+        self.boost = None if self.direct else self.cfg.get("boost")
         self.boost_scale = j.xyz.new_zeros(())
         self.feedback = j.xyz.new_zeros((len(j.xyz), 5))
         self.extra = torch.zeros_like(self.teacher)
@@ -39,7 +40,7 @@ class WheelGuide:
             from .leg_residual import LegGuide
             self.legs = LegGuide(j)
         self.climb = None
-        if "climb_assist" in u and self.legs is not None:
+        if not self.direct and "climb_assist" in u and self.legs is not None:
             from .climb_assist import ClimbAssist
             self.climb = ClimbAssist(j)
 
@@ -95,6 +96,11 @@ class WheelGuide:
         self.final.copy_(corrected)
 
     def apply(self, j, action, off):
+        if self.direct:
+            # Keep leg guidance, never blend speed references into torque slots.
+            if self.legs is not None:
+                self.legs.apply(action, (j.task == REACH) & ~self.solo & (not (off or j.manual)))
+            return
         # Use the same command as the actor. No oracle heading or body velocity.
         x, y = j.xyz[:, :2].unbind(1)
         length = torch.hypot(x, y)

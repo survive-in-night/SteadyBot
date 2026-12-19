@@ -528,6 +528,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 terms=LEGACY
             if migrate:
                 terms.remove("jump_phase_state")
+            if self.jump.get("universal"):
+                old_wheel = (meta.get("jump") or {}).get("universal", {}).get("wheel", {})
+                new_wheel = self.jump["universal"]["wheel"]
+                if old_wheel.get("mode", "velocity") != new_wheel.get("mode", "velocity"):
+                    raise ValueError("Incompatible wheel command units: torque vs velocity")
             same_gains = meta.get("mit_mode") == self.mit_mode
             if (not same_gains and load_cfg is None
                     and os.getenv("STEADYBOT_UPGRADE_TERRAIN_WHEELS") == "1"

@@ -469,7 +469,7 @@ class LiveTrainingBridge:
                     fields["motion_recovery"] = torch.stack((
                         jump.pitch_rate[ids], jump.terms["recovery"][ids] * self.env.step_dt,
                         jump.correcting[ids], *jump.support[ids].unbind(1),
-                        torch.full_like(jump.age[ids], u["wheel"]["limit_rad_s"]),
+                        torch.full_like(jump.age[ids], u["wheel"].get("limit_rad_s", self.env.action_manager.get_term("torque").cfg.torque_limits_nm[2])),
                         torch.full_like(jump.age[ids], jump.forward_cfg["lookahead_s"]),
                     ), 1)
                 if jump.uphill_cfg:
@@ -532,7 +532,8 @@ class LiveTrainingBridge:
             if jump.guide is not None:
                 g=jump.guide
                 if g.wheels is not None:
-                    fields["wheel_guide"] = g.wheels.snapshot(ids)
+                    if not g.wheels.direct:
+                        fields["wheel_guide"] = g.wheels.snapshot(ids)
                     if g.wheels.climb is not None:
                         fields["climb_assist"] = g.wheels.climb.state[ids, 3:]
                     if g.wheels.boost:
@@ -636,6 +637,9 @@ class LiveTrainingBridge:
                 diag = fields["mit_diag"][:, 2::4]
                 p = (diag[:, :, 0] - diag[:, :, 1]) * torque.cfg.wheel_velocity["kd"] * torque.mit_gains[ids, 1:2]
                 fields["wheel_components"] = torch.stack((p, diag[:, :, 2] - p), 2)
+            if torque.cfg.wheel_torque:
+                fields["wheel_torque"] = fields["mit_diag"][:, 2::4, 2]
+            if torque.cfg.wheel_velocity or torque.cfg.wheel_torque:
                 mix = getattr(getattr(self.env, "jump", None), "mix", None)
                 terrain = getattr(mix, "terrain", None)
                 if terrain is not None:

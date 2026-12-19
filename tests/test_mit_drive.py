@@ -292,6 +292,31 @@ def test_mit_sweep_kernel_matches_individual_pd_and_slew():
     assert not torch.equal(a._delivered_torque[0], a._delivered_torque[1])
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_direct_wheel_drive(device):
+    if device != "cpu":
+        if not torch.cuda.is_available():
+            pytest.skip("CUDA required")
+        import warp as wp
+        wp.init()
+    t = pi_fixture(device)
+    t.cfg.wheel_velocity = None
+    t.cfg.wheel_torque = {"mode": "torque", "response_time_s": .015, "max_slew_nm_s": 100.}
+    t._active_limits[:, 2::4] = 3.2
+    initialize(t)
+    t._raw_actions[:, 2] = .5
+    t._raw_actions[:, 6] = -1.
+    t._raw_actions[:, 7] = .2
+    for speed in (0., 10., -10.):
+        t._entity.data.joint_vel[:, 2::4] = speed
+        Action.apply_actions(t)
+        assert not t.wheel_pi.any()
+        assert (t.mit_diag[:, 2::4, 1] == speed).all()
+        assert t.mit_diag[0, 2, 2].item() == pytest.approx(1.6)
+        assert t.mit_diag[0, 6, 2].item() == pytest.approx(-3.2)
+        assert t.mit_diag[0, 7, 2] > 0
+
+
 def pi_fixture(device="cpu", ki=3.0):
     t = fixture(2, device)
     t.cfg.delay_steps = 0

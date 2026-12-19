@@ -474,7 +474,11 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 value = u["wheel"].get(name, 1.)
                 if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                     raise ScenarioValidationError("Invalid wheel response or slew")
-            for name in ("limit_rad_s","kd"):
+            mode = u["wheel"].get("mode", "velocity")
+            if mode not in ("velocity", "torque") or (mode == "torque" and
+                    any(k in u["wheel"] for k in ("kd", "ki", "limit_rad_s"))):
+                raise ScenarioValidationError("Invalid wheel command mode or mixed units")
+            for name in (() if mode == "torque" else ("limit_rad_s","kd")):
                 value=u["wheel"].get(name)
                 if type(value) not in (int,float) or not 0<value<=85:
                     raise ScenarioValidationError("Invalid wheel velocity controller")

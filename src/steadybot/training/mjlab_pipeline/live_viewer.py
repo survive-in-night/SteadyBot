@@ -73,9 +73,12 @@ def _motion_recovery(frame, i):
     lines = [
         f"Pitch rate {angular:+.1f}°/s | Risk at +{horizon:.2f} s {predicted:+.1f}°",
         f"Support L {int(left)} R {int(right)} | Corrective torque {'yes' if correction else 'no'}",
-        f"Recovery/step {reward:+.5f} | Wheel limit {limit:g} rad/s",
+        f"Recovery/step {reward:+.5f} | Wheel limit {limit:g} " + ("Nm" if "wheel_torque" in frame else "rad/s"),
     ]
     for side, index in (("L", 2), ("R", 6)):
+        if "wheel_torque" in frame:
+            lines.append(f"{side} requested {frame['mit_diag'][i, index, 2]:+.2f} / delivered {frame['mit_delivered'][i, index]:+.2f} Nm")
+            continue
         goal, actual, _, saturated = frame["mit_diag"][i, index]
         lines.append(f"{side} cmd {goal:+.2f} ({abs(goal)/limit:.0%}) | actual {actual:+.2f} rad/s"
                      + (" · torque limited" if saturated else ""))
@@ -1021,7 +1024,7 @@ class ViserLiveViewer:
                 angles = "" if motor in (2, 6) else (
                     f"{math.degrees(goal):+.1f} / {math.degrees(actual):+.1f} / "
                     f"{math.degrees(goal - actual):+.1f} | ")
-                if motor in (2,6) and "hardware" in frame:
+                if motor in (2,6) and "hardware" in frame and "wheel_torque" not in frame:
                     angles=f"{goal:+.2f} / {actual:+.2f} rad/s | "
                 signals += f"{name} {angles}{effort:+.2f} / {delivered:+.2f} {'LIMIT' if saturated else ''}<br>"
             signals += "</p>"

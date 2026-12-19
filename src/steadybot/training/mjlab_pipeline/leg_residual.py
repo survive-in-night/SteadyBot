@@ -10,7 +10,7 @@ class LegGuide:
     def __init__(self, j):
         u = j.cfg["universal"]
         self.cfg = u["leg_assist"]
-        self.limit = u["wheel"]["limit_rad_s"]
+        self.limit = u["wheel"].get("limit_rad_s")
         self.link = j.cfg["link_m"]
         self.height = j.cfg["heights_m"][1]
         self.slots = j.xyz.new_tensor([0, 4, 1, 5, 3, 7], dtype=torch.long)
@@ -49,7 +49,8 @@ class LegGuide:
         length = self.height - .025 + (offset - .08 * roll[:, None] * self.side).clamp(-.03, .03)
         flex = torch.acos((length / (2 * self.link)).clamp(0, 1)) - math.radians(50)
         # Compare previous wheel setpoints with measured speeds, including braking.
-        speed_error = (packet[:, 44:48:3] * self.limit - packet[:, 43:48:3]).mean(1)
+        speed_error = (torch.zeros_like(pitch) if self.limit is None else
+                       (packet[:, 44:48:3] * self.limit - packet[:, 43:48:3]).mean(1))
         shift = (.003 * speed_error).clamp(-.055, .055) - .55 * pitch
         hip = flex + shift[:, None]
         knee = -2 * flex + .75 / 12

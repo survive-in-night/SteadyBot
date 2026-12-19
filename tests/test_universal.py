@@ -183,14 +183,14 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
         import json
         scenario = json.loads(Path(f"modes/universal_c/{name}.json").read_text())
         assert scenario["jump"]["universal"]["wheel"] == {
-            "kd": 15., "ki": 5., "limit_rad_s": 28.,
+            "mode": "torque",
             "max_slew_nm_s": 100., "response_time_s": .015,
         }
         assert scenario["jump"]["weights"]["speed_match"] == 6.0
         assert scenario["jump"]["universal"]["terrain_drive"]["uphill_speed"] == 8.0
 
 
-@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", 15.), ("jump_mix", 15.)])
+@pytest.mark.parametrize("profile,kd", [(None, 0.16), ("reach_terrain", None), ("jump_mix", None)])
 def test_wheel_speed_and_roll_feedback(profile, kd):
     from types import SimpleNamespace as NS
     from steadybot.training.mjlab_pipeline.mit import initialize, request
@@ -209,7 +209,8 @@ def test_wheel_speed_and_roll_feedback(profile, kd):
         cfg=NS(
             mit_mode=cfg["actuator"]["mit_mode"],
             push_kd=None,
-            wheel_velocity=wheel,
+            wheel_velocity=wheel if kd else None,
+            wheel_torque=None if kd else wheel,
         ),
         _entity=NS(data=NS(joint_pos=torch.zeros(1, 8))),
     )
@@ -218,6 +219,24 @@ def test_wheel_speed_and_roll_feedback(profile, kd):
     command[0, 2::4] = 0.5
     command[0, 3::4] = torch.tensor([0.5, -0.5])
     velocity = torch.zeros_like(command)
+    if kd is None:
+        term._active_limits[:, 2::4] = 3.2
+        command[0, 6] = -1.
+        for speed in (-25., 0., 25.):
+            effort = request(term, command, velocity.fill_(speed))
+            torch.testing.assert_close(effort[0, 2::4], torch.tensor([1.6, -3.2]))
+        assert not term.mit_params[2::4, 2:4].any()
+        assert not term.wheel_pi.any()
+        effort = request(term, command, velocity.zero_())
+        assert effort[0, 3] > 0 and effort[0, 7] < 0
+        from steadybot.training.mjlab_pipeline.exporter import _with_mit_output
+        info = dict(mit_mode=term.cfg.mit_mode, actuator_config=dict(
+            wheel_torque=wheel, dead_zone=0., torque_limits_nm=term._active_limits[0].tolist()))
+        mixed, units = _with_mit_output(torch.nn.Identity(), info)
+        assert units == "joint_position_rad_wheel_torque_nm"
+        torch.testing.assert_close(mixed(command)[0, 2::4], effort[0, 2::4])
+        assert mixed(command)[0, 7] < 0
+        return
     velocity[0, 2::4] = .5 * wheel["limit_rad_s"] + torch.tensor([-1., 1.])
     effort = request(term, command, velocity)
     torch.testing.assert_close(effort[0, 2::4], torch.tensor([kd, -kd]))

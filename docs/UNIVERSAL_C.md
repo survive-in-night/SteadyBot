@@ -44,7 +44,7 @@ flowchart TD
     P --> M[Six position and two speed commands]
 ```
 
-Temporal heads use the current sample plus 16 recent states in block 2. Block 3 uses 8 and 16 dense lags, 16 every fourth step and 16 every eighth step. Four preceding 32-sample means supplement each final head. The training cache is circular. ONNX takes chronological memory shaped [144,1,64] and a valid length. Initialize both to zero and feed back both outputs at 50 Hz. Reset them on every episode boundary. Outputs are left hip, knee, wheel, roll followed by the same four right drives. The ONNX wrapper returns rad and rad/s. The local MIT loop still runs outside the graph.
+Temporal heads use the current sample plus 16 recent states in block 2. Block 3 uses 8 and 16 dense lags, 16 every fourth step and 16 every eighth step. Four preceding 32-sample means supplement each final head. The training cache is circular. ONNX takes chronological memory shaped [144,1,64] and a valid length. Initialize both to zero and feed back both outputs at 50 Hz. Reset them on every episode boundary. Outputs are left hip, knee, wheel, roll followed by the same four right drives. The ONNX wrapper returns joint angles in radians and wheel commands in Nm for direct drive or rad/s for legacy velocity profiles. The local MIT loop still runs outside the graph.
 
 ### Reading attention in Viser
 
@@ -158,7 +158,7 @@ For the first 500 PPO updates of mountain ReachPoint, new targets start within �
 
 Run `python -m steadybot.entrypoints.universal_queue` from the repository root in the training environment with `psutil` installed. Keep the parent process running for both stages. It logs to `logs/universal_queue_*/`, checks the final ReachPoint checkpoint before releasing Viser on port 8082, then resumes Jump Mix on the same port. Both stages use 16,384 robots.
 
-Both profiles use wheel velocity control with Kp = 0, Kd = 15.0, Ki = 5.0 and a command range of ±28 rad/s. With 75 mm wheels this corresponds to ±2.1 m/s without slip. Load, available torque and terrain affect actual travel speed. Jump Mix inherits the terrain drive settings. Hip and knee gains are Kp 12, Kd 0.4. Roll gains are Kp 12, Kd 0.25. Wheel torque slew is 100 Nm/s with a nominal response time of 15 ms. Leg torque slew remains 40 Nm/s.
+Mountain ReachPoint and Jump Mix use direct wheel torque. Slots 2 and 6 request up to +/-3.2 Nm per wheel after action shaping. Wheel speed feedback control, integral control and wheel guidance are disabled. The six leg joints retain MIT position control. Wheel response time is 15 ms and torque slew is 100 Nm/s. The motor speed envelope, battery sag, current limit, friction and backlash still apply. Legacy velocity checkpoints require their matching profiles. Both scenarios reset on the first detected chassis contact or corner penetration, without a dwell timer.
 
 For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 1e-5 to 2e-6 over indices 0–3499 and from 2e-6 to 1e-6 over 3500–9999. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
@@ -507,7 +507,9 @@ wheels on the current 0.45 Nm/A, 3.2 Nm profile, set
 checks the leg settings, supply, geometry and actor inputs, and saves the
 first updated policy for verification. Normal resumes need no override.
 
-### Wheel assistance during mountain ReachPoint
+### Legacy velocity profile assistance
+
+Direct torque runs bypass the wheel teacher, boost and speed-error corrections below. Leg posture guidance remains active.
 
 The first 500 updates use pure PPO. Beginning at update 500, the wheel
 reference ramps up to 60% for turns, 36% for driving and 48% for braking

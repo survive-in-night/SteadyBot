@@ -53,6 +53,9 @@ def initialize(term):
     term.mit_params = term._active_limits.new_tensor(
         motor_rows(term.cfg.mit_mode, getattr(term.cfg, "knee_max_deg", 26))
     )
+    if getattr(term.cfg, "wheel_torque", None):
+        # Dual roll is independent of the wheel command units.
+        term.mit_params = torch.cat((term.mit_params, term.mit_params[3:4]))
     if wheel := getattr(term.cfg,"wheel_velocity",None):
         term.wheel_pi[:, :, 3] = wheel.get("ki", 0.)
         term.mit_params=torch.cat((term.mit_params,term.mit_params[3:4]))
@@ -80,6 +83,10 @@ def request(term, commands, velocity):
         term.mit_diag[:,:,1]=torch.where(kp>0,actual,velocity)
         return torch.where(kp>0,effort,kd*term.mit_gains[:,1:]*(desired-velocity))
     term.mit_diag[:, :, 1] = actual
+    if getattr(term.cfg, "wheel_torque", None):
+        # Traction rewards need measured angular speed even in torque mode.
+        term.mit_diag[:, 2::4, 1] = velocity[:, 2::4]
+        term.mit_diag[:, 2::4, 0] = (commands * term._active_limits)[:, 2::4]
     return torch.where(kp > 0, effort, commands * term._active_limits)
 
 

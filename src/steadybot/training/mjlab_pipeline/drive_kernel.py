@@ -88,6 +88,13 @@ def drive(
                 kp *= push_gain[world]
             requested = (kp * gains[world, 0] * (goal - q)
                          - kd * gains[world, 1] * speed)
+        elif kd == 0.0 and (motor == 2 or motor == 6) and commands.shape[2] == 8 and params.shape[0] == 8:
+            # Traction rewards still consume encoder speed, never wheel angle.
+            diagnostic[world, motor, 0] = requested
+            diagnostic[world, motor, 1] = speed
+            wheel = True
+            tau = wheel_time
+            slew_rate = wheel_slew
         elif kd > 0.0:
             wheel = True
             tau = wheel_time
@@ -163,7 +170,7 @@ def apply_drive(term):
                             if cfg.mit_mode else [None, None, None, None, None])
     arrays = term._drive_arrays
     cursor = (term._delay_index - 1 - cfg.delay_steps) % term._delay.shape[0]
-    wheel = cfg.wheel_velocity or {}
+    wheel = cfg.wheel_velocity or cfg.wheel_torque or {}
     wp.launch(drive, dim=term._applied_torque.shape, inputs=[
         arrays[0], cursor, *arrays[1:4], wp.from_torch(data.joint_pos), wp.from_torch(data.joint_vel),
         *arrays[4:10], cfg.battery_sag_fraction, cfg.hip_roll_soft_limit_rad, cfg.hip_roll_hard_limit_rad,

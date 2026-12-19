@@ -11,11 +11,24 @@ from steadybot.training.mjlab_pipeline.wheel_residual import REACH, WheelGuide, 
 
 def fixture():
     cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    cfg["universal"]["wheel"] = {"limit_rad_s": 28., "kd": 15., "ki": 5.}
     xyz = torch.tensor([[0., 1., .2], [1., 0., .2], [0., 0., .2], [0., -1., .2]])
     j = NS(cfg=cfg, manual=False, xyz=xyz, task=torch.full((4,), REACH),
            skills=NS(updates=2222), guide=NS(demo=torch.zeros(4, 8)))
     del j.cfg["universal"]["leg_assist"]
     return j
+
+
+def test_torque_policy_retains_both_wheel_actions():
+    j = fixture()
+    j.cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    w = WheelGuide(j)
+    w.schedule(750)
+    action = torch.rand(4, 8)
+    expected = action[:, 2::4].clone()
+    w.apply(j, action, False)
+    torch.testing.assert_close(action[:, 2::4], expected)
+    assert not w.strength.any() and w.climb is None and not w.boost
 
 
 def test_schedule():
@@ -120,6 +133,7 @@ def test_leg_reference_loss_and_reset():
 
     j = fixture()
     j.cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    j.cfg["universal"]["wheel"] = {"limit_rad_s": 28., "kd": 15., "ki": 5.}
     j.age = torch.zeros(4)
     j.ticks = j.age.long()
     j.guide = Guide(j)
@@ -211,6 +225,7 @@ def test_feedback_boost_for_stalled_drive_and_turn():
 def test_feedback_yields_to_balance_and_braking():
     j = fixture()
     j.cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    j.cfg["universal"]["wheel"] = {"limit_rad_s": 28., "kd": 15., "ki": 5.}
     w = WheelGuide(j)
     w.schedule(750)
     w.legs.tilt[0, 0] = .21

@@ -34,7 +34,7 @@ def _with_mit_output(base, infos):
     cfg = infos["actuator_config"]
     rows = motor_rows(profile, cfg.get("knee_max_deg", 26))
     wheel=cfg.get("wheel_velocity")
-    if wheel:
+    if wheel or cfg.get("wheel_torque"):
         rows.append(rows[3])
 
     class MixedPolicy(torch.nn.Module):
@@ -46,7 +46,7 @@ def _with_mit_output(base, infos):
                 values = [abs(row[index]) if row[2] else (
                     wheel["limit_rad_s"] if wheel else cfg["torque_limits_nm"][i]
                 ) for i, row in enumerate(rows)]
-                if not wheel:
+                if not wheel and not cfg.get("wheel_torque"):
                     values.append(0.)
                 self.register_buffer(key, torch.tensor(values, dtype=torch.float32))
 
@@ -319,10 +319,11 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         from .robot import OBSERVED_JOINT_NAMES
         for key in ("jump_phase_state","jump_z_input","jump_kp","previous_applied_action","desired_velocity_rad_s"):
             manifest.pop(key,None)
+        direct = info["actuator_config"].get("wheel_torque")
         manifest.update(sensor_profile="universal_60",action_order=list(OBSERVED_JOINT_NAMES),
-            output_units=["rad","rad","rad/s","rad"]*2,control_period_s=.02,
-            velocity_estimation=info["velocity_estimation"],wheel=info["actuator_config"]["wheel_velocity"],
-            wheel_command_indices=[2, 6], wheel_command_scaling="already_scaled_rad_s",
+            output_units=["rad","rad","Nm" if direct else "rad/s","rad"]*2,control_period_s=.02,
+            velocity_estimation=info["velocity_estimation"],wheel=direct or info["actuator_config"]["wheel_velocity"],
+            wheel_command_indices=[2, 6], wheel_command_scaling="already_scaled_nm" if direct else "already_scaled_rad_s",
             knee_limits_deg=[-62, info["actuator_config"].get("knee_max_deg", 26)],
             velocity_output="body_velocity_m_s" if include_velocity else None)
     elif options:
