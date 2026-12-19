@@ -217,7 +217,7 @@
       },
       "wheel": {
         "limit_rad_s": 28.0,
-        "kd": 2.0,
+        "kd": 4.0,
         "ki": 10.0,
         "max_slew_nm_s": 100.0,
         "response_time_s": 0.015
