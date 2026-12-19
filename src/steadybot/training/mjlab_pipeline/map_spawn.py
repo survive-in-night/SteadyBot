@@ -66,8 +66,37 @@ def fit_stance(grid, xy, yaw, half_track=.132):
     return base, yaw, joints
 
 
+def warming_up(env, cfg):
+    return (getattr(env, "ppo_updates", 0) < cfg.get("map_spawn", {}).get("stand_updates", 0)
+            and not getattr(getattr(env, "jump", None), "evaluation", False)
+            and not getattr(env, "wheel_benchmark", False))
+
+
+def ascent_routes(grid):
+    # Build once per map without consuming the policy RNG. Verify all segments
+    # and both wheel footprints so fit_stance need not rotate the start.
+    rng = torch.Generator(device=grid.device).manual_seed(742)
+    rows = []
+    for _ in range(8):
+        r = torch.rand(32768, 3, generator=rng, device=grid.device)
+        xy, yaw = (r[:, :2] * 2 - 1) * 123, r[:, 2] * math.tau
+        unit = direction(yaw)
+        side = direction(yaw + math.pi / 2) * .19
+        t = grid.new_tensor([0., .4, .95, 1.5, 2., 2.5])
+        h = heights(grid, xy[:, None] + t[None, :, None] * unit[:, None])
+        ok = ((h[:, 1] - h[:, 0]).abs() < .09) & (h[:, 3] - h[:, 1] >= .4)
+        ok &= (h[:, 1:].diff(dim=1) > .025).all(1)
+        ok &= (heights(grid, xy + side) - heights(grid, xy - side)).abs() < .06
+        rows.append(torch.cat((xy, yaw[:, None]), 1)[ok])
+    routes = torch.cat(rows)
+    if not len(routes):
+        raise ValueError("No sustained ascents on the training map")
+    return routes
+
+
 def spawn_map(env, ids, positions, orientations, cfg):
     if not hasattr(env, "map_yaw"):
+        env.ascent = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
         env.map_yaw = positions.new_zeros(env.num_envs)
         env.land_region = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
         env.push_schedule = positions.new_zeros(env.num_envs, 3)
@@ -84,18 +113,33 @@ def spawn_map(env, ids, positions, orientations, cfg):
     yaw = 2 * torch.atan2(orientations[:, 3], orientations[:, 0])
     env.map_yaw[ids] = yaw
     xy = (2 * r[:, 3:5] - 1) * EDGE
-    if cfg["focus"] == "jump_mix":
+    stand = warming_up(env, cfg)
+    scheduled = "stand_updates" in cfg["map_spawn"]
+    env.ascent[ids] = False
+    if stand:
+        xy *= 8 / EDGE
+    elif cfg["focus"] == "jump_mix":
         xy = torch.where((r[:, :1] < .5), xy * (8 / EDGE), xy)
     else:
         samples = uniform_batch(env, ids, counters, 8621, 0., 1., (3,))
         unit = direction(yaw + (2 * samples[:, 2] - 1) * math.pi)
         pick = r[:, 0] < cfg["map_spawn"]["uphill_fraction"]
-        candidates = uniform_batch(env, ids[pick], counters[pick], 1983, -112., 112., (512, 2))
-        xy[pick] = approach(grid, candidates, unit[pick])
+        if scheduled:
+            if not hasattr(env, "ascent_routes"):
+                env.ascent_routes = ascent_routes(grid)
+            routes = env.ascent_routes
+            chosen = routes[(r[:, 7] * len(routes)).long().clamp_max(len(routes)-1)]
+            env.ascent[ids] = pick
+            xy = torch.where(pick[:, None], chosen[:, :2], xy)
+            yaw = torch.where(pick, chosen[:, 2], yaw)
+            env.map_yaw[ids] = yaw
+        else:
+            candidates = uniform_batch(env, ids[pick], counters[pick], 1983, -112., 112., (512, 2))
+            xy[pick] = approach(grid, candidates, unit[pick])
     from .robot import HALF_TRACKS
     base, yaw, joints = fit_stance(grid, xy, yaw, HALF_TRACKS[cfg.get("geometry", "legacy")])
     course = cfg.get("reach_course", {})
-    if cfg["focus"] == "reach_terrain" and getattr(env, "ppo_updates", 0) < course.get("front_only_updates", 0):
+    if not stand and cfg["focus"] == "reach_terrain" and getattr(env, "ppo_updates", 0) < course.get("front_only_updates", 0):
         # Fold the full-circle draw into the front hemisphere after edge reflection
         # and terrain fitting. A half-turn preserves both wheel footprints if the
         # left and right IK solutions are exchanged. Keep map_yaw for the target.
@@ -105,7 +149,7 @@ def spawn_map(env, ids, positions, orientations, cfg):
         radius = low + (high - low) * samples[:, 1]
         theta = env.map_yaw[ids] + (2 * samples[:, 2] - 1) * math.radians(angle)
         offset = inside_map(xy, radius[:, None] * direction(theta))
-        reverse = (offset * direction(yaw)).sum(1) < 0
+        reverse = ~env.ascent[ids] & ((offset * direction(yaw)).sum(1) < 0)
         yaw = torch.where(reverse, yaw + math.pi, yaw)
         joints = torch.where(reverse[:, None], joints.roll(3, 1), joints)
     positions[:, :2] = env.scene.env_origins[ids, :2] + xy
@@ -115,6 +159,8 @@ def spawn_map(env, ids, positions, orientations, cfg):
     env.scene["robot"].write_joint_position_to_sim(joints, joint_ids=env.map_joints, env_ids=ids)
     env.land_region[ids] = (xy.abs().amax(1) > 28).long() * 2
     probability = cfg.get("moving_recovery", {}).get("push_probability", .2)
+    if stand:
+        probability = 0.
     env.push_schedule[ids] = torch.stack((
         torch.where(r[:, 1] < probability, 2 + 8 * r[:, 2], -1.), r[:, 5] * math.tau, r[:, 6]
     ), 1)

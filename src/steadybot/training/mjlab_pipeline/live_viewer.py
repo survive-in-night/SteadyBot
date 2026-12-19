@@ -41,6 +41,8 @@ def _process_alive(pid: int) -> bool:
 
 
 def _reach_label(frame):
+    if "stand_warmup" in frame:
+        return "Stand · flat"
     if "reach_terrain" in frame:
         return "ReachPoint · mountains"
     if "reach_flat" in frame:

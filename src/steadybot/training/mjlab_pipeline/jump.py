@@ -454,6 +454,10 @@ class Jump:
                 self.task[ids]=ids//128
                 cases=self.xyz.new_tensor([[0,0,.2],[0,0,0],[0,0,.5],[.5,0,.2],[0,0,.8],[.5,0,.8],[.5,0,.2],[0,0,.2],[0,0,.2]])
                 self.commanded[ids]=cases[self.task[ids]]
+            from .map_spawn import warming_up
+            if warming_up(env, self.cfg.get("universal", {})):
+                self.task[ids] = 0
+                self.commanded[ids] = self.xyz.new_tensor([0., 0., .2])
             self.mix.reset(self, env, ids, orientations)
             if getattr(self,"evaluation",False):
                 self.mix.period[ids]=3.
@@ -816,7 +820,7 @@ class Jump:
             from .uphill import measure, adjusted_tilt
 
             eligible = (ground_motion(self.task, posture) & both & ~fall & ~self.mix.brake
-                        & (~self.mix.goal_task | (self.mix.distance > .7))
+                        & (~self.mix.goal_task | (self.mix.distance > self.mix.radius))
                         & (self.xyz[:, 0] > self.xyz[:, 1].abs()))
             extra = measure(self, env, torch.stack((yaw.cos(), yaw.sin()), 1),
                             eligible, dx + self.xyz[:, 0])
@@ -987,6 +991,10 @@ class Jump:
         if not self.manual:
             self.record(fall, resolved, landed, good, tracking, settled)
             if self.mix is not None:
+                # End remaining Stand trials together on the first post-warmup step.
+                warm = self.cfg.get("universal", {}).get("map_spawn", {}).get("stand_updates")
+                if warm and getattr(env, "ppo_updates", 0) == warm and not getattr(self, "evaluation", False):
+                    return fall | self.mix.finished | (self.task == 0)
                 return fall | self.mix.finished
         return fall
 

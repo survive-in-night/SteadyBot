@@ -14,6 +14,14 @@ def terrain_factors(samples, center, direction, radius, cfg):
     return uphill, height_weight
 
 
+def gravity_credit(torque, slope, climb, support, mass, weight):
+    # The two wheels share mg sin(theta). Cap credit at the required torque
+    # and pay only on fresh elevation gain, never for spinning in place.
+    load = .075 * mass * 9.81 * .5 * slope / torch.sqrt(1 + slope.square())
+    fraction = (torque.mean(1) / load.clamp_min(.02)).clamp(0, 1)
+    return fraction * (slope > 0) * support.all(1) * climb / weight
+
+
 class TerrainDrive:
     def __init__(self, zero, cfg):
         self.cfg = cfg
@@ -73,9 +81,9 @@ class TerrainDrive:
             trying & stopped & (approach_weight > 0), self.stuck_time + dt, 0.
         )
         # A short reverse correction is useful for balance. Penalize only
-        # sustained retreat from an uphill command outside the braking zone.
+        # sustained retreat from an uphill command including the braking approach.
         if grade is not None and "rollback" in cfg:
-            retreat = trying & (grade > 0) & (along <= -.05)
+            retreat = enabled & (grade > 0) & (along <= -.05)
             self.rollback_time = torch.where(retreat, self.rollback_time + dt, 0.)
             ramp = ((self.rollback_time - cfg["rollback_s"]) / .5).clamp(0, 1)
             self.rollback_cost = cfg["rollback"] * grade * ramp * (-along / .3).clamp(0, 1)

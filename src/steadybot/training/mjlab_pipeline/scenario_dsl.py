@@ -300,7 +300,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 keys = {"uphill_speed", "full_grade", "relief_m", "min_height_weight",
                         "slip_m_s", "slip_s", "stall_s", "climb", "slip", "stuck"}
                 if (u.get("focus") not in ("jump_mix", "reach_terrain") or not u.get("slope_alignment")
-                        or not isinstance(drive, dict) or set(drive) not in (keys, keys | {"rollback", "rollback_s"})
+                        or not isinstance(drive, dict) or set(drive) not in (keys, keys | {"rollback", "rollback_s"}, keys | {"rollback", "rollback_s", "gravity_match"})
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                                for v in drive.values())
                         or drive["min_height_weight"] > 1
@@ -320,7 +320,9 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             if "map_spawn" in u:
                 options = u["map_spawn"]
                 if (u.get("focus") not in ("reach_terrain", "jump_mix")
-                        or not isinstance(options, dict) or set(options) != {"uphill_fraction"}
+                        or not isinstance(options, dict) or set(options) not in ({"uphill_fraction"}, {"uphill_fraction", "stand_updates"})
+                        or type(options.get("stand_updates", 0)) is not int
+                        or not 0 <= options.get("stand_updates", 0) < u["lr_steps"]
                         or type(options["uphill_fraction"]) not in (int, float)
                         or not 0 <= options["uphill_fraction"] <= 1
                         or (u["focus"] == "jump_mix" and options["uphill_fraction"] != 0)):

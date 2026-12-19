@@ -181,7 +181,7 @@
       "geometry": "planar_v4",
       "knee_max_deg": 100,
       "focus": "reach_terrain",
-      "map_spawn": {"uphill_fraction": 0.10},
+      "map_spawn": {"uphill_fraction": 0.25, "stand_updates": 150},
       "reach_hold": {
         "grace_s": 0.10,
         "max_xy_speed_m_s": 0.20,
@@ -268,7 +268,7 @@
         "slip_m_s": 0.18,
         "slip_s": 0.30,
         "stall_s": 1.0,
-        "climb": 3.0,
+        "climb": 4.5, "gravity_match": 1.5,
         "slip": 3.0,
         "stuck": 3.6,
         "rollback_s": 0.25,

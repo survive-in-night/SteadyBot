@@ -482,7 +482,9 @@ class LiveTrainingBridge:
                         jump.slope_cos[ids], jump.tilt_cosine[ids], -jump.slope_cost[ids] * self.env.step_dt
                     ), 1)
                 if jump.skills.focus:
-                    fields[jump.skills.focus] = jump.age.new_ones(1)
+                    from .map_spawn import warming_up
+                    key = "stand_warmup" if warming_up(self.env, jump.cfg["universal"]) else jump.skills.focus
+                    fields[key] = jump.age.new_ones(1)
                     if jump.skills.focus in ("reach_flat", "reach_terrain", "jump_mix"):
                         fields["reach_credit"] = torch.stack((
                             jump.mix.hold_bonus[ids] * self.env.step_dt, jump.mix.reset_cost[ids]

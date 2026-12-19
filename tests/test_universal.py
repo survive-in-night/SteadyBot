@@ -945,7 +945,10 @@ def test_ground_motion_balance_by_profile(profile, monkeypatch):
         j.yaw_rate = z
         env.scene = {"robot": SimpleNamespace(data=SimpleNamespace(heading_w=z))}
         env.sim = SimpleNamespace(data=SimpleNamespace(geom_xpos=torch.zeros(9,2,3)))
-        env.action_manager = SimpleNamespace(get_term=lambda _: SimpleNamespace(mit_diag=torch.zeros(9,8,4)))
+        j.base = 0
+        env.sim.mj_model = SimpleNamespace(body_subtreemass=[1.59])
+        env.action_manager = SimpleNamespace(get_term=lambda _: SimpleNamespace(
+            mit_diag=torch.zeros(9,8,4), _delivered_torque=torch.zeros(9,8)))
     def score(error):
         m.reward(j, env, z + error, z+1, ~z.bool(), ~z.bool(),
                  j.xyz[:, 0] == 0, z.bool(), ~z.bool(), j.xyz[:, :2], z+1)
@@ -1045,16 +1048,23 @@ def verify_map_starts(model, cfg, n=4096):
            xyz=torch.zeros(n, 3), commanded=torch.zeros(n, 3))
     mix = Exercises(j)
     torch.manual_seed(42)
+    env.ppo_updates = 149
+    spawn_map(env, ids, xyz, quat, cfg["universal"])
+    assert not env.ascent.any() and (env.push_schedule[:, 0] < 0).all()
+    assert xyz[:, :2].abs().max() <= 8
+    env.ppo_updates = 150
     quat[:, 0], quat[:, 3] = torch.cos(ids.float()), torch.sin(ids.float())
     spawn_map(env, ids, xyz, quat, cfg["universal"])
     mix.reset(j, env, ids, quat)
     assert (j.commanded[:, 0] >= -1e-5).all()
-    assert (j.commanded[:, 1] > 0).float().mean().item() == pytest.approx(.5, abs=.06)
+    assert env.ascent.float().mean().item() == pytest.approx(.25, abs=.03)
+    assert j.commanded[env.ascent, 1].abs().max() < 1e-5
+    assert (j.commanded[~env.ascent, 1] > 0).float().mean().item() == pytest.approx(.5, abs=.06)
     env.ppo_updates = 500
     quat[:, 0], quat[:, 3] = torch.cos(ids.float()), torch.sin(ids.float())
     spawn_map(env, ids, xyz, quat, cfg["universal"])
     mix.reset(j, env, ids, quat)
-    assert (j.commanded[:, 0] < 0).float().mean().item() == pytest.approx(.5, abs=.08)
+    assert (j.commanded[~env.ascent, 0] < 0).float().mean().item() == pytest.approx(.5, abs=.08)
     assert (mix.target.abs() <= 127.001).all()
     dist = (mix.target - xyz[:, :2]).norm(dim=1)
     assert dist.min() >= 1.499 and dist.max() <= 15.001
@@ -1068,7 +1078,8 @@ def verify_map_starts(model, cfg, n=4096):
     h = lambda t: heights(env.ground_grid, xyz[:, :2] + t * unit)
     climbs = ((h(1.5) - h(.4)) >= .399) & ((h(.4) - h(0)).abs() < .091)
     print("quadrants", quadrants.bincount(), "approaches", climbs.sum(), "near edge", (xyz[:, :2].abs().amax(1)>112).sum())
-    assert climbs.float().mean() > .05
+    assert climbs[env.ascent].all()
+    assert (h(2.5)[env.ascent] > h(1.5)[env.ascent] + .049).all()
     saved = xyz.clone(), quat.clone(), joints.clone()
     env.steadybot_episode_counters[::2] += 1
     spawn_map(env, ids[::2], xyz[::2], quat[::2], cfg["universal"])

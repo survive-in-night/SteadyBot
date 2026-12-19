@@ -233,6 +233,10 @@ class Exercises:
             radius = low + (high - low) * r[:, 1]
             bearing = (2 * r[:, 2] - 1) * math.radians(angle)
             theta = (env.map_yaw[ids] if hasattr(env, "map_yaw") and not getattr(env, "wheel_benchmark", False) else heading) + bearing
+            if hasattr(env, "ascent") and not getattr(env, "wheel_benchmark", False):
+                uphill = env.ascent[ids] & is_reach
+                radius = torch.where(uphill, 2.5, radius)
+                theta = torch.where(uphill, heading, theta)
             self.initial_radius[ids] = radius
             self.spawn_level[ids] = level
             # A sampled +270 degrees is physically -90. Use the same shortest
@@ -558,7 +562,8 @@ class Exercises:
                     reference, velocity, self.last_along, w, approach_weight, shaping["linear_share"]
                 )
             near = self.goal_task & (self.distance <= .7)
-            active = driving & moving & ~near & ~fall & ~self.brake
+            ring = near & (j.task == REACH) & (self.distance > self.radius)
+            active = driving & moving & (~near | ring) & ~fall & ~self.brake
             omega = env.action_manager.get_term("torque").mit_diag[:, 2::4, 1]
             climb, traction_cost = self.terrain.step(
                 dt, wheels, surface, direction, forward, omega, j.support, active,
@@ -568,13 +573,21 @@ class Exercises:
             extra = (cfg["uphill_speed"] - w["speed_match"]) * grade
             mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])
             speed_bonus = (mastery * w["speed_match"] + (1 + mastery) * extra) * quality
-            reward = torch.where(near, 0., reward + climb + speed_bonus * active)
+            # Preserve new uphill progress through braking, never the speed bonus.
+            if "gravity_match" in cfg:
+                from .terrain_drive import gravity_credit
+                motor = env.action_manager.get_term("torque")
+                slope = ((samples[:, :2] - samples[:, 2:]) * forward).sum(1) / (2 * j.slope_offsets[0, 0])
+                climb = climb + cfg["gravity_match"] * gravity_credit(
+                    motor._delivered_torque[:, 2::4], slope, climb, j.support,
+                    float(env.sim.mj_model.body_subtreemass[j.base]), cfg["climb"])
+            reward = torch.where(near, 0., reward + speed_bonus * active) + climb
             # A stationary wheel already incurs the tracking "ignore" cost.
             # Use the stronger signal, preserving the legacy reverse cost.
             cost = torch.maximum(cost + self.terrain.rollback_cost, traction_cost)
             if shaping:
                 # The final approach has its own stall and braking terms.
-                cost = torch.where(near & (j.task == REACH), 0., cost)
+                cost = torch.where(near & (j.task == REACH), self.terrain.rollback_cost, cost)
         elif "universal" in j.cfg:
             mastery = j.skills.reach_mastery if self.course else max(0., j.skills.rates[3])
             reward=torch.where(self.goal_task & (self.distance<=.7),0.,reward+mastery*w["speed_match"]*quality)

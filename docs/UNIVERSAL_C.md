@@ -154,7 +154,7 @@ commands are in radians and the manifest reports the limits in degrees.
 
 ## Mountain ReachPoint and mixed jumps
 
-For the first 500 PPO updates of mountain ReachPoint, new targets start within ±90° of the robot's actual heading. The simulator selects the forward-facing orientation of the fitted wheel axle after handling map edges. This preserves the sampled routes and starting distances of 1.5–15 m. Once 500 updates are complete, new episodes immediately use the full circle. Active targets stay fixed. Set `jump.universal.reach_course.front_only_updates` to zero to disable this warm-up.
+The terrain run starts with 150 Stand updates on the flat center, with XYZ (0, 0, 0.2) and no pushes. Remaining Stand episodes end on the first step of update 150. ReachPoint uses forward targets through index 499. From index 500 random routes use all bearings while dedicated ascents remain straight ahead. The first 3,500 updates include Stand. Jump Mix begins at index 3500.
 
 Run `python -m steadybot.entrypoints.universal_queue` from the repository root in the training environment with `psutil` installed. Keep the parent process running for both stages. It logs to `logs/universal_queue_*/`, checks the final ReachPoint checkpoint before releasing Viser on port 8082, then resumes Jump Mix on the same port. Both stages use 16,384 robots.
 
@@ -189,8 +189,12 @@ stall cost. Retreat at 0.05 m/s or faster on an uphill command gets an extra
 cost after 0.25 s of continuous rollback. It ramps over 0.5 s to at most 4
 per second, scaled by grade and reverse speed, reaching full speed weight at
 0.3 m/s. The original reverse tracking term still applies. The larger of
-tracking plus rollback and the traction costs wins. The extra cost is disabled
-during braking and within 0.7 m of a target. Tune these
+tracking plus rollback and the traction costs wins. Rollback remains active through the ReachPoint braking ring until entry.
+The speed bonus still stops at 0.7 m. New uphill progress earns up to 4.5
+per metre of elevation plus up to 1.5 for delivered torque compensating
+gravity on two supported wheels. The extra credit saturates at the estimated
+load per wheel (half the robot weight times wheel radius times sine of
+the forward slope angle, with a 0.02 Nm denominator floor). Tune these
 thresholds in `jump.universal.terrain_drive`.
 
 Run `python -m steadybot.training.mjlab_pipeline.hill_eval model.pt report.json`
@@ -271,12 +275,12 @@ in both rewards and wheel settings.
 
 ### Whole-map resets
 
-The 256 m heightfield has a 1 m edge margin. ReachPoint samples 90% of
-starts uniformly across this square. For the other 10%, it looks for a
-gentle 0.4 m approach followed by a rise of at least 0.4 m over 1.1 m in
-the goal direction. If none of 512 candidates qualify, it picks the highest
-rise discounted by the initial change in height. Adjust
-`jump.universal.map_spawn.uphill_fraction` in the terrain profile.
+The 256 m heightfield has a 1 m edge margin. ReachPoint samples 75% of
+starts uniformly across this square. The other 25% use a seeded bank of
+verified 2.5 m routes directly ahead. After a gentle 0.4 m approach they
+rise at least 0.4 m over 1.1 m and continue climbing over both remaining
+0.5 m segments. The bank is built once on the compiled heightfield.
+Adjust `jump.universal.map_spawn.uphill_fraction` in the terrain profile.
 A target offset pointing beyond the margin reflects on the affected axis,
 preserving the 1.5–15 m distance. Moving targets bounce at the boundary.
 
@@ -585,8 +589,7 @@ surface normal into the wheel plane. The target is the midpoint between
 these contacts with up to 4 mm of lead during acceleration or lag during
 deceleration. The projected whole-robot COM receives credit for matching
 this target while advancing. Error beyond 12 mm incurs a bounded penalty.
-Both wheels must support the robot. Braking, approach within 0.7 m of a
-goal, flight, standing and turns away from the climb are excluded.
+Both wheels must support the robot. Maneuver braking, the goal zone, flight, standing and turns away from the climb are excluded.
 
 The forward pitch threshold interpolates through 3°, 4°, 6° and 8° at
 forward grades of 0°, 5°, 10° and 15°. Roll, backward pitch and the 12°

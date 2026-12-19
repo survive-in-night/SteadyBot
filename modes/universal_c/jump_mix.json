@@ -242,7 +242,7 @@
         "slip_m_s": 0.18,
         "slip_s": 0.30,
         "stall_s": 1.0,
-        "climb": 3.0,
+        "climb": 4.5, "gravity_match": 1.5,
         "slip": 3.0,
         "stuck": 3.6,
         "rollback_s": 0.25,

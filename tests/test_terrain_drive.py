@@ -107,3 +107,14 @@ def test_uphill_rollback_grace_and_reset():
     assert back(active=False) == 0
     d.reset([0])
     assert back() == 0
+
+
+def test_gravity_credit_requires_progress_support_and_uphill_torque():
+    from steadybot.training.mjlab_pipeline.terrain_drive import gravity_credit
+    tau = torch.tensor([.2, 3.2, -.2, .2, .2, .2])
+    slope = torch.tensor([.2, .2, .2, -.2, .2, .2])
+    climb = torch.tensor([1., 1., 1., 1., 0., 1.])
+    support = torch.ones(6, 2, dtype=torch.bool)
+    support[-1, 0] = False
+    result = gravity_credit(tau[:, None].expand(-1, 2), slope, climb, support, 1.59, 4.)
+    torch.testing.assert_close(result, torch.tensor([.25, .25, 0., 0., 0., 0.]))
