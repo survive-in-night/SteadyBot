@@ -301,9 +301,8 @@ class Jump:
         self.keys = reward_keys(cfg)
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
-        self.body_contact_limit = cfg.get("universal", {}).get("body_contact_fall_s", 0.0)
-        if self.body_contact_limit:
-            self.buffers.append("body_contact_time")
+        self.fall_on_body_contact = cfg.get("universal", {}).get("fall_on_body_contact", False)
+        if self.fall_on_body_contact:
             shell = env.sim.mj_model.geom("robot/base_collision")
             self.shell_id = shell.id
             from itertools import product
@@ -585,7 +584,7 @@ class Jump:
         clear = ~(self.left | self.right) & (gap > 0.002).all(1)
         gravity = d.projected_gravity_b
         fall = (gravity[:, 2] > -0.55) | (self.actual < 0.087)
-        if self.body_contact_limit:
+        if self.fall_on_body_contact:
             # An uphill corner can support the robot while the base origin is still high.
             touching = contact_count(env, ("base_collision",), ("floor",)) > 0
             from .universal import ground
@@ -595,11 +594,7 @@ class Jump:
             )
             terrain_z = ground(env, corners[..., :2]) + env.scene.env_origins[:, 2:3]
             clearance = (corners[..., 2] - terrain_z).amin(dim=1)
-            # A solver contact may disappear between control ticks. Only latch
-            # after contact/penetration, and release once the shell lifts 5 mm.
-            touching |= (clearance <= 0) | ((self.body_contact_time > 0) & (clearance <= 0.005))
-            self.body_contact_time.add_(dt).masked_fill_(~touching, 0.0)
-            fall |= self.body_contact_time >= self.body_contact_limit - 1e-6
+            fall |= touching | (clearance <= 0)
         upright = gravity[:, 2] < -0.94
         still = both & upright & (self.vz.abs() < 0.18)
         self.stable = torch.where(still, self.stable + dt, 0.0)

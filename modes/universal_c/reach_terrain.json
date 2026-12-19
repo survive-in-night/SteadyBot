@@ -215,7 +215,7 @@
         "turn_per_rad": 2.5,
         "away_per_rad": 1.0
       },
-      "body_contact_fall_s": 0.1,
+      "fall_on_body_contact": true,
       "wheel": {
         "limit_rad_s": 28.0,
         "kd": 15.0,

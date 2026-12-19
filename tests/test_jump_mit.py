@@ -110,10 +110,9 @@ def simulation(monkeypatch):
     return j, robot, tick
 
 
-def test_sustained_shell_contact_ends_episode(simulation, monkeypatch):
+def test_first_shell_contact_ends_episode(simulation, monkeypatch):
     j, robot, tick = simulation
-    j.body_contact_limit = 0.1
-    j.body_contact_time = torch.zeros(1)
+    j.fall_on_body_contact = True
     from steadybot.training.mjlab_pipeline import universal
     j.shell_id = 0
     j.shell_corners = torch.zeros(8, 3)
@@ -126,20 +125,17 @@ def test_sustained_shell_contact_ends_episode(simulation, monkeypatch):
         scenario_runtime, "contact_count",
         lambda env, parts, objects: shell if parts == ("base_collision",) else torch.ones(1),
     )
-    tick(4)
-    assert not j.fall.item()
     shell.zero_()
-    tick(1)
     floor[:, 0] = 0.073
-    tick(6)
-    assert not j.fall.item()  # proximity alone cannot start the timer
+    tick(1)
+    assert not j.fall.item()
     shell.fill_(1)
     tick(1)
-    shell.zero_()
-    tick(3)
-    assert not j.fall.item()
-    tick(1)
     assert j.fall.item() and j.terms["failure"].item() < 0
+    shell.zero_()
+    floor[:, 0] = 0.076
+    tick(1)
+    assert j.fall.item()
 
 
 def test_repeat_after_stable_landing(simulation):
