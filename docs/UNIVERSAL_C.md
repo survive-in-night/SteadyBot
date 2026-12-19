@@ -54,6 +54,8 @@ Spatial rows are queries and columns are sources. Blue indicates a smaller weigh
 
 Temporal strips average the eight physical tokens. They start at the present and run back in time. Orange bars represent compressed history. The scale above each strip is its vertical maximum. Pass 4 keeps the heads separate because their time grids differ. Maps refresh at up to 5 Hz. Attention weights describe routing inside the network and cannot establish how much an input caused an action.
 
+**Learned Attention Pooling** shows how individual steps form each memory slot before the temporal heads read it. Use **Pooling source** to select a physical group or the mean across all eight. Changing the query head leaves these shared weights unchanged. Each complete interval sums to 100%. The 32 bars show total weight in consecutive bins (20, 60, 80 or 160 ms per bar). Orange is at or above the uniform baseline and blue is below it. Hover for the time range and weight. Peak and entropy use individual 20 ms samples. Incomplete intervals show collection progress.
+
 ### Export and wheel tuning
 
 ```powershell

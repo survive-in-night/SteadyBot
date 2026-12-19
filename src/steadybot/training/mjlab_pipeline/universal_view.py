@@ -64,7 +64,54 @@ def _time(label, weights, stride, summaries):
     return "".join(out) + "</svg>"
 
 
-def attention_panel(frame, index, head=0):
+POOL_GROUPS = ("All tokens", *NAMES)
+
+
+def pooling_panel(frame, index, source):
+    if "pool_weights" not in frame:
+        return ""
+    weights = frame["pool_weights"][index]
+    age = int(frame["pool_age"][index])
+    values = weights.mean(0) if source == 0 else weights[source - 1]
+    out = [
+        f"<hr><b>Learned Attention Pooling · {POOL_GROUPS[source]}</b><br>",
+        f"History {age / 50:.2f} s · shared across heads<br>",
+        "Recent → older · 100% per interval<br>",
+        "Dashed line = uniform · hover for details<br>",
+    ]
+    for i, (start, end) in enumerate(((0, 32), (32, 128), (128, 256), (256, 512)), 1):
+        out.append(f"<br><b>M{i} · {start/50:.2f}–{end/50:.2f} s</b> ")
+        if age < end:
+            out.append(f"· collecting {max(0, age-start)}/{end-start}<br>")
+            continue
+        row = values[start:end].astype(np.float64)
+        if not np.isfinite(row).all() or row.sum() <= 0:
+            out.append("· unavailable<br>")
+            continue
+        peak = int(row.argmax())
+        # Equal-duration bins within each strip. Entropy and peak use raw steps.
+        bins = row.reshape(32, -1)
+        mass = bins.sum(1)
+        scale = max(2 / len(bins), mass.max())
+        out.append(f"· {entropy_bits(row):.2f}/{np.log2(len(row)):.2f} bits<br>")
+        if np.ptp(row) < 1e-8:
+            out.append(f"Uniform · {row[0]:.3%} per step")
+        else:
+            out.append(f"Peak {row[peak]:.3%} · {(start+peak+1)/50:.2f} s ago")
+        out.append(f' · {bins.shape[1]*20} ms/bar<svg width="100%" viewBox="0 0 320 44">')
+        for k, total in enumerate(mass):
+            first = start + k * bins.shape[1] + 1
+            last = first + bins.shape[1] - 1
+            height = 40 * total / scale
+            color = "#d97706" if total >= 1/32 else "#1687ac"
+            title = f"{first/50:.2f}–{last/50:.2f} s ago · {total:.3%}"
+            out.append(f'<rect x="{k*10}" y="{42-height:.2f}" width="9" height="{height:.2f}" fill="{color}"><title>{title}</title></rect>')
+        y = 42 - 40 / (32 * scale)
+        out.append(f'<path d="M0 {y:.2f} H320" stroke="currentColor" stroke-dasharray="3 3" pointer-events="none"/></svg>')
+    return "".join(out)
+
+
+def attention_panel(frame, index, head=0, source=0):
     """Head zero selects the mean. Older recordings only contain this mean."""
     maps = frame["spatial"][index]
     temporal = frame["temporal"][index]
@@ -95,7 +142,7 @@ def attention_panel(frame, index, head=0):
     for k, (size, stride) in enumerate(((13, 1), (21, 1), (21, 4), (21, 8)), 1):
         if not head or k == head:
             out.append(_time(f"H{k} · {size-5} × {stride} steps", temporal[k, :size], stride, True))
-    return "".join(out)
+    return "".join(out) + pooling_panel(frame, index, source)
 
 
 def dashboard(frame, i):

@@ -213,10 +213,13 @@ class Universal(SpatialPursuitTransformer):
                     state_dict[f"{prefix}scales.{i}.{name}"] = getattr(window, name)
         return super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
-    def weighted(self, kv):
+    def pool_logits(self, kv):
         # Bounded logits allow rolling softmax without storing a running maximum.
         score = (kv[..., :4] * self.pool["query"]).sum(-1, keepdim=True) * .5
-        w = (3 * torch.tanh(score / 3)).exp()
+        return 3 * torch.tanh(score / 3)
+
+    def weighted(self, kv):
+        w = self.pool_logits(kv).exp()
         return torch.cat((kv * w, w), -1)
 
     @staticmethod
@@ -322,6 +325,11 @@ class Universal(SpatialPursuitTransformer):
                 a[0].detach() for a in (spatial, local, cross, *(a for _, a in heads))
             )
         departing = long.index_select(0, (self.cursor - self.edges) % HISTORY).float()
+        if self.diagnostics:
+            # The live bridge samples after the write and potentially a reset.
+            # Retain the evicted keys and pre-action age for the same query.
+            self.pool_oldest = departing[-1, ..., :4].clone()
+            self.pool_age = age[0].clone()
         rounded = kv.to(long.dtype)
         stats = self.weighted(torch.cat((rounded.float(), departing)))
         self.sums.add_(stats[:-1] - stats[1:])
@@ -370,6 +378,22 @@ class Universal(SpatialPursuitTransformer):
             self.distribution.update(out)
             return self.distribution.sample()
         return self.distribution.deterministic_output(out)
+
+    @torch.no_grad()
+    def pool_snapshot(self, ids):
+        """Per-token softmax, newest first. Only gather the displayed robots."""
+        lags = torch.arange(1, HISTORY, device=ids.device)
+        rows = (self.cursor - 1 - lags) % HISTORY
+        keys = self._memory[16:-1].view(HISTORY, -1, 8, 8)
+        prior = keys[rows[:, None], ids[None, :], :, :4].float()
+        keys = torch.cat((prior, self.pool_oldest[ids][None]))
+        logits = self.pool_logits(keys).squeeze(-1).permute(1, 2, 0)
+        age = self.pool_age[ids]
+        parts = [
+            logits[..., start:end].softmax(-1) * (age >= end)[:, None, None]
+            for start, end in zip((0, *EDGES), EDGES)
+        ]
+        return torch.cat(parts, -1), age
 
     def replay_worlds(self, obs, state, dones):
         z, _, _ = self.sequence(

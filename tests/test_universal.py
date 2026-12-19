@@ -1178,3 +1178,38 @@ def test_learned_pool():
     assert a.pool["query"].grad.abs().sum() > 0
     assert (age == 512).all()
     assert a.scales[0].ends.tolist() == [32, 128, 256, 512]
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+@torch.inference_mode()
+def test_pool_snapshot_matches_pre_action_history(device):
+    from steadybot.training.mjlab_pipeline.universal_view import pooling_panel
+    actor = model().to(device)
+    actor.diagnostics = True
+    actor.cache_backend = "graph"
+    actor.pool["query"].normal_(std=.7)
+    obs = torch.randn(3, 60, device=device)
+    state = actor.empty_state(obs, 3).normal_()
+    state[-1, :, 0] = obs.new_tensor([31, 0, 512])
+    actor.reset(hidden_state=state)
+    ids = torch.tensor([2, 0], device=device)
+    for step in range(3):
+        before = actor.get_hidden_state()[16:-1, ids].reshape(512, 2, 8, 8).float().flip(0)
+        actor({"actor": obs})
+        weights, age = actor.pool_snapshot(ids)
+        assert age.tolist() == [512, 31 + step]
+        for lo, hi in ((0, 32), (32, 128), (128, 256), (256, 512)):
+            kv = before[lo:hi]
+            part = weights[..., lo:hi].permute(2, 0, 1)
+            expected = actor.pooled(actor.weighted(kv).sum(0))
+            expected *= (age >= hi)[:, None, None]
+            torch.testing.assert_close((part[..., None] * kv).sum(0), expected)
+    actor.reset(torch.tensor([False, False, True], device=device))
+    actor({"actor": obs})
+    weights, age = actor.pool_snapshot(ids)
+    assert age[0] == 0 and not weights[0].any()
+    frame = dict(pool_weights=weights.cpu().numpy(), pool_age=age.cpu().numpy())
+    assert "collecting 0/32" in pooling_panel(frame, 0, 0)
+    panel = pooling_panel(frame, 1, 6)
+    assert "Wheels" in panel and "Peak" in panel and "collecting 2/96" in panel

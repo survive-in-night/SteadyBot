@@ -512,7 +512,13 @@ class LiveTrainingBridge:
                 fields["land_region"]=self.env.land_region[ids]
                 fields["universal_stats"]=jump.age.new_tensor([jump.skills.updates,jump.skills.windows,
                     *getattr(jump,"metrics",[0.,0.,0.,0.,1e-5]),torch.cuda.memory_reserved()/2**30])
-                att=getattr(getattr(self.env,"universal_actor",None),"attention",None)
+                actor = getattr(self.env, "universal_actor", None)
+                att = getattr(actor, "attention", None)
+                if hasattr(actor, "pool_age"):
+                    fields["pool_weights"], fields["pool_age"] = actor.pool_snapshot(ids)
+                else:
+                    fields["pool_weights"] = jump.age.new_zeros(len(ids), 8, 512)
+                    fields["pool_age"] = jump.age.new_zeros(len(ids))
                 fields.update(attention_snapshot(att, ids, jump.age))
             # One compact row per sampled world; global counts stay on device.
             stats = jump.total

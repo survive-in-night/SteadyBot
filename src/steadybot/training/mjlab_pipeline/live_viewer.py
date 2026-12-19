@@ -580,12 +580,17 @@ class ViserLiveViewer:
         self._attention_key = None
         self._next_attention = 0.0
         if "spatial" in session["fields"]:
-            from .universal_view import HEADS
+            from .universal_view import HEADS, POOL_GROUPS
             options = HEADS if "local_heads" in session["fields"] else HEADS[:1]
             with self.server.gui.add_folder("Attention"):
                 self.attention_head = self.server.gui.add_dropdown(
                     "Query head", options=options, initial_value=options[0]
                 )
+                if "pool_weights" in session["fields"]:
+                    self.pool_group = self.server.gui.add_dropdown(
+                        "Pooling source", options=POOL_GROUPS, initial_value=POOL_GROUPS[0]
+                    )
+                    self.pool_group.on_update(self._head_changed)
                 self.freeze_attention = self.server.gui.add_checkbox(
                     "Freeze attention", initial_value=False
                 )
@@ -698,10 +703,12 @@ class ViserLiveViewer:
             # while the rest of the viewer continues receiving live frames.
             self._attention_sample = {
                 name: frame[name][selected:selected + 1].copy()
-                for name in ("env_ids", "spatial", "local_heads", "temporal")
+                for name in ("env_ids", "spatial", "local_heads", "temporal", "pool_weights", "pool_age")
                 if name in frame
             }
-        self.attention_html.content = attention_panel(self._attention_sample, 0, head)
+        group = getattr(self, "pool_group", None)
+        source = group.options.index(group.value) if group is not None else 0
+        self.attention_html.content = attention_panel(self._attention_sample, 0, head, source)
 
     def _view_changed(self, _) -> None:
         self._dirty = True
