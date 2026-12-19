@@ -39,7 +39,7 @@ def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy",
     for side in ("left", "right"):
         if dual and wheel_limit_nm is not None:
             spec.actuator(side + "_wheel_motor").ctrlrange[:] = (-wheel_limit_nm, wheel_limit_nm)
-        # MJCF uses degrees. The lower link starts at -100° relative to the thigh.
+        # MJCF uses degrees. The lower link starts at -100В° relative to the thigh.
         spec.joint(side + "_knee_joint").range[1] = knee_max_deg
         spec.body(side + "_hip_roll_carrier").pos[2] = 0.05
         if dual and geometry == "offset_v2":
@@ -301,6 +301,9 @@ class Jump:
         self.keys = reward_keys(cfg)
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
+        self.body_contact_limit = cfg.get("universal", {}).get("body_contact_fall_s", 0.0)
+        if self.body_contact_limit:
+            self.buffers.append("body_contact_time")
         self.forward_cfg = cfg.get("universal", {}).get("forward_pitch")
         self.tilt_curve = cfg.get("universal", {}).get("tilt_credit")
         if self.tilt_curve:
@@ -578,6 +581,11 @@ class Jump:
         clear = ~(self.left | self.right) & (gap > 0.002).all(1)
         gravity = d.projected_gravity_b
         fall = (gravity[:, 2] > -0.55) | (self.actual < 0.087)
+        if self.body_contact_limit:
+            # An uphill corner can support the robot while the base origin is still high.
+            touching = contact_count(env, ("base_collision",), ("floor",)) > 0
+            self.body_contact_time.add_(dt).masked_fill_(~touching, 0.0)
+            fall |= self.body_contact_time >= self.body_contact_limit - 1e-6
         upright = gravity[:, 2] < -0.94
         still = both & upright & (self.vz.abs() < 0.18)
         self.stable = torch.where(still, self.stable + dt, 0.0)

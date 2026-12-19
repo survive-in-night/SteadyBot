@@ -110,6 +110,27 @@ def simulation(monkeypatch):
     return j, robot, tick
 
 
+def test_sustained_shell_contact_ends_episode(simulation, monkeypatch):
+    j, robot, tick = simulation
+    j.body_contact_limit = 0.1
+    j.body_contact_time = torch.zeros(1)
+    j.xyz[:, 2] = 0.2
+    shell = torch.ones(1)
+    monkeypatch.setattr(
+        scenario_runtime, "contact_count",
+        lambda env, parts, objects: shell if parts == ("base_collision",) else torch.ones(1),
+    )
+    tick(4)
+    assert not j.fall.item()
+    shell.zero_()
+    tick(1)
+    shell.fill_(1)
+    tick(4)
+    assert not j.fall.item()
+    tick(1)
+    assert j.fall.item() and j.terms["failure"].item() < 0
+
+
 def test_repeat_after_stable_landing(simulation):
     j, robot, tick = simulation
     tick(40)
