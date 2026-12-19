@@ -31,7 +31,7 @@ def stance_angles(link_m, height):
 
 
 def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy",
-                  knee_max_deg=26, wheel_limit_nm=None):
+                  knee_max_deg=26, wheel_limit_nm=None, base_mass_kg=None):
     from .robot import get_steadybot_spec
 
     from .robot import universal_spec
@@ -55,6 +55,11 @@ def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy",
             spec.body(side + "_wheel").pos[2] = -link_m
     if normal_height is None:
         normal_height = {0.1: 0.15356, 0.12: 0.17927, 0.14: 0.200}[link_m]
+    if base_mass_kg is not None:
+        # Keep the original mass distribution and centre of gravity.
+        base = spec.body("base")
+        base.inertia[:] *= base_mass_kg / base.mass
+        base.mass = base_mass_kg
     spec.body("base").pos[2] = normal_height
     return spec
 
@@ -149,6 +154,7 @@ def configure(cfg, agent):
         centered_spec, params.get("link_m", 0.1), params["heights_m"][1], dual="universal" in params,
         geometry=params.get("universal", {}).get("geometry", "legacy"),
         knee_max_deg=params.get("universal", {}).get("knee_max_deg", 26),
+        base_mass_kg=params.get("universal", {}).get("base_mass_kg"),
         wheel_limit_nm=wheel_limit if "universal" in params else None,
     )
     robot.init_state.pos = (0.0, 0.0, params["heights_m"][1])

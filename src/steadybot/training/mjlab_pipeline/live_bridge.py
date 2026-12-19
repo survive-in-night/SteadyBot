@@ -29,6 +29,17 @@ _HEADER = struct.Struct("<8sQQdQ")
 _MAGIC = b"STBTLIVE"
 
 
+def stage_fields(env, jump):
+    from .map_spawn import warming_up
+    # Keep the shared-memory field names and sizes fixed across stages.
+    fields = {jump.skills.focus: jump.age.new_ones(1)}
+    if jump.skills.focus == "reach_terrain":
+        fields["stand_warmup"] = jump.age.new_full(
+            (1,), float(warming_up(env, jump.cfg["universal"]))
+        )
+    return fields
+
+
 def attention_snapshot(att, ids, reference):
     """Select displayed worlds before reducing. Keep all four query heads."""
     if att is None:
@@ -482,9 +493,7 @@ class LiveTrainingBridge:
                         jump.slope_cos[ids], jump.tilt_cosine[ids], -jump.slope_cost[ids] * self.env.step_dt
                     ), 1)
                 if jump.skills.focus:
-                    from .map_spawn import warming_up
-                    key = "stand_warmup" if warming_up(self.env, jump.cfg["universal"]) else jump.skills.focus
-                    fields[key] = jump.age.new_ones(1)
+                    fields.update(stage_fields(self.env, jump))
                     if jump.skills.focus in ("reach_flat", "reach_terrain", "jump_mix"):
                         fields["reach_credit"] = torch.stack((
                             jump.mix.hold_bonus[ids] * self.env.step_dt, jump.mix.reset_cost[ids]

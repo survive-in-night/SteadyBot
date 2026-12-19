@@ -1213,3 +1213,32 @@ def test_pool_snapshot_matches_pre_action_history(device):
     assert "collecting 0/32" in pooling_panel(frame, 0, 0)
     panel = pooling_panel(frame, 1, 6)
     assert "Wheels" in panel and "Peak" in panel and "collecting 2/96" in panel
+
+
+def test_stand_to_reach_snapshot_layout():
+    from types import SimpleNamespace
+    from steadybot.training.mjlab_pipeline.live_bridge import stage_fields
+    from steadybot.training.mjlab_pipeline.live_viewer import _reach_label
+    env = SimpleNamespace(ppo_updates=149)
+    jump = SimpleNamespace(skills=SimpleNamespace(focus="reach_terrain"), age=torch.zeros(2),
+                           cfg={"universal": {"map_spawn": {"stand_updates": 150}}})
+    before = stage_fields(env, jump)
+    env.ppo_updates = 150
+    after = stage_fields(env, jump)
+    assert _reach_label(before) == "Stand · flat"
+    assert _reach_label(after) == "ReachPoint · mountains"
+    assert before.keys() == after.keys()
+    for key in before:
+        assert before[key].shape == after[key].shape and before[key].dtype == after[key].dtype
+
+
+def test_universal_body_mass():
+    import json
+    import numpy as np
+    for name in ("reach_terrain", "jump_mix"):
+        profile = json.loads(Path(f"modes/universal_c/{name}.json").read_text())["jump"]["universal"]
+        m = centered_spec(.14, .2, True, profile["geometry"], base_mass_kg=profile["base_mass_kg"]).compile()
+        base = m.body("base")
+        assert base.mass[0] == pytest.approx(2.5)
+        assert base.subtreemass[0] == pytest.approx(3.040002)
+        np.testing.assert_allclose(base.inertia, np.array([.010, .015, .018]) * 2.5 / 1.05)

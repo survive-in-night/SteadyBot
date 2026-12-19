@@ -173,6 +173,9 @@ def dashboard(frame, i):
             held = f"{rate:.1%}" if rate >= 0 else "pending"
             scores = (f"New starts {low:g}–{high:g} m · ±{angle:g}° · "
                       f"Approach EMA {mastery:.1%} · 2 s hold {held}")
+    if "stand_warmup" in frame and frame["stand_warmup"][0]:
+        stage = "Stand · flat"
+        scores = "Balance · Z = 0.2"
     if "jump_follow" in frame:
         stage = f"Jump + FollowPoint · update {int(updates)}"
         scores = "Stand gate disabled"
