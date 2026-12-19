@@ -16,7 +16,7 @@ import torch
 
 from mjlab.rl import MjlabOnPolicyRunner
 
-from .live_bridge import LiveTrainingBridge, LiveVecEnvProxy, LiveViewConfig
+from .live_bridge import ResilientLiveBridge, LiveVecEnvProxy, LiveViewConfig
 from steadybot.domain.motion import DEFAULT_MORPHOLOGY
 
 
@@ -30,11 +30,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if os.getenv("STEADYBOT_PHYSICS_PROFILE", "default") != "default":
             from .physics import configure_physics
             configure_physics(env.unwrapped.sim)
-        self.live_bridge: LiveTrainingBridge | None = None
+        self.live_bridge: ResilientLiveBridge | None = None
         live_cfg = LiveViewConfig.from_environment()
         is_primary = os.getenv("RANK", "0") == "0"
         if live_cfg.enabled and is_primary and log_dir is not None:
-            self.live_bridge = LiveTrainingBridge(env, log_dir, live_cfg)
+            self.live_bridge = ResilientLiveBridge(env, log_dir, live_cfg)
             env = LiveVecEnvProxy(env, self.live_bridge)
         # Per-world validation in SteadyBotPPO precedes normalization and losses.
         if train_cfg["algorithm"]["class_name"].endswith(("SteadyBotPPO", "ObjectivePPO")):

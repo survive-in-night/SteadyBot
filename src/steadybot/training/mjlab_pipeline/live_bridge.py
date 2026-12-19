@@ -226,6 +226,9 @@ class LiveTrainingBridge:
         self._event: torch.cuda.Event | None = None
         self._writer: DoubleBufferWriter | None = None
         self._viewer: subprocess.Popen | None = None
+        self._viewer_check = 0.
+        self._viewer_backoff = 1.
+        self._started_viewer = False
         self._closed = False
         self._stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
         self._copy_start = self._copy_end = None
@@ -737,14 +740,44 @@ class LiveTrainingBridge:
                                  (time.perf_counter() - self._copy_requested_at) * 1000.0)
         if self._writer is None:
             self._writer = DoubleBufferWriter(self.mapping_name, arrays)
+        # A schema change requires a fresh mapping. Never reinterpret old bytes
+        # in a connected viewer or reuse its name while it still has a handle.
+        if any(name not in arrays or list(arrays[name].shape) != spec["shape"]
+               or arrays[name].dtype.str != spec["dtype"]
+               for name, spec in self._writer.fields.items()):
+            if self._viewer is not None and self._viewer.poll() is None:
+                self._viewer.terminate()
+            self.mapping_name += f"-{time.monotonic_ns()}"
+            self._writer.close()
+            self._writer = None
+            self._writer = DoubleBufferWriter(self.mapping_name, arrays)
         sequence = self._writer.write(arrays, self.dropped)
         self._pending = None
         self._event = None
         if sequence == 1:
             self._write_session("running")
-            self._launch_viewer()
         elif sequence % max(1, self.config.fps) == 0:
             self._write_session("running")
+
+    def ensure_viewer(self):
+        now = time.monotonic()
+        if self._closed or self._writer is None or now < self._viewer_check:
+            return
+        self._viewer_check = now + 1.
+        if self._viewer is not None and self._viewer.poll() is None:
+            if now - self._viewer_started > 60:
+                self._viewer_backoff = 1.
+            return
+        if self._viewer is not None:
+            print(f"[STEADYBOT LIVE] Viewer exited ({self._viewer.returncode}), reconnecting", flush=True)
+            self._viewer = None
+        self._viewer_check = now + self._viewer_backoff
+        self._viewer_backoff = min(30., self._viewer_backoff * 2)
+        self._write_session("running")
+        if not self._session_blocked:
+            self._viewer_started = now
+            self._launch_viewer()
+            self._started_viewer = True
 
     def _launch_viewer(self) -> None:
         if os.getenv("RANK", "0") != "0":
@@ -758,7 +791,7 @@ class LiveTrainingBridge:
             "--backend",
             self.config.backend,
         ]
-        if self.config.auto_open:
+        if self.config.auto_open and not self._started_viewer:
             command.append("--open-browser")
         viewer_env = os.environ.copy()
         viewer_env["CUDA_VISIBLE_DEVICES"] = ""
@@ -822,6 +855,72 @@ class LiveTrainingBridge:
             self._writer.save(self.final_buffer_path)
             self._writer.close()
             self._write_session("fault" if fault else "finished", fault=fault)
+
+
+class ResilientLiveBridge:
+    """Contain optional telemetry failures without catching environment or PPO errors."""
+
+    def __init__(self, env, log_dir, config):
+        self.args = (env, log_dir, config)
+        self.bridge = None
+        self.retry_at = 0.
+        self.failures = 0
+        self.closed = False
+        self.training = (0, "rollout", 0.)
+        self.env_step_ms = self.ppo_update_ms = 0.
+        self._call("update_training", *self.training)
+
+    def _call(self, method, *args):
+        if self.closed or time.monotonic() < self.retry_at:
+            return
+        try:
+            if self.bridge is None:
+                self.bridge = LiveTrainingBridge(*self.args)
+                self.bridge.update_training(*self.training)
+            b = self.bridge
+            b.env_step_ms = self.env_step_ms
+            b.ppo_update_ms = self.ppo_update_ms
+            getattr(b, method)(*args)
+            if method == "after_step":
+                b.ensure_viewer()
+                self.failures = 0
+        except Exception as exc:
+            self.failures = min(6, self.failures + 1)
+            delay = min(30, 2 ** (self.failures - 1))
+            self.retry_at = time.monotonic() + delay
+            if self.bridge is not None:
+                # Do not retry a bad frame in a loop or reuse in-flight host buffers.
+                self.bridge._pending = self.bridge._event = None
+                self.bridge._staging = {}
+            print(f"[STEADYBOT LIVE] {method} failed: {exc!r}. Retrying in {delay}s", flush=True)
+
+    def after_step(self, rewards, dones):
+        self._call("after_step", rewards, dones)
+
+    def update_training(self, iteration, phase, fps=0.):
+        self.training = (iteration, phase, fps)
+        self._call("update_training", *self.training)
+
+    def set_evaluating(self, active):
+        self._call("set_evaluating", active)
+
+    def close(self, *, fault=None):
+        if self.closed:
+            return
+        self.closed = True
+        b = self.bridge
+        if b is None:
+            return
+        try:
+            b.close(fault=fault)
+        except Exception as exc:
+            print(f"[STEADYBOT LIVE] Final snapshot failed: {exc!r}", flush=True)
+            from contextlib import suppress
+            with suppress(Exception):
+                b._write_session("fault" if fault else "finished", fault=fault)
+            with suppress(Exception):
+                if b._writer is not None:
+                    b._writer.close()
 
 
 class LiveVecEnvProxy:
