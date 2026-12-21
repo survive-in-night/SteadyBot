@@ -492,6 +492,9 @@ class LiveTrainingBridge:
                     fields["oscillation"] = torch.cat((jump.oscillation[ids],
                         jump.smooth_scale[ids, None], jump.smooth_cost[ids, None] * self.env.step_dt), 1)
                 if jump.uphill_cfg:
+                    from .hardware import RADIUS
+                    load = .5 * jump.body_mass * 9.81 * RADIUS * jump.uphill_grade[ids].deg2rad().sin().relu()
+                    fields["climb_load"] = torch.stack((load, jump.mix.terrain.climb_delay[ids]), 1)
                     fields["uphill_balance"] = torch.stack((
                         jump.uphill_grade[ids], jump.pitch_extra[ids] + jump.forward_cfg["start_deg"],
                         jump.com_offset[ids] * 1000, jump.com_target[ids] * 1000,

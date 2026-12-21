@@ -1070,6 +1070,10 @@ class Jump:
                 last, older = self.command_history.unbind()
                 self.oscillation = (now - 2 * last + older).abs() * (self.age > 2.5 * dt)[:, None]
                 self.smooth_scale = oscillation_scale(self.tilt_cosine, self.pitch_rate, push, self.age, dt)
+                if self.uphill_cfg:
+                    terrain = self.mix.terrain
+                    urgency = (torch.maximum(terrain.climb_delay, terrain.rollback_time) / .3).clamp(0, 1)
+                    self.smooth_scale *= 1 - .8 * urgency * self.uphill_active
                 self.smooth_cost = (self.oscillation.square() * self.smooth_weights).mean(1) * self.smooth_scale
                 self.terms["effort"] -= self.smooth_cost
                 older.copy_(last)

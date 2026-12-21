@@ -11,6 +11,8 @@ from steadybot.training.mjlab_pipeline.wheel_residual import REACH, WheelGuide, 
 
 def fixture():
     cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
+    # Historical velocity-mode gains for the legacy controller tests.
+    cfg["universal"]["wheel_assist"].update(peak=.6, loss=.5)
     cfg["universal"]["wheel"] = {"limit_rad_s": 28., "kd": 15., "ki": 5.}
     xyz = torch.tensor([[0., 1., .2], [1., 0., .2], [0., 0., .2], [0., -1., .2]])
     j = NS(cfg=cfg, manual=False, xyz=xyz, task=torch.full((4,), REACH),
@@ -32,11 +34,11 @@ def test_torque_policy_retains_both_wheel_actions():
 
 
 def test_schedule():
-    cfg = fixture().cfg["universal"]["wheel_assist"]
+    cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]["universal"]["wheel_assist"]
     values = [ramp(cfg, i) for i in [0, 499, 500, 750, 1250, 1875, 2500, 3499]]
     assert values[:2] == [0, 0]
     assert 0 < values[2] < .01
-    assert values[3:] == pytest.approx([.6, .6, .3, 0, 0])
+    assert values[3:] == pytest.approx([.8, .8, .4, 0, 0])
     assert "wheel_assist" not in Path("modes/universal_c/jump_mix.json").read_text()
 
 
@@ -226,6 +228,7 @@ def test_feedback_yields_to_balance_and_braking():
     j = fixture()
     j.cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
     j.cfg["universal"]["wheel"] = {"limit_rad_s": 28., "kd": 15., "ki": 5.}
+    j.cfg["universal"]["wheel_assist"]["peak"] = .6
     w = WheelGuide(j)
     w.schedule(750)
     w.legs.tilt[0, 0] = .21
@@ -242,13 +245,15 @@ def test_feedback_yields_to_balance_and_braking():
 
 def test_direct_gravity_residual_is_common_bounded_and_training_only():
     j = fixture()
-    j.cfg["universal"]["wheel"] = {"mode": "torque"}
+    j.cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
     j.uphill_active = torch.ones(4, dtype=torch.bool)
     j.support = torch.ones(4, 2, dtype=torch.bool)
     j.uphill_grade = torch.tensor([0., 23., 23., 23.])
     j.body_mass = 3.04
     j.pitch_rate = j.yaw_rate = j.pitch_sine = torch.zeros(4)
-    j.mix = NS(distance=torch.tensor([2., 2., .55, 2.]), terrain=NS(along=torch.zeros(4)))
+    j.mix = NS(distance=torch.tensor([2., 2., .55, 2.]), terrain=NS(along=torch.zeros(4),
+        slip_time=torch.zeros(4, 2), climb_delay=torch.zeros(4), rollback_time=torch.zeros(4)))
+    j.com_offset = torch.zeros(4)
     w = WheelGuide(j)
     raw = torch.zeros(4, 8)
     raw[:, 2] = .02
@@ -261,10 +266,22 @@ def test_direct_gravity_residual_is_common_bounded_and_training_only():
         assert delta[1, 2].item() == pytest.approx(delta[1, 6].item())
         from steadybot.training.mjlab_pipeline.wheel_residual import RADIUS
         load = .5 * j.body_mass * 9.81 * RADIUS * j.uphill_grade[1].deg2rad().sin().item()
-        needed = min(.12, 1.15 * load / 4.8 - .01)
+        needed = 1.15 * load / 4.8 + .045 - .01
         assert delta[1, 2].item() == pytest.approx(0 if off else needed * ramp(w.cfg, step))
     w.schedule(850)
+    j.mix.terrain.rollback_time[1] = .8
+    def assist():
+        action = raw.clone()
+        w.apply(j, action, False)
+        assert action.abs().max() <= 1
+        return (action - raw)[1, 2].item()
+    j.com_offset[1] = -.01
+    preparing = assist()
+    j.com_offset[1] = .010
+    climbing = assist()
+    j.mix.terrain.slip_time[1, 0] = .15
+    assert 0 < assist() < preparing < climbing
     j.support[1, 0] = False
     action = raw.clone()
     w.apply(j, action, False)
-    torch.testing.assert_close(action, raw)
+    torch.testing.assert_close(action[:, 2::4], raw[:, 2::4])

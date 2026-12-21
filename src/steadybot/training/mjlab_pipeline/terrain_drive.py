@@ -34,10 +34,11 @@ class TerrainDrive:
         self.rollback_time = zero.clone()
         self.rollback_cost = zero.clone()
         self.along = zero.clone()
+        self.climb_delay = zero.clone()
 
     def reset(self, ids):
         self.ready[ids] = False
-        for timer in (self.stuck_time, self.rollback_time, self.rollback_cost, self.along, self.slip_time):
+        for timer in (self.stuck_time, self.rollback_time, self.rollback_cost, self.along, self.climb_delay, self.slip_time):
             timer[ids] = 0
 
     def step(
@@ -83,6 +84,11 @@ class TerrainDrive:
             contact & trying[:, None] & (excess > 0), self.slip_time + dt, 0.0
         )
         slip = (excess.clamp_max(1) * (self.slip_time > cfg["slip_s"])).amax(1)
+        if grade is not None:
+            # Accumulate only while slow and failing to accelerate. Decay on recovery.
+            blocked = enabled & (grade > 0) & (along < .20) & (along - self.along < .5 * dt)
+            self.climb_delay = torch.where(valid & enabled & (grade > 0),
+                (self.climb_delay + torch.where(blocked, dt, -2 * dt)).clamp(0, .8), 0.)
         self.along = torch.where(valid, along, 0.)
         stopped = along.abs() < .05
         self.stuck_time = torch.where(

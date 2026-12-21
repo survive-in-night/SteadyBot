@@ -190,7 +190,7 @@
       },
       "wheel_assist": {
         "start": 500, "full": 750, "fade": 1250, "off": 2500,
-        "peak": 0.6, "loss": 0.5,
+        "peak": 0.8, "loss": 0.85,
         "turn": 1.0, "drive": 0.6, "brake": 0.8,
         "boost": {"full": 650, "forward": 0.60, "steering": 0.80,
                   "max_added_rad_s": 8.0, "tilt_rad": 0.20, "rate_rad_s": 1.5},
@@ -246,8 +246,8 @@
         "hold_progress": 1.2
       },
       "uphill_balance": {
-        "weight": 1.5, "penalty": 0.6, "width_m": 0.012,
-        "lead_m": 0.004, "progress_m_s": 0.15
+        "weight": 2.4, "penalty": 0.9, "width_m": 0.012,
+        "lead_m": 0.010, "progress_m_s": 0.15
       },
       "terrain_drive": {
         "uphill_speed": 8.0,

@@ -21,6 +21,7 @@ class WheelGuide:
     def __init__(self, j):
         u = j.cfg["universal"]
         self.cfg = u["wheel_assist"]
+        self.climb_cfg = u.get("climb_assist")
         self.direct = u["wheel"].get("mode") == "torque"
         self.limit = u["wheel"].get("limit_rad_s")
         self.track = HALF_TRACKS[u["geometry"]]
@@ -107,14 +108,26 @@ class WheelGuide:
                            & (not (off or j.manual)))
                 load = .5 * j.body_mass * 9.81 * RADIUS * j.uphill_grade.deg2rad().sin().relu()
                 common = self.policy.mean(1)
-                deficit = (1.15 * load / TORQUE[2] - common).clamp_min(0)
-                room = (1 - self.policy.amax(1)).clamp_min(0)
-                # Retain authority to brake or catch a backward fall.
+                terrain = j.mix.terrain
+                need = (1 - terrain.along / .5).clamp(0, 1)
+                grade = (j.uphill_grade / 12).clamp(0, 1)
+                slip = (terrain.slip_time.amax(1) / .12).clamp(0, 1)
                 stable = (1 - j.pitch_rate.abs() / 1.5).clamp(0, 1)
-                need = (1 - j.mix.terrain.along / .5).clamp(0, 1)
-                stable *= (1 + j.pitch_sine / .12).clamp(0, 1)
-                self.strength.copy_(self.scale[0] * enabled * stable * need * (deficit > 0))
-                change = torch.minimum(deficit, room).clamp_max(.12)
+                stable *= (1 - j.pitch_sine.abs() / .22).clamp(0, 1)
+                ready = ((j.com_offset + .005) / .015).clamp(0, 1)
+                if self.legs is not None and self.climb_cfg:
+                    from .climb_assist import shape_climb_legs
+                    activity = enabled * grade * need * stable
+                    shape_climb_legs(self.legs, activity, activity * (1 - ready), self.climb_cfg)
+                delay = torch.maximum(terrain.climb_delay, terrain.rollback_time)
+                boost = ((delay - .08) / .72).clamp(0, 1) * ready
+                # Add a small launch reserve, then ramp up only after weight transfer.
+                base = 1.15 * load / TORQUE[2]
+                goal = base + grade * (.045 + .85 * boost)
+                goal = torch.lerp(goal, .8 * base, slip)
+                room = (1 - self.policy.amax(1)).clamp_min(0)
+                change = torch.minimum((goal - common).relu(), room)
+                self.strength.copy_(self.scale[0] * enabled * stable * need * (change > 0))
                 self.teacher.copy_(self.policy + change[:, None])
                 self.final.copy_(self.policy + (change * self.strength)[:, None])
                 action[:, 2::4].copy_(self.final)

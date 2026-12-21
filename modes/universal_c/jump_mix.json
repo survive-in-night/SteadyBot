@@ -220,8 +220,8 @@
         "hold_progress": 1.2
       },
       "uphill_balance": {
-        "weight": 1.5, "penalty": 0.6, "width_m": 0.012,
-        "lead_m": 0.004, "progress_m_s": 0.15
+        "weight": 2.4, "penalty": 0.9, "width_m": 0.012,
+        "lead_m": 0.010, "progress_m_s": 0.15
       },
       "terrain_drive": {
         "uphill_speed": 8.0,

@@ -1043,6 +1043,14 @@ class ViserLiveViewer:
                         f"Forward grade {grade:+.1f}° · Pitch threshold {threshold:.1f}°<br>"
                         f"COM vs support {offset:+.1f} mm · Target {target:+.1f} mm<br>"
                         f"COM reward/step {bonus:+.5f}</p>")
+        if "climb_load" in frame and "mit_delivered" in frame:
+            load, delay = frame["climb_load"][selected]
+            request = frame["mit_diag"][selected, 2::4, 2].mean()
+            actual = frame["mit_delivered"][selected, 2::4].mean()
+            signals += (f"<p><b>Uphill torque · signed mean per wheel</b><br>"
+                        f"Estimated gravity load {load:.3f} Nm · Slow climb {delay:.2f} s<br>"
+                        f"Requested {request:+.3f} · Delivered {actual:+.3f} Nm<br>"
+                        f"Delivered minus gravity {actual-load:+.3f} Nm</p>")
         if "climb_assist" in frame:
             load, prepare = frame["climb_assist"][selected]
             signals += (f"<p>Climb response {load:.0%} · Forward boost reduction {prepare:.0%}</p>")

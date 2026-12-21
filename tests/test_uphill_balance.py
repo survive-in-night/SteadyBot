@@ -34,7 +34,7 @@ def test_pitch_relief_retains_roll_and_hard_cutoff():
     on = torch.ones(8, dtype=torch.bool)
     grade = torch.tensor([0, 5, 10, 15, 20, -5, 15, 15.])
     extra = allowance(grade, on)
-    torch.testing.assert_close(extra, torch.tensor([0., 1., 3., 5., 5., 0., 5., 5.]))
+    torch.testing.assert_close(extra, torch.tensor([0., 1., 4., 7., 7., 0., 7., 7.]))
     assert not allowance(grade, ~on).any()
     pitch = torch.tensor([6., 6., 6., 6., 13., 6., 0., -6.]).deg2rad()
     roll = torch.tensor([0., 0., 0., 0., 0., 0., 7., 0.]).deg2rad()

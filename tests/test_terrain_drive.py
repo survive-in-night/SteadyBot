@@ -102,10 +102,13 @@ def test_uphill_rollback_grace_and_reset():
         assert back() == 0
     assert back() > 0
     assert d.stuck_time.item() == 0
+    assert d.climb_delay.item() > .2
     assert back(grade=0.) == 0
+    assert d.climb_delay.item() == 0
     for _ in range(40):
         back()
     assert d.rollback_cost.item() > 3.9
+    assert abs(d.climb_delay.item() - .8) < 1e-6
     assert back(active=False) == 0
     d.reset([0])
     assert back() == 0

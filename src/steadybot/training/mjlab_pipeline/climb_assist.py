@@ -45,20 +45,24 @@ class ClimbAssist:
         ready = (pitch / math.radians(cfg["pitch_deg"])).clamp(0, 1)
         self.prepare_weight.copy_(self.activity * (1 - ready))
 
-        # Shorten both legs symmetrically while preserving their differential.
-        # Negative hip correction follows the matched uphill stance trials.
-        knee = legs.teacher[:, 2:4]
-        q = knee * torch.where(knee < 0, legs.bounds[1, 2:4], legs.bounds[0, 2:4])
-        angle = math.radians(50) - q * .5
-        delta = (angle.cos() - self.activity[:, None] * cfg["shorten_m"] /
-                 (2 * legs.link)).clamp(-1, 1).acos() - angle
-        for sl, change in ((slice(0, 2), delta - self.prepare_weight[:, None] *
-                            math.radians(cfg["hip_deg"])), (slice(2, 4), -2 * delta)):
-            original = legs.teacher[:, sl]
-            pos, neg = legs.bounds[:, sl]
-            ref = original * torch.where(original < 0, neg, pos) + change
-            adjusted = (ref / torch.where(ref < 0, neg, pos)).clamp(-1, 1)
-            original.copy_(torch.where(self.activity[:, None] > 0, adjusted, original))
+        shape_climb_legs(legs, self.activity, self.prepare_weight, cfg)
 
         # Reduce the common velocity only. Never force reverse or cancel steering.
         return speed * (1 - .85 * self.prepare_weight)
+
+
+def shape_climb_legs(legs, activity, prepare, cfg):
+    # Shorten both legs symmetrically while preserving their differential.
+    # Negative hip correction follows the matched uphill stance trials.
+    knee = legs.teacher[:, 2:4]
+    q = knee * torch.where(knee < 0, legs.bounds[1, 2:4], legs.bounds[0, 2:4])
+    angle = math.radians(50) - q * .5
+    delta = (angle.cos() - activity[:, None] * cfg["shorten_m"] /
+             (2 * legs.link)).clamp(-1, 1).acos() - angle
+    for sl, change in ((slice(0, 2), delta - prepare[:, None] *
+                        math.radians(cfg["hip_deg"])), (slice(2, 4), -2 * delta)):
+        original = legs.teacher[:, sl]
+        pos, neg = legs.bounds[:, sl]
+        ref = original * torch.where(original < 0, neg, pos) + change
+        adjusted = (ref / torch.where(ref < 0, neg, pos)).clamp(-1, 1)
+        original.copy_(torch.where(activity[:, None] > 0, adjusted, original))

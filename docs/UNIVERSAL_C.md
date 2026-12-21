@@ -623,3 +623,18 @@ The first two steps after reset are exempt. Large tilt or rapid pitch
 reduces the multiplier to 15%, and takeoff uses 10%. Viser shows absolute
 second differences for each side, the multiplier and the step cost.
 These signals measure command changes, not physical vibration.
+
+### Uphill torque assistance
+
+Terrain ReachPoint uses a training-only common torque correction. It preserves
+steering and reserves one in four worlds for unassisted trials. Peak mixing
+is 0.8, wheel imitation weight 0.85. Assistance fades from update 1250 to
+2500. The leg reference shortens the legs and shifts the hips during uphill
+preparation. Additional torque ramps over 0.08–0.80 s of slow acceleration
+or rollback, gated by forward COM transfer. Slip reduces the added torque.
+The actor still controls signed torque directly at inference.
+
+Both mountain ReachPoint and Jump Mix allow up to 7 extra degrees of
+forward pitch below the hard cutoff and target up to 10 mm of COM lead
+during acceleration. Viser compares signed wheel mean torque against
+m g r sin(grade) / 2. This static estimate excludes losses and acceleration.

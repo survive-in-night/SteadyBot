@@ -17,8 +17,8 @@ def support_geometry(wheels, axes, gradient, com, forward):
 
 
 def allowance(grade, enabled):
-    # Interpolate 0, 5, 10, 15 degrees of uphill grade to 0, 1, 3, 5 extra degrees.
-    return (grade.clamp(0, 5) * .2 + (grade - 5).clamp(0, 10) * .4) * enabled
+    # Interpolate 0, 5, 10, 15 degrees of uphill grade to 0, 1, 4, 7 extra degrees.
+    return (grade.clamp(0, 5) * .2 + (grade - 5).clamp(0, 10) * .6) * enabled
 
 
 def adjusted_tilt(gravity, extra, start, cutoff):
