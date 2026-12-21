@@ -1312,3 +1312,28 @@ def test_braking_distinguishes_orbit_from_approach_and_pivot(profile):
     assert lateral[0] == speed[0] and lateral[1] == 0
     assert cost[0] == cost[4] > cost[1] > 0
     assert cost[6] > 0 and not cost[[2, 3, 5, 7]].any()
+
+
+def test_sustained_orbit_requires_sideways_travel_without_progress():
+    from steadybot.training.mjlab_pipeline.jump_mix import orbit_feedback
+
+    # Both directions, pivot, straight approach, inward spiral, FollowPoint,
+    # already inside, distant motion and alternating balance corrections.
+    speed = torch.tensor([.75, -.75, 0., 0., .75, .75, .75, .75, 0.])
+    radius = torch.full_like(speed, .35)
+    reach = torch.arange(len(speed)) != 5
+    arc = closing = torch.zeros_like(speed)
+    for step in range(101):
+        t = .02 * step
+        angle = speed * t
+        angle[-1] = .005 * (-1)**step
+        r = torch.tensor([.53, .53, .53, .9-.2*t, .9-.2*t, .53, .30, 2., .53])
+        xy = r[:, None] * torch.stack((angle.cos(), angle.sin()), 1)
+        if step:
+            arc, closing, risk = orbit_feedback(prev, xy, -xy, r, radius, reach, .02, arc, closing)
+        prev = xy
+    assert (risk[:2] > .95).all()
+    assert not risk[2:].any()
+    assert closing[4] > .15
+    _, _, cleared = orbit_feedback(xy, xy, -xy, radius, radius, reach, .02, arc, closing)
+    assert not cleared.any()

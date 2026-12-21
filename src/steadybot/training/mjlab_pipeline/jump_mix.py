@@ -101,6 +101,21 @@ def turn_feedback(angle_deg, previous, best, yaw_rate, enabled, tilt, dt, cfg):
     return bearing, torch.minimum(best, bearing), 1 - relief, bonus, penalty
 
 
+def orbit_feedback(previous_xy, xy, error, distance, radius, reach, dt, arc, closing):
+    """Measure sustained rotation of the wheel midpoint around a fixed target."""
+    delta = (xy - previous_xy) / dt
+    tangent = (delta[:, 0] * error[:, 1] - delta[:, 1] * error[:, 0]) / distance.clamp_min(.05)
+    radial = ((error + xy - previous_xy).norm(dim=1) - distance) / dt
+    active = reach & (distance > radius) & (distance < 1.5)
+    # Signed averages cancel balancing oscillations and repeated in/out motion.
+    alpha = 1 - math.exp(-dt / .55)
+    arc = torch.lerp(arc, tangent.clamp(-2, 2), alpha) * active
+    closing = torch.lerp(closing, radial.clamp(-2, 2), alpha) * active
+    weight = ((1.5 - distance) / .5).clamp(0, 1)
+    severity = ((arc.abs() - .04) / .26).clamp(0, 1)
+    return arc, closing, weight * severity * (1 - closing / .10).clamp(0, 1)
+
+
 def braking_cost(distance, radius, speed, along, yaw, hold_speed, hold_yaw, cfg):
     """Rates for a stationary target. A pivot outside the zone remains free."""
     inside = distance <= radius
@@ -169,6 +184,8 @@ class Exercises:
         self.period = zero.clone()
         self.last_segment = j.ticks.clone()
         self.buffers = "distance best hold hold_bonus reset_cost near speed_hold tracked last_error next_change match heading_error last_along inside entered stopped route_phase".split()
+        self.orbit_weight = j.cfg.get("universal", {}).get("drive_shaping", {}).get("braking", {}).get("persistent_orbit", 0.)
+        self.buffers += ["orbit_arc", "orbit_closing", "orbit_risk", "orbit_cost"]
         self.buffers += ["brake_limit", "lateral_speed", "brake_cost", "best_hold", "hold_gap", "hold_pause", "last_break"]
         for key in self.buffers:
             setattr(self, key, zero.clone())
@@ -395,9 +412,14 @@ class Exercises:
             bounce = (local.abs() > EDGE) & follow[:, None]
             self.target -= 2 * local.sign() * (local.abs() - EDGE).relu() * bounce
             self.goal_velocity = torch.where(bounce, -self.goal_velocity, self.goal_velocity)
+        previous_xy = self.xy
         self.xy = env.sim.data.geom_xpos[:, j.wheels, :2].mean(1)
         error = self.target - self.xy
         self.distance = error.norm(dim=1)
+        if self.orbit_weight:
+            self.orbit_arc, self.orbit_closing, self.orbit_risk = orbit_feedback(
+                previous_xy, self.xy, error, self.distance, self.radius, reach,
+                env.step_dt, self.orbit_arc, self.orbit_closing)
         command = self.target_command(error, self.distance, d.heading_w, reach)
         j.xyz[:, :2] = torch.where(self.goal_task[:, None], command, j.xyz[:, :2])
         remaining = (j.interval - (j.ticks % j.interval)) * env.step_dt
@@ -478,7 +500,8 @@ class Exercises:
                         self.distance, self.radius, j.xy_speed, along, j.yaw_rate,
                         self.hold_speed, self.hold_yaw, braking)
                     self.brake_cost = cost * reach * ~fall
-                    reach_reward -= self.brake_cost
+                    self.orbit_cost = self.orbit_weight * self.orbit_risk * reach * ~fall
+                    reach_reward -= self.brake_cost + self.orbit_cost
                 fresh = self.hold > self.best_hold
                 rate = rate + shaping["hold_progress"] * fresh * (self.hold / 2.).clamp_max(1)
                 self.best_hold = torch.maximum(self.best_hold, self.hold)
@@ -646,6 +669,9 @@ class Exercises:
                 floor = floor * torch.where(ring, (closing / .1).clamp(0, 1), 1.)
             balance = ((1 - self.balance_floor) * balance
                        + floor * drive * both * self.tilt_credit).masked_fill(fall, 0.)
+        if self.orbit_weight:
+            # Remove passive driving credit only during an unproductive orbit.
+            balance = balance * (1 - self.orbit_risk)
         j.terms["height"] = (
             w["height"] * credit * stationary * h * self.tilt_credit * both
             + w["drive_height"] * h * balance * both

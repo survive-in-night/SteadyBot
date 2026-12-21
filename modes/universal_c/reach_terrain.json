@@ -242,7 +242,7 @@
         "uphill_relief": 0.4,
         "balance_decay": 0.5,
         "final_approach": 1.2,
-        "braking": {"entry_speed": 0.50, "overspeed": 2.0, "orbit": 2.0, "spin": 0.6},
+        "braking": {"entry_speed": 0.50, "overspeed": 2.0, "orbit": 2.0, "spin": 0.6, "persistent_orbit": 3.0},
         "hold_progress": 1.2
       },
       "uphill_balance": {

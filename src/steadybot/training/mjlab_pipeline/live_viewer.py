@@ -163,6 +163,10 @@ def _reach_conditions(frame, i):
             credit += (f"<br><b>{name} · {data[k]:.1%}</b> · {data[21+k]:.6f}<br>"
                        + " → ".join(pairs))
         credit += "</p>"
+    if "orbit_feedback" in frame and radius < distance < 1.5:
+        arc, closing, penalty = frame["orbit_feedback"][i]
+        credit += (f"<p>Orbit speed {abs(arc):.3f} m/s · Closing {closing:+.3f} m/s"
+                   f"<br>Orbit penalty/step {-penalty:+.5f}</p>")
     if "reach_braking" in frame and distance <= .7:
         limit, lateral, cost = frame["reach_braking"][i]
         cross = f" · Tangential speed {lateral:.3f} m/s" if distance > radius else ""
