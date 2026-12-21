@@ -111,7 +111,7 @@ def simulation(monkeypatch):
     return j, robot, tick
 
 
-def test_first_shell_contact_ends_episode(simulation, monkeypatch):
+def test_first_shell_or_leg_contact_ends_episode(simulation, monkeypatch):
     j, robot, tick = simulation
     j.fall_on_body_contact = True
     from steadybot.training.mjlab_pipeline import universal
@@ -122,14 +122,27 @@ def test_first_shell_contact_ends_episode(simulation, monkeypatch):
     monkeypatch.setattr(universal, "ground", lambda env, xy: floor)
     j.xyz[:, 2] = 0.2
     shell = torch.ones(1)
+    leg = torch.zeros(1)
+
+    def contacts(env, parts, objects):
+        if parts == ("base_collision",):
+            return shell
+        if "left_lower_link_geom" in parts:
+            return leg
+        return torch.ones(1)  # wheels
+
     monkeypatch.setattr(
         scenario_runtime, "contact_count",
-        lambda env, parts, objects: shell if parts == ("base_collision",) else torch.ones(1),
+        contacts,
     )
     shell.zero_()
     floor[:, 0] = 0.073
     tick(1)
     assert not j.fall.item()
+    leg.fill_(1)
+    tick(1)
+    assert j.fall.item() and j.terms["failure"].item() < 0
+    leg.zero_()
     shell.fill_(1)
     tick(1)
     assert j.fall.item() and j.terms["failure"].item() < 0

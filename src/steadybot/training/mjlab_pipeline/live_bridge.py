@@ -693,7 +693,7 @@ class LiveTrainingBridge:
         fields["fall"] = self.env.termination_manager.get_term("collapse")[ids].to(torch.uint8)
         jump = getattr(self.env, "jump", None)
         if getattr(jump, "fall_on_body_contact", False):
-            fields["fall_info"] = getattr(jump, "live_fall", fields["body_xpos"].new_zeros((len(ids), 6)))
+            fields["fall_info"] = getattr(jump, "live_fall", fields["body_xpos"].new_zeros((len(ids), 7)))
             fields["fall"] = fields["fall"] | fields["fall_info"][:, 0].to(torch.uint8)
         return {name: value.detach().contiguous() for name, value in fields.items()}
 

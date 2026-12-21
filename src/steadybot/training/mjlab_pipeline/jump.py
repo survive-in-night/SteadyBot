@@ -25,6 +25,14 @@ TERMS = (
 )
 
 
+def leg_ground_contact(env):
+    from .scenario_runtime import contact_count
+    return contact_count(env, (
+        "left_upper_link_geom", "left_lower_link_geom",
+        "right_upper_link_geom", "right_lower_link_geom",
+    ), ("floor",)) > 0
+
+
 def stance_angles(link_m, height):
     # Equal links, configured wheel radius and hip 50 mm above the base origin.
     hip = math.acos((height - HEIGHT_OFFSET) / (2 * link_m)) - math.radians(50)
@@ -618,12 +626,14 @@ class Jump:
             )
             terrain_z = ground(env, corners[..., :2]) + env.scene.env_origins[:, 2:3]
             clearance = (corners[..., 2] - terrain_z).amin(dim=1)
-            fall |= touching | (clearance <= 0)
+            # A folded knee can support the robot with every shell corner clear.
+            leg_contact = leg_ground_contact(env)
+            fall |= touching | leg_contact | (clearance <= 0)
             ids = getattr(env, "live_sample_ids", None)
             if ids is not None:
                 # Preserve the measured trigger before the world is reset.
                 self.live_fall = torch.stack((fall[ids], touching[ids], clearance[ids],
-                    self.actual[ids], -gravity[ids, 2], self.age[ids]), 1)
+                    self.actual[ids], -gravity[ids, 2], self.age[ids], leg_contact[ids]), 1)
         upright = gravity[:, 2] < -0.94
         still = both & upright & (self.vz.abs() < 0.18)
         self.stable = torch.where(still, self.stable + dt, 0.0)

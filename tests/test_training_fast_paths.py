@@ -91,3 +91,21 @@ def test_contact_tail_never_terminates_world_zero():
     assert contact_count(env).tolist() == [1, 1]
     data.nacon.zero_()
     assert contact_count(env).tolist() == [0, 0]
+
+
+def test_leg_ground_contact_excludes_wheels_self_contacts_and_stale_slots():
+    import re
+    from steadybot.training.mjlab_pipeline.jump import leg_ground_contact
+
+    names = ["left_upper_link_geom", "left_lower_link_geom",
+             "right_upper_link_geom", "right_lower_link_geom", "left_wheel_geom"]
+    robot = NS(indexing=NS(geom_ids=torch.arange(5)),
+               find_geoms=lambda expr: ([i for i, n in enumerate(names)
+                                         if re.fullmatch(expr[0], n)], []),
+               find_bodies=lambda expr: ([], []))
+    pairs = [[0, 5], [5, 1], [2, 5], [5, 3], [4, 5], [1, 2], [0, 5]]
+    contact = NS(geom=torch.tensor(pairs), worldid=torch.arange(7), dim=torch.full((7,), 3))
+    env = NS(sim=NS(data=NS(contact=contact, nacon=torch.tensor([6]))),
+             scene={"robot": robot}, steadybot_geom_name_map={"dsl_jump_floor": 5},
+             num_envs=7, device="cpu")
+    assert leg_ground_contact(env).tolist() == [True] * 4 + [False] * 3

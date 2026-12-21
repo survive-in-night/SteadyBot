@@ -487,8 +487,10 @@ def _body_scene(server, model, num_envs):
 
 
 def fall_description(info):
-    _, contact, clearance, height, cosine, age = info
+    _, contact, clearance, height, cosine, age, *extra = info
     causes = []
+    if extra and extra[0]:
+        causes.append("leg contact with ground")
     if contact:
         causes.append("body contact")
     if clearance <= 0:
