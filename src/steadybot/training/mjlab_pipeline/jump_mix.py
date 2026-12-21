@@ -101,6 +101,22 @@ def turn_feedback(angle_deg, previous, best, yaw_rate, enabled, tilt, dt, cfg):
     return bearing, torch.minimum(best, bearing), 1 - relief, bonus, penalty
 
 
+def braking_cost(distance, radius, speed, along, yaw, hold_speed, hold_yaw, cfg):
+    """Rates for a stationary target. A pivot outside the zone remains free."""
+    inside = distance <= radius
+    fraction = ((distance - radius) / (.7 - radius).clamp_min(1e-6)).clamp(0, 1)
+    limit = hold_speed + max(0., cfg["entry_speed"] - hold_speed) * fraction
+    excess = (speed - limit).clamp(0, 1)
+    # The XY command is zero inside, so along no longer defines a radial axis.
+    lateral = (speed.square() - along.square()).clamp_min(0).sqrt() * ~inside
+    orbit = (lateral - .05).clamp(0, 1)
+    turning = torch.where(inside, 1., (orbit / .25).clamp_max(1))
+    spin = (yaw.abs() - hold_yaw).clamp(0, 2) * turning
+    weight = ((.7 - distance) / .1).clamp(0, 1)
+    cost = weight * (cfg["overspeed"] * excess + cfg["orbit"] * orbit + cfg["spin"] * spin)
+    return limit, lateral, cost
+
+
 def final_approach_reward(distance, radius, progress, speed, yaw, stopped, dt, cfg, w):
     # Only new distance counts. Reversing over the same patch cannot farm progress.
     outside = (distance > radius) & (distance <= .7)
@@ -153,7 +169,7 @@ class Exercises:
         self.period = zero.clone()
         self.last_segment = j.ticks.clone()
         self.buffers = "distance best hold hold_bonus reset_cost near speed_hold tracked last_error next_change match heading_error last_along inside entered stopped route_phase".split()
-        self.buffers += ["best_hold", "hold_gap", "hold_pause", "last_break"]
+        self.buffers += ["brake_limit", "lateral_speed", "brake_cost", "best_hold", "hold_gap", "hold_pause", "last_break"]
         for key in self.buffers:
             setattr(self, key, zero.clone())
         self.forced = False
@@ -457,6 +473,12 @@ class Exercises:
                 )
                 rate = rate + u["hold_quality"] * (margins / 5)
             if shaping := u.get("drive_shaping"):
+                if braking := shaping.get("braking"):
+                    self.brake_limit, self.lateral_speed, cost = braking_cost(
+                        self.distance, self.radius, j.xy_speed, along, j.yaw_rate,
+                        self.hold_speed, self.hold_yaw, braking)
+                    self.brake_cost = cost * reach * ~fall
+                    reach_reward -= self.brake_cost
                 fresh = self.hold > self.best_hold
                 rate = rate + shaping["hold_progress"] * fresh * (self.hold / 2.).clamp_max(1)
                 self.best_hold = torch.maximum(self.best_hold, self.hold)

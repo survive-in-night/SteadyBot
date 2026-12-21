@@ -503,6 +503,10 @@ class LiveTrainingBridge:
                         fields["reach_credit"] = torch.stack((
                             jump.mix.hold_bonus[ids] * self.env.step_dt, jump.mix.reset_cost[ids]
                         ), 1)
+                        if jump.cfg["universal"].get("drive_shaping", {}).get("braking"):
+                            fields["reach_braking"] = torch.stack((
+                                jump.mix.brake_limit[ids], jump.mix.lateral_speed[ids],
+                                jump.mix.brake_cost[ids] * self.env.step_dt), 1)
                         fields["reach_limits"] = jump.age.new_tensor([
                             jump.mix.hold_speed, jump.mix.hold_yaw])
                         fields["reach_grace"] = torch.stack((

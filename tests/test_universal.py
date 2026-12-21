@@ -740,7 +740,10 @@ def test_reach_hold_quality_and_single_interruption():
     second = m.targets(j, .02, fall, settled, z)
     assert not m.reset_cost.any()
     assert ((second[0] - first[0]) * .02).item() == pytest.approx(1.6)
-    assert second[0].item() == pytest.approx(cfg["weights"]["zone"] + .1*cfg["universal"]["brake"])
+    # The streak penalty is one-shot. Excess yaw still incurs a continuous cost.
+    assert m.brake_cost[0].item() == pytest.approx(.006, abs=1e-7)
+    assert (second[0] + m.brake_cost[0]).item() == pytest.approx(
+        cfg["weights"]["zone"] + .1 * cfg["universal"]["brake"])
     assert ((second[2] - first[2]) * .02).item() == pytest.approx(1.6 + cfg["weights"]["exit"])
 
 
@@ -1290,3 +1293,22 @@ def test_shared_hardware_chassis_com_from_hip_midpoint():
         for side in ("left", "right"):
             assert model.body(side + "_wheel").pos[2] == pytest.approx(-LEGS["link_m"])
         assert model.body("base").mass[0] == pytest.approx(2.5)
+
+
+@pytest.mark.parametrize("profile", ["reach_terrain", "jump_mix"])
+def test_braking_distinguishes_orbit_from_approach_and_pivot(profile):
+    from steadybot.training.mjlab_pipeline.jump_mix import braking_cost
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+
+    cfg = load_scenario_program(Path(f"modes/universal_c/{profile}.json")).document
+    braking = cfg["jump"]["universal"]["drive_shaping"]["braking"]
+    distance = torch.tensor([.555] * 5 + [.3, .3, .71])
+    speed = torch.tensor([.651, .651, .30, 0., .651, .20, .20, .651])
+    along = torch.tensor([0., .651, .30, 0., 0., 0., 0., 0.])
+    yaw = torch.tensor([1.62, 0., 0., 1.62, -1.62, .4, 1.62, 1.62])
+    limit, lateral, cost = braking_cost(distance, distance * 0 + .35, speed, along,
+                                         yaw, .2, .4, braking)
+    assert .2 < limit[0] < .5 and limit[5] == .2
+    assert lateral[0] == speed[0] and lateral[1] == 0
+    assert cost[0] == cost[4] > cost[1] > 0
+    assert cost[6] > 0 and not cost[[2, 3, 5, 7]].any()

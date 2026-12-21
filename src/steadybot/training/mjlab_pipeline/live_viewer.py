@@ -163,6 +163,11 @@ def _reach_conditions(frame, i):
             credit += (f"<br><b>{name} · {data[k]:.1%}</b> · {data[21+k]:.6f}<br>"
                        + " → ".join(pairs))
         credit += "</p>"
+    if "reach_braking" in frame and distance <= .7:
+        limit, lateral, cost = frame["reach_braking"][i]
+        cross = f" · Tangential speed {lateral:.3f} m/s" if distance > radius else ""
+        credit += (f"<p>XY braking limit {limit:.3f} m/s{cross}"
+                   f"<br>Extra braking penalty/step {-cost:+.5f}</p>")
     if "reach_turn" in frame:
         turn, away, weight, yaw = frame["reach_turn"][i]
         state = ("Braking zone" if distance <= .7 else "Turning away" if away > 0

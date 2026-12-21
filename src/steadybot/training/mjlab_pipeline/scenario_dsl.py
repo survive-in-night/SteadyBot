@@ -297,6 +297,14 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             u=j["universal"]
             if isinstance(u, dict) and "drive_shaping" in u:
                 shaping = u["drive_shaping"]
+                if isinstance(shaping, dict) and "braking" in shaping:
+                    braking = shaping["braking"]
+                    if (not isinstance(braking, dict)
+                            or set(braking) != {"entry_speed", "overspeed", "orbit", "spin"}
+                            or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
+                                   for v in braking.values())):
+                        raise ScenarioValidationError("Invalid ReachPoint braking settings")
+                    shaping = {k: v for k, v in shaping.items() if k != "braking"}
                 if ("terrain_drive" not in u or not isinstance(shaping, dict)
                         or set(shaping) != {"linear_share", "uphill_relief", "balance_decay",
                                             "final_approach", "hold_progress"}
