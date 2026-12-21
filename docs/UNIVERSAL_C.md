@@ -156,7 +156,7 @@ commands are in radians and the manifest reports the limits in degrees.
 
 ## Mountain ReachPoint and mixed jumps
 
-The terrain run starts with 150 Stand updates on the flat center, with XYZ (0, 0, 0.2) and no pushes. Remaining Stand episodes end on the first step of update 150. ReachPoint uses forward targets through index 499. From index 500 random routes use all bearings while dedicated ascents remain straight ahead. The first 3,500 updates include Stand. Jump Mix begins at index 3500.
+The terrain run starts with 150 Stand updates on the flat center, with XYZ (0, 0, 0.2) and no pushes. Remaining Stand episodes end on the first step of update 150. ReachPoint starts on the flat central plateau with forward targets at indices 150–499 and all bearings at 500–749. From index 750 new episodes use the whole map, with 25% dedicated uphill starts. The pitch guard predicts falls in either direction. Ground movement rewards bringing the center of mass back over the axle, with extra credit for corrective wheel acceleration during supported recovery. The first 3,500 updates include Stand. Jump Mix begins at index 3500.
 
 Run `python -m steadybot.entrypoints.universal_queue` from the repository root in the training environment with `psutil` installed. Keep the parent process running for both stages. It logs to `logs/universal_queue_*/`, checks the final ReachPoint checkpoint before releasing Viser on port 8082, then resumes Jump Mix on the same port. Both stages use 16,384 robots.
 

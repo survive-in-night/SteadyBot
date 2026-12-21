@@ -43,6 +43,8 @@ def _process_alive(pid: int) -> bool:
 def _reach_label(frame):
     if "stand_warmup" in frame and frame["stand_warmup"][0]:
         return "Stand · flat"
+    if "flat_reach" in frame and frame["flat_reach"][0]:
+        return "ReachPoint · flat"
     if "reach_terrain" in frame:
         return "ReachPoint · mountains"
     if "reach_flat" in frame:
@@ -70,7 +72,7 @@ def _motion_recovery(frame, i):
         return ""
     rate, reward, correction, left, right, limit, horizon = frame["motion_recovery"][i]
     sine = frame["pitch_guard"][i, 0]
-    predicted = np.degrees(np.arcsin(np.clip(sine + horizon * max(rate, 0), -1, 1)))
+    predicted = np.degrees(np.arcsin(np.clip(sine + horizon * (rate if sine * rate > 0 else 0), -1, 1)))
     angular = np.degrees(rate / np.sqrt(max(1 - sine**2, 1e-6)))
     lines = [
         f"Pitch rate {angular:+.1f}°/s | Risk at +{horizon:.2f} s {predicted:+.1f}°",
@@ -641,6 +643,10 @@ class ViserLiveViewer:
         self.trail_key = None
         self.trails = [deque(maxlen=32), deque(maxlen=32)]
         self.objective_columns = objective_columns(session, reader.session_path)
+        snapshot = reader.session_path.parent.parent / "scenario.json"
+        program = json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.exists() else {}
+        course = program.get("jump", {}).get("universal", {}).get("reach_course", {})
+        self.front_only_updates = course.get("front_only_updates", 0)
         self.objective_history = {name: deque(maxlen=180) for name in self.objective_columns}
         self.velocity_history = deque(maxlen=180)
         self.history: deque[float] = deque(maxlen=180)
@@ -1018,7 +1024,7 @@ class ViserLiveViewer:
             sine, penalty, fraction = frame["pitch_guard"][selected]
             pitch = np.degrees(np.arcsin(np.clip(sine, -1, 1)))
             signals += (f"<p>Pitch (+ forward) {pitch:+.1f}° | Motion credit {fraction:.0%}<br>"
-                        f"Forward penalty/step {penalty:+.5f} (included in pitch)</p>")
+                        f"Pitch guard/step {penalty:+.5f} (included in pitch)</p>")
         if "uphill_balance" in frame:
             grade, threshold, offset, target, bonus, active = frame["uphill_balance"][selected]
             signals += (f"<p><b>Uphill balance · {'active' if active else 'off'}</b><br>"
@@ -1039,7 +1045,7 @@ class ViserLiveViewer:
                        f"Applied {np.round(frame['applied_action'][selected],2)}</p>")
         if "hardware" in frame:
             from .universal_view import dashboard
-            signals+=dashboard(frame,selected)
+            signals += dashboard(frame, selected, self.front_only_updates)
             if self.attention_head is not None and exact:
                 # Bound SVG traffic independently of simulation and replay FPS.
                 key = (int(frame["env_ids"][selected]), self.playback.value)

@@ -782,10 +782,28 @@ def test_forward_pitch_guard_distinguishes_growth_from_recovery():
     omega = torch.zeros_like(gravity)
     omega[:, 1] = torch.tensor([0., 2., -1., 0., 1., 0., -3., 1.])
     cost, credit = forward_pitch_guard(gravity, omega, torch.arange(8) != 7, cfg)
-    torch.testing.assert_close(cost[[0, 1, 7]], torch.zeros(3), atol=1e-7, rtol=0)
-    assert credit[0] == credit[1] == credit[7] == 1
+    torch.testing.assert_close(cost[[1, 7]], torch.zeros(2), atol=1e-7, rtol=0)
+    assert credit[1] == credit[7] == 1
+    assert cost[0] == cost[5] and credit[0] == 0
+    gravity[:, 0].neg_()
+    mirrored = forward_pitch_guard(gravity, -omega, torch.arange(8) != 7, cfg)
+    torch.testing.assert_close(mirrored[0], cost)
+    torch.testing.assert_close(mirrored[1], credit)
     assert 0 < cost[2] == cost[3] < cost[4] < cost[5] == cost[6] == 5.625
     assert 1 > credit[2] == credit[3] > credit[4] > credit[5] == credit[6] == 0
+
+
+def test_axle_catch_requires_real_recovery():
+    from steadybot.training.mjlab_pipeline.jump import axle_recovery
+    cfg = dict(center_weight=2., growth_cost=1.5, accel_scale=40.)
+    def score(x, v, rate=0., support=True, valid=True):
+        return axle_recovery(cfg, torch.tensor(x), torch.tensor(-.05), torch.tensor(v),
+                             torch.tensor(0.), torch.tensor(-.2), torch.tensor(rate),
+                             torch.tensor(support), torch.tensor(valid), .02)
+    assert score(-.04, -1.) > score(-.04, 1.) > 0
+    assert score(-.05, -1.) == score(-.04, -1., support=False) == 0
+    assert score(-.05, -1., -1.) < 0
+    assert score(-.06, -1.) < 0 and score(-.06, -1., valid=False) == 0
 
 
 def test_ground_recovery():
@@ -1062,14 +1080,21 @@ def verify_map_starts(model, cfg, n=4096):
     spawn_map(env, ids, xyz, quat, cfg["universal"])
     mix.reset(j, env, ids, quat)
     assert (j.commanded[:, 0] >= -1e-5).all()
-    assert env.ascent.float().mean().item() == pytest.approx(.25, abs=.03)
-    assert j.commanded[env.ascent, 1].abs().max() < 1e-5
+    assert not env.ascent.any() and mix.target.abs().max() <= 23.001
+    assert not heights(env.ground_grid, mix.target).any()
     assert (j.commanded[~env.ascent, 1] > 0).float().mean().item() == pytest.approx(.5, abs=.06)
     env.ppo_updates = 500
     quat[:, 0], quat[:, 3] = torch.cos(ids.float()), torch.sin(ids.float())
     spawn_map(env, ids, xyz, quat, cfg["universal"])
     mix.reset(j, env, ids, quat)
     assert (j.commanded[~env.ascent, 0] < 0).float().mean().item() == pytest.approx(.5, abs=.08)
+    assert not env.ascent.any() and mix.target.abs().max() <= 23.001
+    env.ppo_updates = 750
+    quat[:, 0], quat[:, 3] = torch.cos(ids.float()), torch.sin(ids.float())
+    spawn_map(env, ids, xyz, quat, cfg["universal"])
+    mix.reset(j, env, ids, quat)
+    assert env.ascent.float().mean().item() == pytest.approx(.25, abs=.03)
+    assert j.commanded[env.ascent, 1].abs().max() < 1e-5
     assert (mix.target.abs() <= 127.001).all()
     dist = (mix.target - xyz[:, :2]).norm(dim=1)
     assert dist.min() >= 1.499 and dist.max() <= 15.001
@@ -1230,6 +1255,12 @@ def test_stand_to_reach_snapshot_layout():
     after = stage_fields(env, jump)
     assert _reach_label(before) == "Stand · flat"
     assert _reach_label(after) == "ReachPoint · mountains"
+    jump.cfg["universal"]["map_spawn"]["flat_until"] = 750
+    for update in (150, 499, 500, 749):
+        env.ppo_updates = update
+        assert _reach_label(stage_fields(env, jump)) == "ReachPoint · flat"
+    env.ppo_updates = 750
+    assert _reach_label(stage_fields(env, jump)) == "ReachPoint · mountains"
     assert before.keys() == after.keys()
     for key in before:
         assert before[key].shape == after[key].shape and before[key].dtype == after[key].dtype

@@ -30,10 +30,11 @@ _MAGIC = b"STBTLIVE"
 
 
 def stage_fields(env, jump):
-    from .map_spawn import warming_up
+    from .map_spawn import warming_up, flat_reach
     # Keep the shared-memory field names and sizes fixed across stages.
     fields = {jump.skills.focus: jump.age.new_ones(1)}
     if jump.skills.focus == "reach_terrain":
+        fields["flat_reach"] = jump.age.new_full((1,), float(flat_reach(env, jump.cfg["universal"])))
         fields["stand_warmup"] = jump.age.new_full(
             (1,), float(warming_up(env, jump.cfg["universal"]))
         )

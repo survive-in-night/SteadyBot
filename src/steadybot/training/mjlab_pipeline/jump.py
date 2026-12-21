@@ -214,20 +214,34 @@ def guard_ground_rewards(terms, blocked, improving):
 
 
 def forward_pitch_guard(gravity, omega, enabled, cfg, extra=None):
-    """Anticipate a growing nose-down lean while leaving recovery unpenalized by rate."""
+    """Predict increasing pitch magnitude. Uphill relief applies only nose-down."""
     start = math.sin(math.radians(cfg["start_deg"]))
     if extra is not None:
-        start = (cfg["start_deg"] + extra).deg2rad().sin()
+        start = (cfg["start_deg"] + extra * (gravity[:, 0] > 0)).deg2rad().sin()
     limit = math.sin(math.radians(cfg["limit_deg"]))
     # The body-frame gravity derivative is -omega cross gravity.
     pitch = gravity[:, 0]
-    growing = (omega[:, 2] * gravity[:, 1] - omega[:, 1] * gravity[:, 2]).relu()
+    derivative = omega[:, 2] * gravity[:, 1] - omega[:, 1] * gravity[:, 2]
+    growing = (pitch.sign() * derivative).relu()
+    pitch = pitch.abs()
     predicted = pitch + cfg["lookahead_s"] * growing
     # Fade prediction in just above the deadband to allow short balancing moves.
     excess = ((pitch - start) / (limit - start)).clamp(0, 1)
     risk = ((predicted - start) / (limit - start)).clamp(0, 1)
     risk = (excess + (risk - excess) * (4 * excess).clamp_max(1)) * enabled
     return cfg["max_cost"] * risk.square(), 1 - risk.square() * (3 - 2 * risk)
+
+
+def axle_recovery(cfg, offset, previous, speed, old_speed, pitch, rate, both, valid, dt):
+    # Signed potential: charge the full excursion, pay at most that much on
+    # return. Spinning wheels without reducing the error earns nothing.
+    error = (offset.abs() - .015).relu()
+    prior = (previous.abs() - .015).relu()
+    delta = (prior - error) / dt
+    catch = ((speed - old_speed) * previous.sign() / (dt * cfg["accel_scale"])).clamp(0, 1)
+    gain = delta.relu() * both * (.5 + .5 * catch)
+    growth = (pitch.sign() * rate).clamp(0, 3) * ((pitch.abs() - .05234) / .2).clamp(0, 1)
+    return valid * (cfg["center_weight"] * (gain + delta.clamp_max(0)) - cfg["growth_cost"] * growth)
 
 
 def ground_motion(task, posture):
@@ -352,6 +366,10 @@ class Jump:
         if self.recovery:
             self.buffers.extend(["prev_pitch", "prev_rate"])
             if self.moving_cfg:
+                if "center_weight" in self.moving_cfg:
+                    self.buffers.extend(["prev_offset", "prev_spin"])
+                    names = env.scene["robot"].joint_names
+                    self.spin_ids = [names.index(side + "_wheel_joint") for side in ("left", "right")]
                 self.motion_risk = dict(self.recovery, lookahead_s=self.forward_cfg["lookahead_s"])
             self.recovery_cos = math.cos(math.radians(self.recovery["cutoff_deg"]))
         for key in self.buffers:
@@ -823,6 +841,16 @@ class Jump:
                     moving & (self.slot_age > dt) & ~fall, both, dt,
                 )
                 recovery = recovery + self.moving_cfg["weight"] * change
+                if "center_weight" in self.moving_cfg:
+                    axle = sim.geom_xpos[:, self.wheels, :2].mean(1)
+                    forward = torch.stack((yaw.cos(), yaw.sin()), 1)
+                    offset = ((sim.subtree_com[:, self.base, :2] - axle) * forward).sum(1)
+                    speed = d.joint_vel[:, self.spin_ids].mean(1)
+                    recovery += axle_recovery(
+                        self.moving_cfg, offset, self.prev_offset, speed, self.prev_spin,
+                        pitch, self.pitch_rate, both, moving & (self.slot_age > dt) & ~fall, dt)
+                    self.prev_offset.copy_(offset)
+                    self.prev_spin.copy_(speed)
                 rate = torch.where(moving, self.pitch_rate, rate)
             self.prev_pitch.copy_(pitch)
             self.prev_rate.copy_(rate)
@@ -1025,7 +1053,7 @@ class Jump:
             if self.mix is not None:
                 # End remaining Stand trials together on the first post-warmup step.
                 warm = self.cfg.get("universal", {}).get("map_spawn", {}).get("stand_updates")
-                if warm and getattr(env, "ppo_updates", 0) == warm and not getattr(self, "evaluation", False):
+                if warm and getattr(env, "ppo_updates", 0) >= warm and not getattr(self, "evaluation", False):
                     return fall | self.mix.finished | (self.task == 0)
                 return fall | self.mix.finished
         return fall

@@ -262,7 +262,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
               init_at_random_ep_len: bool = False) -> None:
         # RSL-RL publishes the current iteration only after alg.update().
         if (self.jump or {}).get("universal"):
-            self._steadybot_training_env.unwrapped.ppo_updates = self.current_learning_iteration
+            training_env = self._steadybot_training_env.unwrapped
+            training_env.ppo_updates = self.current_learning_iteration
+            # The wrapper initially spawned Stand before the checkpoint was loaded.
+            warm = self.jump["universal"].get("map_spawn", {}).get("stand_updates")
+            if warm and self.current_learning_iteration >= warm:
+                self._steadybot_training_env.reset()
         if self.live_bridge is not None:
             self.live_bridge.update_training(
                 self.current_learning_iteration, "rollout"

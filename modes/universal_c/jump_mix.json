@@ -256,7 +256,8 @@
         "weight": 1.5,
         "push_probability": 0.1,
         "push_torque_nm": 0.45,
-        "push_duration_s": 0.12
+        "push_duration_s": 0.12,
+        "center_weight": 2.0, "growth_cost": 1.5, "accel_scale": 40.0
       },
       "effort": 0.01,
       "joint_speed": 0.0003,

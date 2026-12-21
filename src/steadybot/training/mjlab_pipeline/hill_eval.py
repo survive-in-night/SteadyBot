@@ -71,7 +71,7 @@ def trial(wrapper, policy, env):
         )[:, None]
     j.guide.off = True
     j.guide.fade = 0.0
-    env.ppo_updates = 500
+    env.ppo_updates = max(500, j.cfg["universal"].get("map_spawn", {}).get("flat_until", 0))
     j.mix.course["levels"] = [[2.0, 2.0, 0.0]] * len(j.mix.course["levels"])
     wrapper.seed(742)
     env.steadybot_episode_counters.zero_()

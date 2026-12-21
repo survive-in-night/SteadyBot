@@ -145,7 +145,7 @@ def attention_panel(frame, index, head=0, source=0):
     return "".join(out) + pooling_panel(frame, index, source)
 
 
-def dashboard(frame, i):
+def dashboard(frame, i, front_only_updates=0):
     updates, windows, ppo, value, velocity, imitation, lr, memory = frame[
         "universal_stats"
     ]
@@ -164,12 +164,14 @@ def dashboard(frame, i):
         stage = f"Jump mix · update {int(updates)}"
         scores = "Flat and mountain starts · ReachPoint + FollowPoint"
     if "reach_flat" in frame or "reach_terrain" in frame:
-        surface = "mountains" if "reach_terrain" in frame else "flat"
+        surface = "mountains" if "reach_terrain" in frame and not frame.get("flat_reach", [0])[0] else "flat"
         stage = f"ReachPoint · {surface} · update {int(updates)}"
         scores = "Stationary target · hold for 2 seconds"
         if "reach_course" in frame:
             n, total, low, high, angle, mastery, rate = frame["reach_course"]
             stage = f"ReachPoint · {surface} · {int(n)}/{int(total)} · update {int(updates)}"
+            if front_only_updates and frame["iteration"][0] < front_only_updates:
+                angle = min(90, angle)
             held = f"{rate:.1%}" if rate >= 0 else "pending"
             scores = (f"New starts {low:g}–{high:g} m · ±{angle:g}° · "
                       f"Approach EMA {mastery:.1%} · 2 s hold {held}")

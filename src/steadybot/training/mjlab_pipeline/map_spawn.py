@@ -77,6 +77,12 @@ def warming_up(env, cfg):
             and not getattr(env, "wheel_benchmark", False))
 
 
+def flat_reach(env, cfg):
+    options = cfg.get("map_spawn", {})
+    return (options.get("stand_updates", 0) <= getattr(env, "ppo_updates", 0)
+            < options.get("flat_until", 0) and not getattr(env, "wheel_benchmark", False))
+
+
 def ascent_routes(grid):
     # Build once per map without consuming the policy RNG. Verify all segments
     # and both wheel footprints so fit_stance need not rotate the start.
@@ -121,8 +127,12 @@ def spawn_map(env, ids, positions, orientations, cfg):
     stand = warming_up(env, cfg)
     scheduled = "stand_updates" in cfg["map_spawn"]
     env.ascent[ids] = False
-    if stand:
+    flat = flat_reach(env, cfg)
+    if stand or flat:
+        # The entire 15 m route fits in the central +/-28 m plateau.
         xy *= 8 / EDGE
+        if flat:
+            samples = uniform_batch(env, ids, counters, 8621, 0., 1., (3,))
     elif cfg["focus"] == "jump_mix":
         xy = torch.where((r[:, :1] < .5), xy * (8 / EDGE), xy)
     else:
@@ -145,7 +155,7 @@ def spawn_map(env, ids, positions, orientations, cfg):
     half_track = HALF_TRACKS[cfg.get("geometry", "legacy")]
     # The Stand curriculum samples only the central 8 m square. Validate
     # the flat patch once per map and reuse its exact wheel fit for all yaws.
-    if stand and half_track + HALF_WIDTH + RADIUS + STEP < 2:
+    if (stand or flat) and half_track + HALF_WIDTH + RADIUS + STEP < 2:
         if getattr(env, "_stance_grid", None) is not grid:
             mid, span = N // 2, math.ceil(10 / STEP)
             patch = grid.view(N, N)[mid-span:mid+span+1, mid-span:mid+span+1]

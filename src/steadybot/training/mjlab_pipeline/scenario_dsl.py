@@ -330,8 +330,10 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
             if "map_spawn" in u:
                 options = u["map_spawn"]
                 if (u.get("focus") not in ("reach_terrain", "jump_mix")
-                        or not isinstance(options, dict) or set(options) not in ({"uphill_fraction"}, {"uphill_fraction", "stand_updates"})
+                        or not isinstance(options, dict) or set(options) not in ({"uphill_fraction"}, {"uphill_fraction", "stand_updates"}, {"uphill_fraction", "stand_updates", "flat_until"})
                         or type(options.get("stand_updates", 0)) is not int
+                        or type(options.get("flat_until", 0)) is not int
+                        or ("flat_until" in options and not options["stand_updates"] < options["flat_until"] < u["lr_steps"])
                         or not 0 <= options.get("stand_updates", 0) < u["lr_steps"]
                         or type(options["uphill_fraction"]) not in (int, float)
                         or not 0 <= options["uphill_fraction"] <= 1
@@ -355,12 +357,13 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                     raise ScenarioValidationError("Expected increasing tilt angles and decreasing credit from 1 to 0")
             if "moving_recovery" in u:
                 settings = u["moving_recovery"]
-                if (not isinstance(settings, dict) or set(settings) != {
-                        "weight", "push_probability", "push_torque_nm", "push_duration_s"}
+                base_keys = {"weight", "push_probability", "push_torque_nm", "push_duration_s"}
+                if (not isinstance(settings, dict) or set(settings) not in (
+                        base_keys, base_keys | {"center_weight", "growth_cost", "accel_scale"})
                         or not {"forward_pitch", "recovery"} <= u.keys()
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0
                                for v in settings.values())
-                        or settings["push_probability"] > 1 or not 0 < settings["push_duration_s"] <= 1):
+                        or settings.get("accel_scale", 1) <= 0 or settings["push_probability"] > 1 or not 0 < settings["push_duration_s"] <= 1):
                     raise ScenarioValidationError("Invalid moving recovery settings")
             if "forward_pitch" in u:
                 pitch = u["forward_pitch"]
