@@ -1069,6 +1069,12 @@ class ViserLiveViewer:
                     self._show_attention(frame, selected)
                     self._attention_key = key
                     self._next_attention = now + 0.2
+        if "oscillation" in frame:
+            osc = frame["oscillation"][selected]
+            signals += f"<p><b>Action oscillation |Δ²| · L / R</b> · weight {osc[8]:.0%}"
+            for k, name in enumerate(("Hip", "Knee", "Wheel", "Roll")):
+                signals += f"<br>{name} {osc[k]:.3f} / {osc[k+4]:.3f}"
+            signals += f"<br>Penalty/step {-osc[9]:+.6f}</p>"
         if "mit_diag" in frame:
             signals += "<p>MIT | goal / actual / error (deg) | requested / delivered (Nm)<br>"
             for motor, name in enumerate(("L hip", "L knee", "L wheel", "L roll" if "hardware" in frame else "Roll", "R hip", "R knee", "R wheel","R roll")[:frame["mit_diag"].shape[1]]):

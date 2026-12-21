@@ -333,6 +333,11 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 raise ScenarioValidationError("Expected legacy or full knee extension")
             if "focus" in u and u["focus"] not in ("jump_follow", "reach_flat", "reach_terrain", "jump_mix"):
                 raise ScenarioValidationError("Unknown Universal C focus")
+            if "second_difference" in u:
+                weights2 = u["second_difference"]
+                if (not isinstance(weights2, list) or len(weights2) != 4
+                        or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in weights2)):
+                    raise ScenarioValidationError("Expected hip/knee/wheel/roll second difference weights")
             floor = u.get("drive_balance_floor", 0)
             if type(floor) not in (int, float) or not 0 <= floor <= 1:
                 raise ScenarioValidationError("Invalid moving balance floor")

@@ -297,7 +297,8 @@
       "return_gain": 0.45,
       "lr_steps": 3500,
       "lr_floor": 1.6e-06,
-      "action_rate": 0.04
+      "action_rate": 0.04,
+      "second_difference": [0.08, 0.08, 0.01, 0.10]
     }
   },
   "collapse_dwell_s": 0.14

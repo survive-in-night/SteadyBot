@@ -81,7 +81,7 @@
     },
     "wheel": {
       "kt_nm_a": 0.45,
-      "torque_limit_nm": 3.2
+      "torque_limit_nm": 4.8
     }
   },
   "wheel_torque": {

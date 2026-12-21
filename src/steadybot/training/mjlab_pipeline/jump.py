@@ -232,6 +232,14 @@ def forward_pitch_guard(gravity, omega, enabled, cfg, extra=None):
     return cfg["max_cost"] * risk.square(), 1 - risk.square() * (3 - 2 * risk)
 
 
+def oscillation_scale(cosine, pitch_rate, push, age, dt):
+    # Relax smoothing during balance corrections and grounded takeoff.
+    tilt = ((.9976 - cosine) / .0195).clamp(0, 1)
+    rapid = ((pitch_rate.abs() - .4) / 1.1).clamp(0, 1)
+    risk = torch.maximum(tilt, rapid)
+    return torch.where(push, .1, 1 - .85 * risk) * (age > 2.5 * dt)
+
+
 def axle_recovery(cfg, offset, previous, speed, old_speed, pitch, rate, both, valid, dt):
     # Signed potential: charge the full excursion, pay at most that much on
     # return. Spinning wheels without reducing the error earns nothing.
@@ -334,6 +342,13 @@ class Jump:
         self.keys = reward_keys(cfg)
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
         self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
+        weights2 = cfg.get("universal", {}).get("second_difference")
+        self.smooth_weights = zero.new_tensor(weights2 * 2) if weights2 else None
+        if weights2:
+            self.command_history = zero.new_zeros((2, len(zero), 8))
+            self.oscillation = zero.new_zeros((len(zero), 8))
+            self.smooth_scale = zero.clone()
+            self.smooth_cost = zero.clone()
         self.fall_on_body_contact = cfg.get("universal", {}).get("fall_on_body_contact", False)
         if self.fall_on_body_contact:
             shell = env.sim.mj_model.geom("robot/base_collision")
@@ -468,6 +483,10 @@ class Jump:
             self.solo[ids]=uniform_batch(env,ids,env.steadybot_episode_counters[ids],8627,0.,1.,(self.samples.shape[1],))<self.cfg["imitation"]["solo"]
         for key in self.buffers:
             getattr(self, key)[ids] = 0
+        if self.smooth_weights is not None:
+            self.command_history[:, ids] = 0
+            self.oscillation[ids] = 0
+            self.smooth_cost[ids] = self.smooth_scale[ids] = 0
         self.support[ids] = False
         if self.uphill_cfg:
             self.uphill_active[ids] = False
@@ -1045,6 +1064,16 @@ class Jump:
         if self.recovery:
             self.terms["recovery"] = recovery
         if u:=self.cfg.get("universal"):
+            if self.smooth_weights is not None:
+                # Compare normalized policy actions before teacher intervention.
+                now = action.tanh()
+                last, older = self.command_history.unbind()
+                self.oscillation = (now - 2 * last + older).abs() * (self.age > 2.5 * dt)[:, None]
+                self.smooth_scale = oscillation_scale(self.tilt_cosine, self.pitch_rate, push, self.age, dt)
+                self.smooth_cost = (self.oscillation.square() * self.smooth_weights).mean(1) * self.smooth_scale
+                self.terms["effort"] -= self.smooth_cost
+                older.copy_(last)
+                last.copy_(now)
             self.terms["effort"]-=u["joint_speed"]*d.joint_vel.square().mean(1)
         if self.mix is not None and self.mix.height_mode != "all":
             # Pose assistance adds height and return bonuses after mix.reward().

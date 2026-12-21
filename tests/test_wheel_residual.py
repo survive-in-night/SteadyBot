@@ -259,7 +259,10 @@ def test_direct_gravity_residual_is_common_bounded_and_training_only():
         delta = action - raw
         assert not delta[[0, 2, 3]].any()
         assert delta[1, 2].item() == pytest.approx(delta[1, 6].item())
-        assert delta[1, 2].item() == pytest.approx(0 if off else .12 * ramp(w.cfg, step))
+        from steadybot.training.mjlab_pipeline.wheel_residual import RADIUS
+        load = .5 * j.body_mass * 9.81 * RADIUS * j.uphill_grade[1].deg2rad().sin().item()
+        needed = min(.12, 1.15 * load / 4.8 - .01)
+        assert delta[1, 2].item() == pytest.approx(0 if off else needed * ramp(w.cfg, step))
     w.schedule(850)
     j.support[1, 0] = False
     action = raw.clone()

@@ -128,3 +128,11 @@ def check_mode(saved, profile):
     expected = "mit_mode" if profile else "torque"
     if infos.get("control_mode", "torque") != expected or (previous is None) != (profile is None):
         raise ValueError("Incompatible checkpoint: MIT position and direct torque actions differ")
+
+
+def wheel_limit_upgrade(previous, current):
+    if not isinstance(previous, dict) or not isinstance(previous.get("wheel"), dict):
+        return False
+    wheel = previous["wheel"]
+    return (wheel.get("torque_limit_nm") == 3.2
+            and current == {**previous, "wheel": {**wheel, "torque_limit_nm": 4.8}})

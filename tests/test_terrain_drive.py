@@ -77,6 +77,8 @@ def test_legacy_terrain_upgrade_preserves_supply_and_leg_gains():
         "mit_mode"
     ]
     old = {**profile, "wheel": {"kt_nm_a": 0.11}}
+    assert not terrain_wheel_upgrade(old, profile)
+    profile = {**profile, "wheel": {"kt_nm_a": .45, "torque_limit_nm": 3.2}}
     assert terrain_wheel_upgrade(old, profile)
     assert not terrain_wheel_upgrade(old, {**profile, "voltage_v": 48})
     assert not terrain_wheel_upgrade(

@@ -488,6 +488,9 @@ class LiveTrainingBridge:
                         torch.full_like(jump.age[ids], u["wheel"].get("limit_rad_s", self.env.action_manager.get_term("torque").cfg.torque_limits_nm[2])),
                         torch.full_like(jump.age[ids], jump.forward_cfg["lookahead_s"]),
                     ), 1)
+                if jump.smooth_weights is not None:
+                    fields["oscillation"] = torch.cat((jump.oscillation[ids],
+                        jump.smooth_scale[ids, None], jump.smooth_cost[ids, None] * self.env.step_dt), 1)
                 if jump.uphill_cfg:
                     fields["uphill_balance"] = torch.stack((
                         jump.uphill_grade[ids], jump.pitch_extra[ids] + jump.forward_cfg["start_deg"],

@@ -46,7 +46,7 @@ def test_delay_limits_and_feedback():
         Action.apply_actions(t)
         assert (t.mit_diag[:, 0, 0] > 0).tolist() == [step > n for n in range(3)]
     torch.testing.assert_close(t.mit_diag[0, :4, 0].rad2deg(), torch.tensor([30., 100., 0., 10.]))
-    assert t.mit_diag[0, 2, 2].item() == pytest.approx(3.2)
+    assert t.mit_diag[0, 2, 2].item() == pytest.approx(4.8)
     assert t.mit_diag[0, 0, 3] == 1
     t._entity.data.joint_pos[:, 0] = t.mit_diag[:, 0, 0]
     t._entity.data.joint_vel[:, 0] = 1.

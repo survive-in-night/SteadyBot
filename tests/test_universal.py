@@ -113,9 +113,9 @@ def test_gradient():
 
 
 @pytest.mark.parametrize("scenario,training,limit", [
-    ("scenario", "training", 3.2),
-    ("reach_terrain", "terrain_training", 3.2),
-    ("jump_mix", "jump_mix_training", 3.2),
+    ("scenario", "training", 4.8),
+    ("reach_terrain", "terrain_training", 4.8),
+    ("jump_mix", "jump_mix_training", 4.8),
 ])
 def test_registered_profile(scenario, training, limit):
     from steadybot.training.mjlab_pipeline.registration import register_steadybot_tasks
@@ -173,7 +173,7 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     old = {**mit, "wheel": {"kt_nm_a": .11}}
     assert not same_motor_hardware(old, mit)
     assert not wheel_kt_only(old, mit)
-    old = {**mit, "wheel": {"kt_nm_a": 0.16}}
+    old = {**mit, "wheel": {"kt_nm_a": 0.24}}
     assert wheel_kt_only(old, mit)
     assert not wheel_kt_only(old, {**mit, "wheel": {"kt_nm_a": 0.45}})
     assert not wheel_kt_only(old, {**mit, "current_limit_a": 25})
@@ -1337,3 +1337,16 @@ def test_sustained_orbit_requires_sideways_travel_without_progress():
     assert closing[4] > .15
     _, _, cleared = orbit_feedback(xy, xy, -xy, radius, radius, reach, .02, arc, closing)
     assert not cleared.any()
+
+
+def test_torque_resume_and_adaptive_smoothing():
+    from steadybot.training.mjlab_pipeline.mit import wheel_limit_upgrade
+    from steadybot.training.mjlab_pipeline.jump import oscillation_scale
+    old = {"wheel": {"kt_nm_a": .45, "torque_limit_nm": 3.2}}
+    new = {"wheel": {"kt_nm_a": .45, "torque_limit_nm": 4.8}}
+    assert wheel_limit_upgrade(old, new)
+    assert not wheel_limit_upgrade(old, {**new, "hip": {}})
+    x = torch.tensor
+    scale = oscillation_scale(x([1., 1., .95, 1., 1.]), x([0., 0., 0., -2., 0.]),
+                              x([False]*4 + [True]), x([.04, .06, .06, .06, .06]), .02)
+    torch.testing.assert_close(scale, x([0., 1., .15, .15, .1]))
