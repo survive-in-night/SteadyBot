@@ -561,6 +561,11 @@ class LiveTrainingBridge:
             if jump.guide is not None:
                 g=jump.guide
                 if g.wheels is not None:
+                    if g.wheels.direct:
+                        from .hardware import TORQUE
+                        fields["climb_torque"] = torch.stack((
+                            g.wheels.strength[ids],
+                            (g.wheels.final[ids, 0] - g.wheels.policy[ids, 0]) * TORQUE[2]), 1)
                     if not g.wheels.direct:
                         fields["wheel_guide"] = g.wheels.snapshot(ids)
                     if g.wheels.climb is not None:

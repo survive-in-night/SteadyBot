@@ -348,6 +348,7 @@ class Jump:
         self.moving_cfg = cfg.get("universal", {}).get("moving_recovery")
         self.correcting = zero.bool()
         self.pitch_rate = torch.zeros_like(zero)
+        self.yaw_rate = torch.zeros_like(zero)
         self.forward_cost = torch.zeros_like(zero)
         self.pitch_sine = torch.zeros_like(zero)
         self.uphill_cfg = cfg.get("universal", {}).get("uphill_balance")
@@ -389,6 +390,9 @@ class Jump:
         self.dashboard[1:8] = -1
         self.episodes = zero.new_zeros(())
         self.base = env.sim.mj_model.body("robot/base").id
+        if self.uphill_cfg:
+            self.uphill_active = zero.bool()
+            self.body_mass = float(env.sim.mj_model.body_subtreemass[self.base])
         self.manual = False
         self.wheels = [
             env.sim.mj_model.geom("robot/" + s + "_wheel_geom").id
@@ -465,6 +469,8 @@ class Jump:
         for key in self.buffers:
             getattr(self, key)[ids] = 0
         self.support[ids] = False
+        if self.uphill_cfg:
+            self.uphill_active[ids] = False
         self.success[ids] = False
 
         self.old_height[ids] = self.cfg["heights_m"][1]
@@ -820,6 +826,16 @@ class Jump:
         self.fall = fall
         action = env.action_manager.action
         torque = env.action_manager.get_term("torque")._delivered_torque
+        extra = None
+        if self.uphill_cfg:
+            from .uphill import measure, adjusted_tilt
+
+            eligible = (ground_motion(self.task, posture) & both & ~fall & ~self.mix.brake
+                        & (~self.mix.goal_task | (self.mix.distance > self.mix.radius))
+                        & (self.xyz[:, 0] > self.xyz[:, 1].abs()))
+            extra = measure(self, env, torch.stack((yaw.cos(), yaw.sin()), 1),
+                            eligible, dx + self.xyz[:, 0])
+            self.pitch_extra = extra
         w = self.w
         if self.recovery:
             stand = stationary & (self.task == 0)
@@ -842,9 +858,14 @@ class Jump:
                 )
                 recovery = recovery + self.moving_cfg["weight"] * change
                 if "center_weight" in self.moving_cfg:
-                    axle = sim.geom_xpos[:, self.wheels, :2].mean(1)
-                    forward = torch.stack((yaw.cos(), yaw.sin()), 1)
-                    offset = ((sim.subtree_com[:, self.base, :2] - axle) * forward).sum(1)
+                    if self.uphill_cfg:
+                        # Keep the reference at the tire contact patch even during
+                        # brief support loss, avoiding jumps between axle and ground.
+                        offset = self.com_offset - self.com_target
+                    else:
+                        axle = sim.geom_xpos[:, self.wheels, :2].mean(1)
+                        forward = torch.stack((yaw.cos(), yaw.sin()), 1)
+                        offset = ((sim.subtree_com[:, self.base, :2] - axle) * forward).sum(1)
                     speed = d.joint_vel[:, self.spin_ids].mean(1)
                     recovery += axle_recovery(
                         self.moving_cfg, offset, self.prev_offset, speed, self.prev_spin,
@@ -875,16 +896,7 @@ class Jump:
             torch.where(stationary, w["stand_pitch"], w["moving_pitch"]) * gravity[:, 0].square()
         )
         reward_cos = self.tilt_cosine
-        extra = None
         if self.uphill_cfg:
-            from .uphill import measure, adjusted_tilt
-
-            eligible = (ground_motion(self.task, posture) & both & ~fall & ~self.mix.brake
-                        & (~self.mix.goal_task | (self.mix.distance > self.mix.radius))
-                        & (self.xyz[:, 0] > self.xyz[:, 1].abs()))
-            extra = measure(self, env, torch.stack((yaw.cos(), yaw.sin()), 1),
-                            eligible, dx + self.xyz[:, 0])
-            self.pitch_extra = extra
             reward_cos, effective = adjusted_tilt(
                 gravity, extra, self.forward_cfg["start_deg"], self.tilt_curve[-1][0])
             reduced = w["moving_pitch"] * effective.square()

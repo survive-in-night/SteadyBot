@@ -1,6 +1,6 @@
 """Training-only differential drive reference for mountain ReachPoint."""
 
-from .hardware import RADIUS
+from .hardware import RADIUS, TORQUE
 import torch
 
 from .jump_mix import REACH
@@ -98,7 +98,26 @@ class WheelGuide:
 
     def apply(self, j, action, off):
         if self.direct:
-            # Keep leg guidance, never blend speed references into torque slots.
+            # Training-only gravity compensation in normalized torque units.
+            # Add the same amount to both wheels so steering stays unchanged.
+            if hasattr(j, "uphill_active"):
+                self.policy.copy_(action[:, 2::4])
+                enabled = (j.uphill_active & j.support.all(1) & (j.task == REACH)
+                           & ~self.solo & (j.mix.distance > .7) & (j.yaw_rate.abs() < .6)
+                           & (not (off or j.manual)))
+                load = .5 * j.body_mass * 9.81 * RADIUS * j.uphill_grade.deg2rad().sin().relu()
+                common = self.policy.mean(1)
+                deficit = (1.15 * load / TORQUE[2] - common).clamp_min(0)
+                room = (1 - self.policy.amax(1)).clamp_min(0)
+                # Retain authority to brake or catch a backward fall.
+                stable = (1 - j.pitch_rate.abs() / 1.5).clamp(0, 1)
+                need = (1 - j.mix.terrain.along / .5).clamp(0, 1)
+                stable *= (1 + j.pitch_sine / .12).clamp(0, 1)
+                self.strength.copy_(self.scale[0] * enabled * stable * need * (deficit > 0))
+                change = torch.minimum(deficit, room).clamp_max(.12)
+                self.teacher.copy_(self.policy + change[:, None])
+                self.final.copy_(self.policy + (change * self.strength)[:, None])
+                action[:, 2::4].copy_(self.final)
             if self.legs is not None:
                 self.legs.apply(action, (j.task == REACH) & ~self.solo & (not (off or j.manual)))
             return

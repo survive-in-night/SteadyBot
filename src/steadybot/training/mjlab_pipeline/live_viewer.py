@@ -142,6 +142,9 @@ def _reach_conditions(frame, i):
                                if int(reason) & (1 << k))
             credit += (f"<p><b>{state}</b> · Grace used {gap:.2f} / {budget:.2f} s"
                        f"<br>Last interruption · {causes or 'none'}</p>")
+    if "climb_torque" in frame:
+        strength, added = frame["climb_torque"][i]
+        credit += f"<p>Uphill residual {strength:.1%} · {added:+.3f} Nm per wheel</p>"
     if "wheel_guide" in frame:
         pl, pr, tl, tr, fl, fr, alpha, phase, solo, update, loss = frame["wheel_guide"][i]
         mode = ("Turn", "Drive", "Brake")[int(phase)]

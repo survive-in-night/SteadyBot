@@ -318,7 +318,8 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 keys = {"uphill_speed", "full_grade", "relief_m", "min_height_weight",
                         "slip_m_s", "slip_s", "stall_s", "climb", "slip", "stuck"}
                 if (u.get("focus") not in ("jump_mix", "reach_terrain") or not u.get("slope_alignment")
-                        or not isinstance(drive, dict) or set(drive) not in (keys, keys | {"rollback", "rollback_s"}, keys | {"rollback", "rollback_s", "gravity_match"})
+                        or not isinstance(drive, dict) or set(drive) not in (keys, keys | {"rollback", "rollback_s"}, keys | {"rollback", "rollback_s", "gravity_match"},
+                            keys | {"rollback", "rollback_s", "gravity_match", "dual_support"})
                         or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                                for v in drive.values())
                         or drive["min_height_weight"] > 1

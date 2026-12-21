@@ -626,7 +626,7 @@ class Exercises:
                 climb = climb + cfg["gravity_match"] * gravity_credit(
                     motor._delivered_torque[:, 2::4], slope, climb, j.support,
                     float(env.sim.mj_model.body_subtreemass[j.base]), cfg["climb"])
-            reward = torch.where(near, 0., reward + speed_bonus * active) + climb
+            reward = torch.where(near, 0., reward + speed_bonus * active) + climb + self.terrain.support_gain
             # A stationary wheel already incurs the tracking "ignore" cost.
             # Use the stronger signal, preserving the legacy reverse cost.
             cost = torch.maximum(cost + self.terrain.rollback_cost, traction_cost)

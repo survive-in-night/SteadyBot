@@ -1,4 +1,4 @@
-import json
+from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -10,7 +10,7 @@ from steadybot.training.mjlab_pipeline.wheel_residual import REACH, WheelGuide, 
 
 
 def fixture():
-    cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
     cfg["universal"]["wheel"] = {"limit_rad_s": 28., "kd": 15., "ki": 5.}
     xyz = torch.tensor([[0., 1., .2], [1., 0., .2], [0., 0., .2], [0., -1., .2]])
     j = NS(cfg=cfg, manual=False, xyz=xyz, task=torch.full((4,), REACH),
@@ -21,7 +21,7 @@ def fixture():
 
 def test_torque_policy_retains_both_wheel_actions():
     j = fixture()
-    j.cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    j.cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
     w = WheelGuide(j)
     w.schedule(750)
     action = torch.rand(4, 8)
@@ -132,7 +132,7 @@ def test_leg_reference_loss_and_reset():
     from steadybot.training.mjlab_pipeline.universal import pack
 
     j = fixture()
-    j.cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    j.cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
     j.cfg["universal"]["wheel"] = {"limit_rad_s": 28., "kd": 15., "ki": 5.}
     j.age = torch.zeros(4)
     j.ticks = j.age.long()
@@ -224,7 +224,7 @@ def test_feedback_boost_for_stalled_drive_and_turn():
 
 def test_feedback_yields_to_balance_and_braking():
     j = fixture()
-    j.cfg = json.loads(Path("modes/universal_c/reach_terrain.json").read_text())["jump"]
+    j.cfg = load_scenario_program(Path("modes/universal_c/reach_terrain.json")).document["jump"]
     j.cfg["universal"]["wheel"] = {"limit_rad_s": 28., "kd": 15., "ki": 5.}
     w = WheelGuide(j)
     w.schedule(750)
@@ -238,3 +238,30 @@ def test_feedback_yields_to_balance_and_braking():
     w.apply(j, torch.zeros(4, 8), False)
     assert w.extra[0, 0] > 0 > w.extra[0, 1]
     assert not w.extra[2:].any()
+
+
+def test_direct_gravity_residual_is_common_bounded_and_training_only():
+    j = fixture()
+    j.cfg["universal"]["wheel"] = {"mode": "torque"}
+    j.uphill_active = torch.ones(4, dtype=torch.bool)
+    j.support = torch.ones(4, 2, dtype=torch.bool)
+    j.uphill_grade = torch.tensor([0., 23., 23., 23.])
+    j.body_mass = 3.04
+    j.pitch_rate = j.yaw_rate = j.pitch_sine = torch.zeros(4)
+    j.mix = NS(distance=torch.tensor([2., 2., .55, 2.]), terrain=NS(along=torch.zeros(4)))
+    w = WheelGuide(j)
+    raw = torch.zeros(4, 8)
+    raw[:, 2] = .02
+    for step, off in [(850, False), (1875, False), (2500, False), (850, True)]:
+        w.schedule(step)
+        action = raw.clone()
+        w.apply(j, action, off)
+        delta = action - raw
+        assert not delta[[0, 2, 3]].any()
+        assert delta[1, 2].item() == pytest.approx(delta[1, 6].item())
+        assert delta[1, 2].item() == pytest.approx(0 if off else .12 * ramp(w.cfg, step))
+    w.schedule(850)
+    j.support[1, 0] = False
+    action = raw.clone()
+    w.apply(j, action, False)
+    torch.testing.assert_close(action, raw)

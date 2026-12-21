@@ -67,6 +67,13 @@ class TerrainDrive:
         enabled = active & valid & contact.any(1)
         climb = gain / dt * enabled * (along / 0.15).clamp(0, 1)
 
+        # Only reward dual contact while gaining new height. A single
+        # supporting wheel during a climb incurs a small cost, not a reset.
+        self.support_gain = 0.
+        if "dual_support" in cfg and grade is not None:
+            both = contact.all(1)
+            self.support_gain = cfg["dual_support"] * grade * (climb * both - .25 * (enabled & ~both))
+
         # Compare each supported wheel with its own centre travel, including grade.
         vx = (delta[:, :, :2] * forward[:, None]).sum(2)
         rolling = vx.sign() * torch.hypot(vx, delta[:, :, 2])

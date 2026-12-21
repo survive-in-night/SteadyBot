@@ -118,3 +118,19 @@ def test_gravity_credit_requires_progress_support_and_uphill_torque():
     support[-1, 0] = False
     result = gravity_credit(tau[:, None].expand(-1, 2), slope, climb, support, 1.59, 4.)
     torch.testing.assert_close(result, torch.tensor([.25, .25, 0., 0., 0., 0.]))
+
+
+def test_dual_support_requires_new_elevation():
+    drive = TerrainDrive(torch.zeros(1), dict(CFG, dual_support=1.))
+    unit = torch.tensor([[1., 0.]])
+
+    def step(x, z, right=True):
+        drive.step(.02, torch.tensor([[[x, 0., z]] * 2]), torch.tensor([z]), unit, unit,
+                   torch.zeros(1, 2), torch.tensor([[True, right]]), torch.tensor([True]),
+                   torch.tensor([True]), torch.tensor([False]), grade=torch.ones(1))
+        return drive.support_gain.item()
+
+    assert step(0., 0.) == 0
+    assert step(.01, .005) > 0
+    assert step(.02, .005) == 0
+    assert step(.03, .01, False) < 0
