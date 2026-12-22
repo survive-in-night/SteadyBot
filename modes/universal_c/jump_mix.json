@@ -162,7 +162,7 @@
       "follow_near": 1.0
     },
     "mix": {
-      "percent": [5, 15, 5, 5, 20, 5, 5, 20, 20],
+      "percent": [5, 10, 5, 5, 35, 15, 5, 10, 10],
       "radius_m": 0.25
     },
     "residual": true,

@@ -663,10 +663,15 @@ def test_mountain_reach_then_mixed_jumps():
     c = Curriculum(cfg["mix"]["percent"], cfg["universal"]["focus"])
     c.restore(vars(skills), False)
     assert c.updates == 0
-    assert c.mix() == [5, 15, 5, 5, 20, 5, 5, 20, 20]
+    assert c.mix() == [5, 10, 5, 5, 35, 15, 5, 10, 10]
     c.updates = 150
     c.restore(vars(c), False)
     assert c.updates == 150
+    sample = torch.zeros(100, 4)
+    sample[:, 0] = (torch.arange(100) + .5) / 100
+    tasks, commands = sample_task(sample, c.mix(), c.level)
+    assert tasks.bincount().tolist() == c.mix()
+    assert (commands[:, 2] > .5).sum() == 50
 
 
 def test_mixed_reach_radius_tracks_surface_and_partial_resets():

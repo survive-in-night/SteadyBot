@@ -325,11 +325,11 @@ For the next stage, resume the mountain checkpoint with `--scenario-config modes
 
 | Task | Starts |
 |---|---:|
-| Stationary jump | 20% |
-| Moving jump | 5% |
-| Crouch | 15% |
-| ReachPoint | 20% |
-| FollowPoint | 20% |
+| Stationary jump | 35% |
+| Moving jump | 15% |
+| Crouch | 10% |
+| ReachPoint | 10% |
+| FollowPoint | 10% |
 | Stand, extend, drive, maneuver | 5% each |
 
 Target episodes retain their task until reset. The assistance decay starts at the first mixed update and resumes from mixed checkpoints. Switch profiles explicitly at a checkpoint. The older `jump_follow.json` remains available for reproducing prior runs.
