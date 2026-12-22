@@ -226,7 +226,7 @@ class SteadyBotTorqueAction(ActionTerm):
         )
         sag = torch.clamp(
             self.battery_scale * voltage
-            - self.cfg.battery_sag_fraction * torch.abs(requested) / self._active_limits,
+            - self.cfg.battery_sag_fraction * (torch.abs(requested) / self._active_limits).clamp_max(1.0),
             min=0.0,
             max=1.2,
         )

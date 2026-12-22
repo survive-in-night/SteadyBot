@@ -261,13 +261,18 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
         if (document.get("id") not in ("jump-mit-v1","universal-c-128") or not isinstance(j, dict)
                 or type(j.get("z_interval_s",20)) not in (int,float)
                 or not 1 <= j.get("z_interval_s",20) <= 3600
-                or set(j) - {"universal", "link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s", "residual", "posture_assist", "imitation", "common_preload_z", "min_push_gain"} != {"heights_m", "peak_m", "settle_s"}
+                or set(j) - {"universal", "link_m", "z_interval_s", "weights", "stand_tilt_deg", "mix", "leg_speed_rad_s", "push_kd", "push_speed_m_s", "preload_ramp_s", "preload_min_s", "preload_lookahead_s", "thrust_timeout_s", "push_knee_fraction", "residual", "posture_assist", "imitation", "common_preload_z", "min_push_gain"} != {"heights_m", "peak_m", "settle_s"}
                 or j.get("link_m", .1) not in (.1, .12, .14, LEGS["link_m"])
                 or type(j["settle_s"]) not in (int, float) or not .3 <= j["settle_s"] <= 2
                 or any(not isinstance(j[k], list) or len(j[k]) != n
                        or not all(type(v) in (float, int) and 0 < v <= .25 for v in j[k])
                        or sorted(set(j[k])) != j[k] for k, n in (("heights_m",3),("peak_m",2)))):
             raise ScenarioValidationError("Invalid Jump MIT parameters")
+        for name, upper in (("preload_ramp_s", .4), ("preload_min_s", .4),
+                            ("preload_lookahead_s", .1), ("thrust_timeout_s", .55),
+                            ("push_knee_fraction", 1.)):
+            if name in j and (type(j[name]) not in (int, float) or not 0 < j[name] <= upper):
+                raise ScenarioValidationError(f"Invalid jump setting {name}")
         drive_keys = ("leg_speed_rad_s", "push_kd", "push_speed_m_s")
         if any(k in j for k in drive_keys) and not all(
             type(j.get(k)) in (int, float) and math.isfinite(j[k]) and j[k] > 0

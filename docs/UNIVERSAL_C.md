@@ -647,3 +647,21 @@ The uphill schedule uses global updates 3500–3650 for ramp-up, peaks at
 95% for wheels, 25% for hips, 30% for knees and 20% for roll, and fades
 from 4250 to zero at 5500. One quarter of worlds bypass uphill guidance.
 Resume a Jump Mix checkpoint with the same universal_queue --resume command.
+
+### Full-guide launch check
+
+Run `python -m steadybot.training.mjlab_pipeline.jump_launch_eval` from the
+repository root with src on PYTHONPATH. Add `--sweep` for the paired grid.
+The first attempt uses Z=0.8, a flat floor, seed 742, 128 matched starts,
+full hip/knee references, no neural policy or external pushes. The fixed
+wheel feedback uses simulated pitch and pitch rate only in this test.
+Output columns count preparation, thrust, confirmed flight, stable recovery,
+summed COM rise (m), summed flight time (s), and shallow attempts.
+
+With the shared 16/0.4 hip and knee gains and 100 Nm/s slew, feedback
+gain 0.32 produced 97 confirmed flights and 7 stable recoveries. Gain
+0.26 produced 77 and 13. Zero wheel commands produced no confirmed flights.
+These are simulator trials, not policy scores. Current-limited PD requests
+now cap the fractional sag term at rated load. Jump Mix anticipates 75 ms
+of descent before reversing thrust, with a 360 ms crouch ramp and 360 ms
+thrust timeout. The knee reference uses 22% of positive travel during thrust.

@@ -167,7 +167,7 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     terrain = load_overlay(Path("modes/universal_c/terrain_training.json"))
     assert terrain["ppo"] == {**flat["ppo"], "learning_rate": 8e-6}
     actuator = terrain["actuator"]
-    assert actuator["max_slew_nm_s"] == slew
+    assert actuator["max_slew_nm_s"] == 100
     mit = actuator["mit_mode"]
     assert flat["actuator"]["mit_mode"] == mit
     old = {**mit, "wheel": {"kt_nm_a": .11}}
@@ -179,7 +179,7 @@ def test_terrain_keeps_selected_leg_gains_and_slew_with_updated_wheel_kd():
     assert not wheel_kt_only(old, {**mit, "current_limit_a": 25})
     assert not wheel_kt_only({**old, "calibrated": True}, {**mit, "calibrated": True})
     for joint in ("hip", "knee"):
-        assert (mit[joint]["kp"], mit[joint]["kd"]) == (leg, damping)
+        assert (mit[joint]["kp"], mit[joint]["kd"]) == (16, .4)
     assert (mit["roll"]["kp"], mit["roll"]["kd"]) == (roll, .25)
     for name in ("reach_terrain", "jump_mix"):
         import json

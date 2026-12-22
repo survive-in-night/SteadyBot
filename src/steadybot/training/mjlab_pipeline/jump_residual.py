@@ -243,12 +243,12 @@ class Guide:
         self.lifted.masked_fill_(begin, False)
 
     def blend(self, j, action):
-        # The nominal crouch ramps over 160 ms. A knee spring offset supports
+        # The nominal crouch uses a configurable cosine ramp. A knee spring offset supports
         # the loaded stance. Unload the wheels before starting to tuck.
         p = j.phase
         low, neutral, high = j.cfg["heights_m"]
         t = self.elapsed
-        ramp = 0.5 - 0.5 * torch.cos(math.pi * ((t + 0.02) / 0.16).clamp_max(1))
+        ramp = 0.5 - 0.5 * torch.cos(math.pi * ((t + 0.02) / j.cfg.get("preload_ramp_s", .16)).clamp_max(1))
         height = torch.where(p == 1, neutral + (low - neutral) * ramp, neutral)
         height = torch.where(p == 2, high, height)
         height = torch.where(p == 3, torch.where(j.vz > 0, 0.17, 0.19), height)
@@ -272,7 +272,7 @@ class Guide:
         ) - math.radians(50)
         knee = -2 * hip + torch.where(p == 3, 0.0, 0.75 / 12)
         hip = torch.where(p == 2, -0.54 * self.bounds[1, 0], hip)
-        knee = torch.where(p == 2, 0.999 * self.bounds[0, 1], knee)
+        knee = torch.where(p == 2, j.cfg.get("push_knee_fraction", .999) * self.bounds[0, 1], knee)
         ref = torch.stack((hip, knee, hip, knee), 1)
         self.angles.copy_(ref)
         ref = ref / torch.where(ref < 0, self.bounds[1], self.bounds[0])

@@ -715,8 +715,8 @@ class Jump:
                 crouch
                 & both
                 & upright
-                & (self.actual <= 0.160)
-                & (g.elapsed >= 0.14)
+                & (self.actual + self.cfg.get("preload_lookahead_s", 0.) * self.vz.clamp(-.65, 0.) <= .160)
+                & (g.elapsed >= self.cfg.get("preload_min_s", .14))
                 & ~begin
             )
             shallow = crouch & ~ready & (self.age >= self.deadline - 1e-5)
@@ -755,7 +755,7 @@ class Jump:
             & (self.rise > 0.006)
             & upright
         )
-        miss = push & ~launch & (self.age > self.deadline + 0.55)
+        miss = push & ~launch & (self.age > self.deadline + self.cfg.get("thrust_timeout_s", .55))
         self.phase = torch.where(launch, 3.0, self.phase)
         flying = self.phase == 3
         self.peak = torch.where(launch, self.rise, self.peak)
@@ -769,7 +769,7 @@ class Jump:
         self.timeout = torch.where(touch, self.age + 2.0, self.timeout)
         if g is not None:
             g.lifted |= launch
-            miss |= shallow | (push & ~launch & (self.age >= self.deadline + 0.55))
+            miss |= shallow | (push & ~launch & (self.age >= self.deadline + self.cfg.get("thrust_timeout_s", .55)))
             recovering = (self.phase == 4) & both & ~touch
             self.phase = torch.where(recovering, 5.0, self.phase)
             self.stable = torch.where(

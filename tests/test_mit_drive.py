@@ -74,8 +74,13 @@ def test_mode_isolation():
         validate_profile(dict(cfg, current_limit_a=-1))
 
 
-def test_restore_displaced_joint():
+@pytest.mark.parametrize("legacy", [False, True])
+def test_restore_displaced_joint(legacy):
     t = fixture()
+    if legacy:
+        t.mit_params[0, 2] = 12.
+    else:
+        t.cfg.max_slew_nm_s = load_overlay(Path("modes/universal_c/jump_mix_training.json"))["actuator"]["max_slew_nm_s"]
     t._entity.data.joint_pos[:, 0] = .12
     for _ in range(1000):
         Action.apply_actions(t)
@@ -401,3 +406,13 @@ def test_wheel_trial_matches_config_without_changing_legs():
             Action.apply_actions(term)
         for term in (gpu, sweep):
             torch.testing.assert_close(term._delivered_torque.cpu(), cpu._delivered_torque)
+
+
+def test_sag_plateaus_at_rated_load():
+    t = fixture()
+    t._raw_actions[:, 1] = torch.tensor([.3, .7, 1.])
+    t.delay_jitter_steps.zero_()
+    for _ in range(200):
+        Action.apply_actions(t)
+    assert (t.mit_diag[:, 1, 2] > 4.).all()
+    torch.testing.assert_close(t._applied_torque[:, 1], torch.full((3,), 4 * (1 - t.cfg.battery_sag_fraction)))

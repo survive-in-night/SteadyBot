@@ -114,7 +114,8 @@ def drive(
                 pi_state[world, side, 1] = goal
                 requested += pi_state[world, side, 0]
     envelope = wp.clamp(1.0 - wp.abs(speed) / speeds[0, motor], 0.0, 1.0)
-    sag = wp.clamp(battery[world, 0] * wp.where(voltage > 0.0, voltage, 1.0) - sag_factor * wp.abs(requested) / maximum, 0.0, 1.2)
+    # Saturated PD requests cannot draw more than the current limit.
+    sag = wp.clamp(battery[world, 0] * wp.where(voltage > 0.0, voltage, 1.0) - sag_factor * wp.min(wp.abs(requested) / maximum, 1.0), 0.0, 1.2)
     limit = maximum * envelope * sag * strength[world, 0] * thermal[world, 0]
     if voltage > 0.0:
         limit = wp.min(limit, wp.min(maximum, params[motor, 4]))
