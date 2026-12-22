@@ -1,0 +1,86 @@
+"""Independent Jump Mix evaluation in a fresh simulator."""
+
+import hashlib
+import torch
+
+
+def advance(previous, iteration, report):
+    """Only paired independent successes can reduce the jump teacher."""
+    if iteration <= previous.get("iteration", -1):
+        return previous
+    passed = True
+    for name in ("stationary", "moving"):
+        row = report[name]
+        if row["trials"] != 128 or not 0 <= row["landed"] <= row["lift"] <= 128:
+            raise ValueError("Invalid solo jump counts")
+        passed &= row["lift"] >= 96 and row["landed"] >= 77
+    streak = previous.get("streak", 0) if previous.get("iteration") == iteration - 100 else 0
+    streak = streak + 1 if passed else 0
+    level = max(0, previous.get("level", 4) - int(streak >= 2))
+    return dict(iteration=iteration, streak=streak % 2, level=level, report=report)
+
+
+@torch.inference_mode()
+def trial(w, policy, env):
+    j = env.jump
+    env.ppo_updates = 3801
+    j.skills.updates = 2000
+    j.guide.off = True
+    j.guide.fade = 0.0
+    j.evaluation = True
+    assert j.guide.wheels is None
+    w.seed(742)
+    env.steadybot_episode_counters.zero_()
+    obs, _ = w.reset()
+    policy.reset(torch.ones_like(j.task, dtype=torch.bool))
+    fingerprint = hashlib.sha256(
+        torch.cat(
+            [
+                env.sim.data.qpos.clone(),
+                env.sim.data.qvel.clone(),
+                env.action_manager.get_term("torque").mit_gains,
+                j.xyz,
+            ],
+            1,
+        )
+        .cpu()
+        .numpy()
+        .tobytes()
+    ).hexdigest()
+    alive = torch.ones_like(j.task, dtype=torch.bool)
+    stats = torch.zeros((768, 7), device=env.device)
+    for i in range(500):
+        obs, _, done, _ = w.step(policy(obs))
+        ended = done.flatten().bool()
+        policy.reset(ended)
+        alive &= ~ended
+        stats = torch.maximum(
+            stats,
+            torch.stack(
+                [
+                    j.phase == 1,
+                    j.phase == 2,
+                    j.flight > 0,
+                    j.landings > 0,
+                    j.peak,
+                    j.flight,
+                    j.guide.strength,
+                ],
+                1,
+            )
+            * alive[:, None],
+        )
+    if stats[:, 6].max().item() != 0:
+        raise RuntimeError("Assisted jump in solo evaluation")
+    result = dict(starts=fingerprint, seed=742)
+    for name, b in zip(["stationary", "moving"], stats[512:].cpu().split(128)):
+        peak = b[b[:, 2] > 0, 4]
+        result[name] = dict(
+            trials=len(b),
+            prepared=int(b[:, 0].sum()),
+            pushed=int(b[:, 1].sum()),
+            lift=int(b[:, 2].sum()),
+            landed=int(b[:, 3].sum()),
+            peak_m=float(peak.mean()) if len(peak) else None,
+        )
+    return result

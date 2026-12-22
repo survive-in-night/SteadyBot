@@ -395,6 +395,7 @@ class Jump:
         self.interval = round(cfg.get("z_interval_s", 0) / env.step_dt)
         self.ticks = torch.zeros_like(zero, dtype=torch.long)
         self.applied_slot = self.ticks.clone()
+        self.depth_paid = torch.zeros_like(self.ticks, dtype=torch.bool)
         if self.interval and hasattr(env, "max_episode_length"):
             slots = env.max_episode_length // self.interval + 1
             self.samples = zero.new_zeros((env.num_envs, slots, 4))
@@ -465,6 +466,7 @@ class Jump:
         if self.guide is not None:
             self.guide.reset(ids)
         self.episodes += len(ids)
+        self.depth_paid[ids] = False
         self.ticks[ids] = self.applied_slot[ids] = 0
         if self.interval:
             # Generate independent draws at reset, without a GPU sync on every tick.
@@ -560,6 +562,7 @@ class Jump:
         self.returning = torch.where(change, returning.float(), self.returning)
         self.task = torch.where(change, task, self.task)
         self.commanded = torch.where(change[:, None], command, self.commanded)
+        self.depth_paid &= ~change
         self.applied_slot = torch.where(change, slot, self.applied_slot)
         return change
 
@@ -1083,6 +1086,12 @@ class Jump:
             # Pose assistance adds height and return bonuses after mix.reward().
             for name in ("height", "height_error", "height_progress", "reach"):
                 self.terms[name] = self.terms[name].masked_fill(self.mix.ignore_height, 0.)
+        if getattr(g, "jump_factor", 0.) > 0:
+            solo = self.solo.gather(1, self.applied_slot[:, None]).squeeze(1)
+            reached_depth = (solo & crouch & both & upright & ~fall & ~self.depth_paid
+                             & (self.actual <= .160) & ((self.task == 4) | (self.task == 5)))
+            self.terms["preload"] += w["preload"] * reached_depth / dt
+            self.depth_paid |= reached_depth
         if self.tilt_curve:
             improving = (self.tilt_cosine > self.previous_up) & both & (self.slot_age > dt)
             guard_ground_rewards(self.terms, self.tilt_blocked, improving)

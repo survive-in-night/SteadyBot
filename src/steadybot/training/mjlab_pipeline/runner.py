@@ -162,7 +162,13 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                         result["total_imitation"] = wheels.loss + sum(wheels.legs.losses)
                         if self.alg.imitation.combined:
                             for key, name in (("imitation_angles", "angles"), ("imitation_height", "height")):
-                                result["total_imitation"] += result[key] * used_pose * self.alg.imitation.cfg[name]
+                                gain = used_pose if name == "height" else 1.
+                                result["total_imitation"] += result[key] * gain * self.alg.imitation.cfg[name]
+                            result["jump_help"] = self.alg.imitation.guide.jump_factor
+                            for mode, counts in self.alg.imitation.gate.get("report", {}).items():
+                                if mode in ("stationary", "moving"):
+                                    for metric in ("lift", "landed"):
+                                        result[f"solo_{mode}_{metric}"] = counts[metric] / counts["trials"]
             if self.lr_decay:
                 self.lr_decay_updates += 1
             self._set_or_clamp_action_std()
@@ -426,6 +432,38 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if getattr(self,"_evaluated_path",None) == path:
             return
         checkpoint = Path(path)
+        imitation = getattr(getattr(self, "alg", None), "imitation", None)
+        it = self.current_learning_iteration
+        if (getattr(imitation, "combined", False) and it > 0 and it % 100 == 0
+                and checkpoint.name == f"model_{it}.pt"
+                and it > imitation.gate.get("iteration", -1)
+                and (checkpoint.parent / "provenance.json").is_file()):
+            from .jump_probe import advance
+            output = checkpoint.parent / "evaluations"
+            probe = output / f"jump_{it}.json"
+            if self.live_bridge:
+                self.live_bridge.set_evaluating(True)
+            try:
+                output.mkdir(exist_ok=True)
+                clean = {k:v for k,v in os.environ.items() if not k.startswith("STEADYBOT_LIVE")
+                         and k != "STEADYBOT_INITIALIZE_ACTOR"}
+                with probe.with_suffix(".log").open("w") as stream:
+                    subprocess.run(
+                        [sys.executable, "-m", "steadybot.training.mjlab_pipeline.jump_eval",
+                         str(checkpoint), "--jump-probe", str(probe)],
+                        env=clean, stdout=stream, stderr=subprocess.STDOUT, check=True,
+                        timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                gate = advance(imitation.gate, it, json.loads(probe.read_text(encoding="utf-8")))
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+                print(f"[Solo jumps] {it} failed, keeping assistance: {exc}", flush=True)
+            else:
+                imitation.gate = gate
+                imitation.guide.jump_factor = gate["level"] / 5
+                print(f"[Solo jumps] {gate}", flush=True)
+                self._save_snapshot(path, infos)
+            finally:
+                if self.live_bridge:
+                    self.live_bridge.set_evaluating(False)
         latest = checkpoint.parent / "latest.pt"
         temporary = checkpoint.parent / ".latest.pt.tmp"
         shutil.copyfile(checkpoint, temporary)

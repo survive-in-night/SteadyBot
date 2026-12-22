@@ -266,6 +266,12 @@ class Guide:
             allowed=(j.task==1)|(j.task==2)|(((j.task==4)|(j.task==5)) & ~solo)
             assist=torch.where(allowed,assist,0.)
             scale=torch.where(allowed,scale,1.)
+            if hasattr(self, "jump_factor"):
+                jumping = ((j.task == 4) | (j.task == 5)) & (p > 0)
+                gain = 0. if self.off or j.manual else self.jump_factor
+                amount = (~solo).float() * gain
+                assist = torch.where(jumping, amount, assist)
+                scale = torch.where(jumping, 1 - .85 * amount, scale)
         self.strength.copy_(assist if self.pose is not None else assist * (p > 0))
         hip = torch.acos(
             ((height - HEIGHT_OFFSET) / (2 * j.cfg["link_m"])).clamp(-1, 1)
@@ -286,7 +292,9 @@ class Guide:
             )
             moving = (p == 0) & (j.xyz[:, 2] <= 0.5) & (j.xyz[:, :2].norm(dim=1) > 1e-5)
             self.demo[:, :4].copy_(ref.clamp(-1, 1))
-            self.demo[:, 4:].copy_(torch.stack((pose, p > 0, moving, height), 1))
+            # Signed phase tag for Jump Mix only. Negative marks thrust.
+            jump = torch.where(p == 2, -1., (p > 0).float()) if hasattr(self, "jump_factor") else p > 0
+            self.demo[:, 4:].copy_(torch.stack((pose, jump, moving, height), 1))
         legs = action[:, self.slots]
         mixed = (assist[:, None] * ref + scale[:, None] * legs).clamp(-1, 1)
         active = (p > 0) | (assist > 0) if self.pose is not None else p > 0

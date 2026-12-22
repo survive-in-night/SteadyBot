@@ -665,3 +665,25 @@ These are simulator trials, not policy scores. Current-limited PD requests
 now cap the fractional sag term at rated load. Jump Mix anticipates 75 ms
 of descent before reversing thrust, with a 360 ms crouch ramp and 360 ms
 thrust timeout. The knee reference uses 22% of positive travel during thrust.
+
+### Jump Mix solo checks and teacher decay
+
+Every numbered Jump Mix checkpoint divisible by 100 (starting at 100)
+runs a separate actor-only simulator. Training waits during the check.
+The probe uses seed 742 and Z = 0.8, with 128 stationary and 128 moving
+starts. It observes the first episode for at most 10 seconds. Counts are
+per robot, including at most one success per category. Mean peak COM rise
+is conditional on confirmed liftoff. See evaluations/jump_<iteration>.json
+and its companion log. Failed probes leave assistance unchanged.
+
+Both groups must each record at least 96 liftoffs and 77 stable landings
+in two consecutive checks. Each qualifying pair reduces the jump reference
+by 20 percentage points from 80% to zero. Checkpoints retain the streak
+and level. One quarter of commands are sampled for unassisted practice.
+A solo crouch at or below 160 mm with upright support earns a one-time
+preload bonus per command while the teacher is active.
+
+The angle loss uses weight 1.5 and separately averages thrust and other
+jump phases before applying the jump gain. The posture angle and height
+(weight 0.5) terms keep the time-based posture decay. Uphill assistance
+has its own schedule. Neither the teacher nor the gate runs on the robot.

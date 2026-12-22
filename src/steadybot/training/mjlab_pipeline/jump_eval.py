@@ -10,7 +10,7 @@ import torch
 
 
 @torch.no_grad()
-def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, wheel_limits=None, mit_trials=None, terrain_trials=False):
+def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, jump_probe=False, wheel_limits=None, mit_trials=None, terrain_trials=False):
     import mjlab.tasks  # noqa: F401 - register the task before loading it
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
@@ -34,6 +34,8 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
         for key in ("inertial_parameters", "joint_damping", "wheel_friction", "encoder_bias"):
             cfg.events[key].func = pair_randomization(cfg.events[key].func)
         cfg.scene.num_envs = 128 * (len(mit_trials) if mit_trials else (27 if terrain_trials == "drive" else 4))
+    if jump_probe:
+        cfg.scene.num_envs = 6 * 128
     cfg.seed = 742
     cfg.auto_reset = True
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
@@ -59,6 +61,9 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
         if wheel_limits:
             from .wheel_eval import compare
             return compare(wrapper, policy, env, wheel_limits)
+        if jump_probe:
+            from .jump_probe import trial
+            return trial(wrapper, policy, env)
         if stand_probe:
             from .universal import evaluate_stand
             return evaluate_stand(wrapper, policy, env)
@@ -424,7 +429,10 @@ def compare(folder):
 
 
 if __name__ == "__main__":
-    if sys.argv[2:3] == ["--stand-probe"]:
+    if sys.argv[2:3] == ["--jump-probe"]:
+        result = evaluate(Path(sys.argv[1]).resolve(), jump_probe=True)
+        Path(sys.argv[3]).write_text(json.dumps(result), encoding="utf-8")
+    elif sys.argv[2:3] == ["--stand-probe"]:
         result = evaluate(Path(sys.argv[1]).resolve(), stand_probe=True)
         Path(sys.argv[3]).write_text(json.dumps(result), encoding="utf-8")
     else:

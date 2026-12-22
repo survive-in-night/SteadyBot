@@ -43,7 +43,7 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
             if targets.shape[-1] == 21:
                 # Restore the independent posture/jump labels, without a movement anchor.
                 posture = posture_losses(output, targets[..., 14:18], dead, targets[..., 18],
-                                         targets[..., 19], targets[..., 20:21], bounds, link)
+                                         targets[..., 19], targets[..., 20:21], bounds, link, targets[..., 8])
                 weighted = torch.cat((weighted, torch.stack(posture)))
             return torch.cat((weighted, loss.unsqueeze(0)))
         return torch.stack((loss.new_zeros(()), loss.new_zeros(()), loss))
@@ -53,13 +53,20 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
     return torch.stack((imitation, vertical, anchor))
 
 
-def posture_losses(output, ref, dead, pose, jump, goal, bounds, link):
+def posture_losses(output, ref, dead, pose, jump, goal, bounds, link, pose_gain=None):
     legs = torch.cat((output[..., :2], output[..., 4:6]), dim=-1)
     label = ref * (1 - dead) + ref.sign() * dead
 
     mse = (legs - label).square().mean(-1)
     # Give short takeoff phases a signal independent of the number of holds.
-    imitation = average(mse, pose) + average(mse, jump)
+    if pose_gain is None:
+        imitation = average(mse, pose) + average(mse, jump)
+    else:
+        # Column 19 carries a gain, not a sample count. Keep short thrusts
+        # visible even when almost all jump samples are still crouching.
+        imitation = average(mse * pose_gain, pose)
+        for mask in (jump < 0, jump > 0):
+            imitation = imitation + average(mse * jump.abs(), mask)
     motor = legs.sign() * ((legs.abs() - dead) / (1 - dead)).clamp_min(0)
     # Straight-through gradient across the dead band. Predict loaded leg
     # length from knee angle, compensating the same spring offset as the guide.
@@ -97,6 +104,9 @@ class Imitation:
     def start(self, actor, saved):
         if self.teacher is None:
             self.guide=self.env.jump.guide
+            if self.combined:
+                self.gate = (saved or {}).get("jump_gate", {})
+                self.guide.jump_factor = self.gate.get("level", 4) / 5
             self.updates=max(0,self.env.jump.skills.updates)
             self.base_weights=self.weights.clone()
             self.guide.fade=assistance(self.cfg,self.updates)
@@ -113,6 +123,7 @@ class Imitation:
                     if self.combined:
                         self.weights = torch.cat((self.weights[:3], self.base_weights[:2] * self.guide.fade,
                                                   self.weights[-1:]))
+                        self.weights[3] = self.base_weights[0]
                 else:
                     self.weights[2] = self.guide.wheels.cfg["loss"]
             return
@@ -123,7 +134,7 @@ class Imitation:
         self.guide.fade = assistance(self.cfg, self.updates)
 
     def state(self):
-        return {"updates": self.updates, "teacher": self.teacher.state_dict() if self.teacher is not None else None}
+        return {"jump_gate": getattr(self, "gate", {}), "updates": self.updates, "teacher": self.teacher.state_dict() if self.teacher is not None else None}
 
     @torch.no_grad()
     def before_step(self, step, obs):
@@ -148,6 +159,8 @@ class Imitation:
                 target[:, 14:18].copy_(target[:, :4])
                 target[:, 18:20].copy_(target[:, 5:7])
                 target[:, 20].copy_(target[:, 8])
+                target[:, 8].fill_(self.guide.fade)
+                target[:, 19].mul_(self.guide.jump_factor)
             target[:,7].zero_()
             wheels = self.guide.wheels
             if wheels is not None:
@@ -173,7 +186,7 @@ class Imitation:
         self.updates += 1
         self.guide.fade = assistance(self.cfg, self.updates)
         if self.combined:
-            self.weights[3:5].copy_(self.base_weights[:2] * self.guide.fade)
+            self.weights[4].copy_(self.base_weights[1] * self.guide.fade)
         if self.guide.wheels is not None:
             wheels = self.guide.wheels
             used = wheels.peak
