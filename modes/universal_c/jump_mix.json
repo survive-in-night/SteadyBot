@@ -291,6 +291,7 @@
       "brake": 0.55,
       "return_gain": 0.45,
       "lr_start_step": 3500,
+      "lr_decay_start": 4026,
       "lr_steps": 6500,
       "lr_floor": 8e-07,
       "action_rate": 0.04,

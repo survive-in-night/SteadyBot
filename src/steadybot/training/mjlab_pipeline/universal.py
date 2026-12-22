@@ -9,8 +9,13 @@ from . import mdp
 
 def cosine_lr(initial, cfg, iteration):
     """Use the absolute PPO iteration so checkpoint resumes retain the phase."""
-    local = iteration - cfg.get("lr_start_step", 0)
-    last = max(1, cfg["lr_steps"] - 1)
+    start = cfg.get("lr_start_step", 0)
+    end = start + cfg["lr_steps"] - 1
+    decay = cfg.get("lr_decay_start", start)
+    if not start <= decay <= end:
+        raise ValueError("LR decay must start within the stage")
+    local = iteration - decay
+    last = max(1, end - decay)
     if local <= 0:
         return initial
     floor = cfg["lr_floor"]
