@@ -306,4 +306,6 @@ class Guide:
         self.command.copy_(legs * torch.where(legs < 0, self.bounds[1], self.bounds[0]))
         if self.wheels is not None:
             self.wheels.apply(j, action, self.off)
+            if self.wheels.jump_gains is not None and hasattr(self, "jump_factor"):
+                self.wheels.stabilize_jump(j, action, solo, gain, self.robot_data)
         return action

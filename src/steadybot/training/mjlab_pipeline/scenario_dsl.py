@@ -437,6 +437,13 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or settings["hip_deg"] > 10 or settings["shorten_m"] > .02
                         or settings["pitch_deg"] > 8):
                     raise ScenarioValidationError("Invalid climb assistance")
+            if "jump_wheel_gains" in u:
+                gains = u["jump_wheel_gains"]
+                if (u.get("focus") != "jump_mix" or u["wheel"].get("mode") != "torque"
+                        or "leg_assist" not in u or not isinstance(gains, dict)
+                        or set(gains) != {"balance", "preload", "thrust", "flight", "touch", "recover"}
+                        or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in gains.values())):
+                    raise ScenarioValidationError("Invalid Jump Mix wheel stabilization gains")
             if "leg_assist" in u:
                 legs = u["leg_assist"]
                 if ("wheel_assist" not in u or not isinstance(legs, dict)

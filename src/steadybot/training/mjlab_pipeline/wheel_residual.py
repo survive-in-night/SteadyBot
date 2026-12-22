@@ -3,7 +3,7 @@
 from .hardware import RADIUS, TORQUE
 import torch
 
-from .jump_mix import REACH, FOLLOW, DRIVE, MANEUVER
+from .jump_mix import REACH, FOLLOW, DRIVE, MANEUVER, JUMP, MOVING
 from .robot import HALF_TRACKS
 
 
@@ -33,6 +33,11 @@ class WheelGuide:
         self.teacher = torch.zeros_like(j.xyz[:, :2])
         self.policy = torch.zeros_like(self.teacher)
         self.final = torch.zeros_like(self.teacher)
+        self.jump_strength = torch.zeros_like(self.strength)
+        phases = u.get("jump_wheel_gains")
+        self.jump_gains = None if not phases else j.xyz.new_tensor([
+            phases[name] for name in ("balance", "preload", "thrust", "flight", "touch", "recover")
+        ])
         self.loss = 0.0
         self.boost = None if self.direct else self.cfg.get("boost")
         self.boost_scale = j.xyz.new_zeros(())
@@ -97,6 +102,25 @@ class WheelGuide:
         corrected = (self.final + change.nan_to_num()).clamp(-1, 1)
         self.extra.copy_(corrected - self.final)
         self.final.copy_(corrected)
+
+    def stabilize_jump(self, j, action, solo, factor, robot):
+        """Blend only common wheel torque. Keep steering and the PPO sample intact."""
+        active = ((j.task == JUMP) | (j.task == MOVING)) & ~solo & (j.xyz[:, 2] > .5)
+        strength = active.float() * factor
+        gain = self.jump_gains[j.phase.long()]
+        reference = (gain * (2 * robot.projected_gravity_b[:, 0]
+                             + .18 * robot.root_link_ang_vel_b[:, 1])).clamp(-.8, .8)
+        pair = action[:, 2::4]
+        common = pair.mean(1)
+        room = 1 - .5 * (pair[:, 0] - pair[:, 1]).abs()
+        target = reference.clamp(-room, room)
+        delta = (target - common)[:, None]
+        enabled = (strength > 0)[:, None]
+        self.jump_strength.copy_(strength)
+        self.teacher.copy_(torch.where(enabled, pair + delta, self.teacher))
+        self.strength.copy_(torch.where(active, strength, self.strength))
+        self.final.copy_(torch.where(enabled, pair + strength[:, None] * delta, self.final))
+        pair.copy_(torch.where(enabled, self.final.clamp(-1, 1), pair))
 
     def apply(self, j, action, off):
         if self.direct:

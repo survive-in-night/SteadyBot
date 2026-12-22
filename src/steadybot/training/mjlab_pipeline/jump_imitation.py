@@ -40,7 +40,14 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
             command = torch.cat((output[..., 0::4], output[..., 1::4], output[..., 3::4]), -1)
             mse = (command - label).square().unflatten(-1, (3, 2)).mean(-1)
             weighted = (mse * targets[..., 11:14]).reshape(-1, 3).sum(0) / max(1, error.numel())
-            if targets.shape[-1] == 21:
+            if targets.shape[-1] == 22:
+                # Match common torque after the dead band without teaching a yaw command.
+                strength = targets[..., 21]
+                raw = output[..., 2::4]
+                applied = raw.sign() * ((raw.abs() - dead) / (1 - dead)).clamp_min(0)
+                common = (raw + (applied - raw).detach()).mean(-1)
+                loss = loss + average((common - speed.mean(-1)).square() * strength, strength > 0)
+            if targets.shape[-1] in (21, 22):
                 # Restore the independent posture/jump labels, without a movement anchor.
                 posture = posture_losses(output, targets[..., 14:18], dead, targets[..., 18],
                                          targets[..., 19], targets[..., 20:21], bounds, link, targets[..., 8])
@@ -96,7 +103,7 @@ class Imitation:
         u = env.jump.cfg.get("universal", {})
         self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
-            (*algo.storage.actions.shape[:2], 21 if self.combined else 16)
+            (*algo.storage.actions.shape[:2], 22 if self.combined else 16)
         )
         self.updates = 0
         self.legs_cfg = env.jump.cfg.get("universal", {}).get("leg_assist")
@@ -115,6 +122,8 @@ class Imitation:
                 from .wheel_residual import WheelGuide
                 self.guide.wheels = WheelGuide(self.env.jump)
                 self.guide.wheels.schedule(self.env.ppo_updates)
+                if self.guide.wheels.jump_gains is not None:
+                    self.guide.robot_data = self.env.scene["robot"].data
                 if self.legs_cfg is not None:
                     self.weights = self.weights.new_tensor([
                         *(self.legs_cfg[k]["loss"] for k in ("hip", "knee", "roll")),
@@ -161,6 +170,7 @@ class Imitation:
                 target[:, 20].copy_(target[:, 8])
                 target[:, 8].fill_(self.guide.fade)
                 target[:, 19].mul_(self.guide.jump_factor)
+                target[:, 21].copy_(torch.where(valid, self.guide.wheels.jump_strength, 0.))
             target[:,7].zero_()
             wheels = self.guide.wheels
             if wheels is not None:
@@ -170,7 +180,7 @@ class Imitation:
                     target[:, 5:7].copy_(legs.teacher[:, 4:])
                     target[:, 11:14].copy_(legs.strength)
                     target.masked_fill_(~valid[:, None], 0)
-                target[:, 7].copy_(torch.where(valid, wheels.strength, 0.0))
+                target[:, 7].copy_(torch.where(valid & (wheels.jump_strength == 0), wheels.strength, 0.0))
                 target[:, 9:11].copy_(torch.where(valid[:, None], wheels.teacher, 0.0))
             return
         self.teacher.reset(done.reshape(-1).bool() | ~valid)

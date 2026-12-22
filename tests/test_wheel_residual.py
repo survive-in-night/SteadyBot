@@ -305,7 +305,7 @@ def test_mix_keeps_jump_and_climb_labels_separate():
                           climb_delay=torch.zeros(4), rollback_time=torch.zeros(4)))
     algo = NS(storage=NS(actions=torch.zeros(1,4,8), num_envs=4), world_replay=True, num_mini_batches=1)
     j.skills.updates = 200
-    im = Imitation(algo, NS(jump=j, ppo_updates=3700), j.cfg["imitation"])
+    im = Imitation(algo, NS(jump=j, ppo_updates=3700, scene={"robot": NS(data=None)}), j.cfg["imitation"])
     im.start(None, None)
     im.targets.zero_()
     action = torch.zeros(4, 8)
@@ -323,3 +323,32 @@ def test_mix_keeps_jump_and_climb_labels_separate():
     action.zero_()
     im.guide.wheels.apply(j, action, False)
     assert not action.any()
+
+
+def test_jump_wheel_phases_solo_and_common_torque_loss():
+    j = fixture()
+    j.cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    j.task = torch.tensor([4, 5, 4, 3])
+    j.xyz[:, 2] = .8
+    w = WheelGuide(j)
+    w.schedule(6000)
+    robot = NS(projected_gravity_b=torch.full((4, 3), .1), root_link_ang_vel_b=torch.zeros(4, 3))
+    solo = torch.tensor([False, False, True, False])
+    raw = torch.zeros(4, 8)
+    raw[:, 2], raw[:, 6] = .1, -.1
+    for phase, gain in enumerate(w.jump_gains):
+        j.phase = torch.full((4,), phase)
+        action = raw.clone()
+        w.stabilize_jump(j, action, solo, .8, robot)
+        torch.testing.assert_close(action[:2, 2::4], raw[:2, 2::4] + .8 * gain * .2)
+        assert torch.equal(action[2:], raw[2:])
+    targets = torch.zeros(4, 22)
+    targets[:, 9:11] = w.teacher
+    targets[:, 21] = w.jump_strength
+    mean = torch.zeros_like(raw, requires_grad=True)
+    loss = losses(mean, targets, torch.ones(2, 4), .14, True, {})[-1]
+    loss.backward()
+    assert mean.grad[0, 2] == mean.grad[0, 6] < 0 and not mean.grad[2:].any()
+    action = raw.clone()
+    w.stabilize_jump(j, action, solo, 0., robot)
+    assert torch.equal(action, raw) and not w.jump_strength.any()

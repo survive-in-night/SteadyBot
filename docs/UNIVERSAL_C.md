@@ -687,3 +687,17 @@ The angle loss uses weight 1.5 and separately averages thrust and other
 jump phases before applying the jump gain. The posture angle and height
 (weight 0.5) terms keep the time-based posture decay. Uphill assistance
 has its own schedule. Neither the teacher nor the gate runs on the robot.
+
+### Jump Mix wheel stabilization
+
+The training-only wheel teacher uses body pitch feedback for jump commands,
+including the balance interval before preload. The gains in jump_wheel_gains
+are 0.32 for balance, 0.30 for preload, 0.32 for thrust, 0.31 for flight,
+0.27 for touchdown and 0.26 for recovery. The reference common normalized
+torque is gain times (2 times projected gravity X plus 0.18 times gyro Y),
+clipped to +/-0.8 and to the available torque after reserving steering.
+The jump gate blends this with the sampled common torque. Solo worlds and
+manual control bypass the correction. Wheel imitation includes a separate
+mean squared error on assisted jump samples after the motor dead band,
+weighted by jump assistance and the wheel loss coefficient. It does not
+train the steering difference. The uphill fade schedule remains independent.
