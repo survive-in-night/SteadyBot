@@ -131,6 +131,11 @@ def main(source=None):
     remaining = reach
     if source is not None:
         step = int(source.stem.removeprefix("model_"))
+        if reach <= step < reach + mix - 1:
+            check_checkpoint(source, step)
+            final = train(folder, "jump_mix", "jump_mix_training.json", reach + mix - step - 1, source)
+            check_checkpoint(final / f"model_{reach + mix - 1}.pt", reach + mix - 1)
+            return
         if not 0 <= step < reach - 1:
             raise ValueError("Expected an unfinished ReachPoint checkpoint")
         check_checkpoint(source, step)

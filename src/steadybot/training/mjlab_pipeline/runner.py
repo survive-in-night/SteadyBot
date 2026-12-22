@@ -148,6 +148,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if (self.jump or {}).get("universal"):
                 self._steadybot_training_env.unwrapped.ppo_updates += 1
             if getattr(self.alg,"imitation",None) is not None:
+                used_pose = self.alg.imitation.guide.fade
                 result["assistance_multiplier"]=self.alg.imitation.finish()
                 wheels = self.alg.imitation.guide.wheels
                 if wheels is not None:
@@ -159,6 +160,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                             result[key] *= wheels.legs.cfg[group]["loss"]
                             wheels.legs.losses[i] = result[key]
                         result["total_imitation"] = wheels.loss + sum(wheels.legs.losses)
+                        if self.alg.imitation.combined:
+                            for key, name in (("imitation_angles", "angles"), ("imitation_height", "height")):
+                                result["total_imitation"] += result[key] * used_pose * self.alg.imitation.cfg[name]
             if self.lr_decay:
                 self.lr_decay_updates += 1
             self._set_or_clamp_action_std()

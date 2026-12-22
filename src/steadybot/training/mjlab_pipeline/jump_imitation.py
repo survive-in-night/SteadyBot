@@ -14,6 +14,10 @@ def assistance(cfg, updates):
     )
 
 
+def average(x, mask):
+    return (x * mask).sum() / mask.sum().clamp_min(1)
+
+
 def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
     # Compare deterministic policy outputs before the motor dead zone. Inverting
     # the dead zone on the label preserves gradients even at a zero command.
@@ -36,13 +40,22 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
             command = torch.cat((output[..., 0::4], output[..., 1::4], output[..., 3::4]), -1)
             mse = (command - label).square().unflatten(-1, (3, 2)).mean(-1)
             weighted = (mse * targets[..., 11:14]).reshape(-1, 3).sum(0) / max(1, error.numel())
+            if targets.shape[-1] == 21:
+                # Restore the independent posture/jump labels, without a movement anchor.
+                posture = posture_losses(output, targets[..., 14:18], dead, targets[..., 18],
+                                         targets[..., 19], targets[..., 20:21], bounds, link)
+                weighted = torch.cat((weighted, torch.stack(posture)))
             return torch.cat((weighted, loss.unsqueeze(0)))
         return torch.stack((loss.new_zeros(()), loss.new_zeros(()), loss))
+    imitation, vertical = posture_losses(output, ref, dead, pose, jump, targets[..., 8:9], bounds, link)
+    # The last action is unused. Moving jumps have their own phase references.
+    anchor = average((output[..., :7] - targets[..., 9:]).square().mean(-1), move)
+    return torch.stack((imitation, vertical, anchor))
+
+
+def posture_losses(output, ref, dead, pose, jump, goal, bounds, link):
     legs = torch.cat((output[..., :2], output[..., 4:6]), dim=-1)
     label = ref * (1 - dead) + ref.sign() * dead
-
-    def average(x, mask):
-        return (x * mask).sum() / mask.sum().clamp_min(1)
 
     mse = (legs - label).square().mean(-1)
     # Give short takeoff phases a signal independent of the number of holds.
@@ -54,10 +67,8 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
     radians = motor * torch.where(motor < 0, bounds[1], bounds[0])
     knee = radians[..., 1::2] - 0.75 / 12
     height = HEIGHT_OFFSET + 2 * link * torch.cos(math.radians(50) - knee * 0.5)
-    vertical = average(((height - targets[..., 8:9]) / 0.05).square().mean(-1), pose)
-    # The last action is unused. Moving jumps have their own phase references.
-    anchor = average((output[..., :7] - targets[..., 9:]).square().mean(-1), move)
-    return torch.stack((imitation, vertical, anchor))
+    vertical = average(((height - goal) / 0.05).square().mean(-1), pose)
+    return imitation, vertical
 
 
 class Imitation:
@@ -75,8 +86,10 @@ class Imitation:
         self.weights = algo.storage.actions.new_tensor(
             [cfg[k] for k in ("angles", "height", "movement")]
         )
+        u = env.jump.cfg.get("universal", {})
+        self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
-            (*algo.storage.actions.shape[:2], 16)
+            (*algo.storage.actions.shape[:2], 21 if self.combined else 16)
         )
         self.updates = 0
         self.legs_cfg = env.jump.cfg.get("universal", {}).get("leg_assist")
@@ -97,6 +110,9 @@ class Imitation:
                         *(self.legs_cfg[k]["loss"] for k in ("hip", "knee", "roll")),
                         self.guide.wheels.cfg["loss"],
                     ])
+                    if self.combined:
+                        self.weights = torch.cat((self.weights[:3], self.base_weights[:2] * self.guide.fade,
+                                                  self.weights[-1:]))
                 else:
                     self.weights[2] = self.guide.wheels.cfg["loss"]
             return
@@ -128,6 +144,10 @@ class Imitation:
         target[:, 5:9].copy_(self.guide.demo[:, 4:])
         target.masked_fill_(~valid[:, None], 0)
         if self.teacher is None:
+            if self.combined:
+                target[:, 14:18].copy_(target[:, :4])
+                target[:, 18:20].copy_(target[:, 5:7])
+                target[:, 20].copy_(target[:, 8])
             target[:,7].zero_()
             wheels = self.guide.wheels
             if wheels is not None:
@@ -152,6 +172,8 @@ class Imitation:
                 self.weights.copy_(self.base_weights*assistance(self.cfg,self.updates+1))
         self.updates += 1
         self.guide.fade = assistance(self.cfg, self.updates)
+        if self.combined:
+            self.weights[3:5].copy_(self.base_weights[:2] * self.guide.fade)
         if self.guide.wheels is not None:
             wheels = self.guide.wheels
             used = wheels.peak

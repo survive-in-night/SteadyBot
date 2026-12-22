@@ -450,7 +450,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 times = ("start", "full", "fade", "off")
                 gains = ("peak", "turn", "drive", "brake", "brake_xy")
                 params = ("loss", "turn_rad", "speed_m_s", "yaw_gain", "yaw_rad_s")
-                if (u.get("focus") != "reach_terrain" or not isinstance(a, dict)
+                if (u.get("focus") not in ("reach_terrain", "jump_mix") or not isinstance(a, dict)
                         or not all(type(a.get(k)) is int for k in times)
                         or not 0 <= a["start"] < a["full"] <= a["fade"] < a["off"]
                         or not all(type(a.get(k)) in (int, float) and math.isfinite(a[k])

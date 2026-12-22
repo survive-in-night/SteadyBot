@@ -628,9 +628,9 @@ These signals measure command changes, not physical vibration.
 
 Terrain ReachPoint uses a training-only common torque correction. It preserves
 steering and reserves one in four worlds for unassisted trials. Peak mixing
-is 0.8, wheel imitation weight 0.85. Assistance fades from update 1250 to
+is 0.95, wheel imitation weight 0.85. Assistance fades from update 1250 to
 2500. The leg reference shortens the legs and shifts the hips during uphill
-preparation. Additional torque ramps over 0.08–0.80 s of slow acceleration
+preparation. Additional torque ramps over 0.08–0.50 s of slow acceleration
 or rollback, gated by forward COM transfer. Slip reduces the added torque.
 The actor still controls signed torque directly at inference.
 
@@ -638,3 +638,12 @@ Both mountain ReachPoint and Jump Mix allow up to 7 extra degrees of
 forward pitch below the hard cutoff and target up to 10 mm of COM lead
 during acceleration. Viser compares signed wheel mean torque against
 m g r sin(grade) / 2. This static estimate excludes losses and acceleration.
+
+Jump Mix applies the uphill references to ground driving, maneuvers,
+ReachPoint and FollowPoint. Both wheels must support the robot. Braking,
+sharp turns, targets within 0.7 m and jump exercises bypass this guidance.
+The separate posture and jump imitation objectives remain active.
+The uphill schedule uses global updates 3500–3650 for ramp-up, peaks at
+95% for wheels, 25% for hips, 30% for knees and 20% for roll, and fades
+from 4250 to zero at 5500. One quarter of worlds bypass uphill guidance.
+Resume a Jump Mix checkpoint with the same universal_queue --resume command.

@@ -38,8 +38,10 @@ def test_schedule():
     values = [ramp(cfg, i) for i in [0, 499, 500, 750, 1250, 1875, 2500, 3499]]
     assert values[:2] == [0, 0]
     assert 0 < values[2] < .01
-    assert values[3:] == pytest.approx([.8, .8, .4, 0, 0])
-    assert "wheel_assist" not in Path("modes/universal_c/jump_mix.json").read_text()
+    assert values[3:] == pytest.approx([.95, .95, .475, 0, 0])
+    mix = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    cfg = mix["universal"]["wheel_assist"]
+    assert [ramp(cfg, i) for i in (3499,3650,4250,5500)] == [0,.95,.95,0]
 
 
 def test_reference_and_bypass():
@@ -266,7 +268,7 @@ def test_direct_gravity_residual_is_common_bounded_and_training_only():
         assert delta[1, 2].item() == pytest.approx(delta[1, 6].item())
         from steadybot.training.mjlab_pipeline.wheel_residual import RADIUS
         load = .5 * j.body_mass * 9.81 * RADIUS * j.uphill_grade[1].deg2rad().sin().item()
-        needed = 1.15 * load / 4.8 + .045 - .01
+        needed = 1.15 * load / 4.8 + .075 - .01
         assert delta[1, 2].item() == pytest.approx(0 if off else needed * ramp(w.cfg, step))
     w.schedule(850)
     j.mix.terrain.rollback_time[1] = .8
@@ -285,3 +287,39 @@ def test_direct_gravity_residual_is_common_bounded_and_training_only():
     action = raw.clone()
     w.apply(j, action, False)
     torch.testing.assert_close(action[:, 2::4], raw[:, 2::4])
+
+
+def test_mix_keeps_jump_and_climb_labels_separate():
+    j = fixture()
+    j.cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    j.task = torch.tensor([8, 3, 5, 7])
+    j.xyz[:, :2] = torch.tensor([1., 0.])
+    j.phase = torch.tensor([0, 0, 2, 0])
+    j.uphill_active = torch.ones(4, dtype=torch.bool)
+    j.support = torch.ones(4, 2, dtype=torch.bool)
+    j.uphill_grade = torch.full((4,), 16.)
+    j.body_mass = 3.04
+    j.pitch_rate = j.yaw_rate = j.pitch_sine = j.com_offset = torch.zeros(4)
+    j.mix = NS(distance=torch.full((4,), 2.), brake=torch.zeros(4, dtype=torch.bool),
+               terrain=NS(along=torch.zeros(4), slip_time=torch.zeros(4, 2),
+                          climb_delay=torch.zeros(4), rollback_time=torch.zeros(4)))
+    algo = NS(storage=NS(actions=torch.zeros(1,4,8), num_envs=4), world_replay=True, num_mini_batches=1)
+    j.skills.updates = 200
+    im = Imitation(algo, NS(jump=j, ppo_updates=3700), j.cfg["imitation"])
+    im.start(None, None)
+    im.targets.zero_()
+    action = torch.zeros(4, 8)
+    im.guide.wheels.apply(j, action, False)
+    assert (action[:2, 2] > 0).all() and not action[2:].any()
+    j.guide.demo[2, :4] = .4
+    j.guide.demo[2, 5] = 1.
+    im.after_step(0, None, torch.ones(4, dtype=torch.bool))
+    mean = torch.zeros_like(action, requires_grad=True)
+    aux = losses(mean, im.targets[0], torch.ones(2, 4), .14, True, im.legs_cfg)
+    assert aux[3] > 0 and aux[-1] > 0
+    (aux * im.weights).sum().backward()
+    assert mean.grad[2, 0] < 0 and mean.grad[0, 2] < 0 and not mean.grad[3].any()
+    im.guide.wheels.schedule(5500)
+    action.zero_()
+    im.guide.wheels.apply(j, action, False)
+    assert not action.any()

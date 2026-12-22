@@ -319,7 +319,10 @@ class SteadyBotPPO(PPO):
         completed_batches = 0
         totals = dict(value=0., surrogate=0., entropy=0.)
         if self.imitation is not None:
-            if self.imitation.legs_cfg is not None:
+            if self.imitation.combined:
+                totals.update(hip_imitation=0., knee_imitation=0., roll_imitation=0.,
+                              imitation_angles=0., imitation_height=0., movement_anchor=0.)
+            elif self.imitation.legs_cfg is not None:
                 totals.update(hip_imitation=0., knee_imitation=0., roll_imitation=0., movement_anchor=0.)
             else:
                 totals.update(imitation_angles=0., imitation_height=0., movement_anchor=0.)

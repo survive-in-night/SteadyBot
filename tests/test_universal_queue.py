@@ -102,3 +102,15 @@ def test_resume_reach_preserves_mix_budget(tmp_path, monkeypatch):
     queue.main(tmp_path / "model_200.pt")
     assert calls == [("reach_terrain", 3299, "model_200.pt"),
                      ("jump_mix", 6500, "model_3499.pt")]
+
+
+def test_resume_mixed_stage_only(tmp_path, monkeypatch):
+    calls = []
+    def train(folder, profile, config, count, source):
+        calls.append((profile, count, source.name))
+        return folder
+    monkeypatch.setattr(queue, "train", train)
+    monkeypatch.setattr(queue, "check_checkpoint", lambda *args: None)
+    monkeypatch.setattr(queue.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
+    queue.main(tmp_path / "model_3600.pt")
+    assert calls == [("jump_mix", 6399, "model_3600.pt")]

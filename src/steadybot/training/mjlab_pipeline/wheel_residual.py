@@ -3,7 +3,7 @@
 from .hardware import RADIUS, TORQUE
 import torch
 
-from .jump_mix import REACH
+from .jump_mix import REACH, FOLLOW, DRIVE, MANEUVER
 from .robot import HALF_TRACKS
 
 
@@ -22,6 +22,7 @@ class WheelGuide:
         u = j.cfg["universal"]
         self.cfg = u["wheel_assist"]
         self.climb_cfg = u.get("climb_assist")
+        self.mixed = u.get("focus") == "jump_mix"
         self.direct = u["wheel"].get("mode") == "torque"
         self.limit = u["wheel"].get("limit_rad_s")
         self.track = HALF_TRACKS[u["geometry"]]
@@ -103,8 +104,13 @@ class WheelGuide:
             # Add the same amount to both wheels so steering stays unchanged.
             if hasattr(j, "uphill_active"):
                 self.policy.copy_(action[:, 2::4])
-                enabled = (j.uphill_active & j.support.all(1) & (j.task == REACH)
-                           & ~self.solo & (j.mix.distance > .7) & (j.yaw_rate.abs() < .6)
+                goal = (j.task == REACH) | (j.task == FOLLOW)
+                eligible = (j.task == REACH) & (j.mix.distance > .7)
+                if self.mixed:
+                    eligible = (((goal & (j.mix.distance > .7)) | (j.task == DRIVE) | (j.task == MANEUVER))
+                                & (j.phase == 0) & ~j.mix.brake & (j.xyz[:, 0] > j.xyz[:, 1].abs()))
+                enabled = (j.uphill_active & j.support.all(1) & eligible
+                           & ~self.solo & (j.yaw_rate.abs() < .6)
                            & (not (off or j.manual)))
                 load = .5 * j.body_mass * 9.81 * RADIUS * j.uphill_grade.deg2rad().sin().relu()
                 common = self.policy.mean(1)
@@ -120,10 +126,10 @@ class WheelGuide:
                     activity = enabled * grade * need * stable
                     shape_climb_legs(self.legs, activity, activity * (1 - ready), self.climb_cfg)
                 delay = torch.maximum(terrain.climb_delay, terrain.rollback_time)
-                boost = ((delay - .08) / .72).clamp(0, 1) * ready
+                boost = ((delay - .08) / .42).clamp(0, 1) * ready
                 # Add a small launch reserve, then ramp up only after weight transfer.
                 base = 1.15 * load / TORQUE[2]
-                goal = base + grade * (.045 + .85 * boost)
+                goal = base + grade * (.075 + .85 * boost)
                 goal = torch.lerp(goal, .8 * base, slip)
                 room = (1 - self.policy.amax(1)).clamp_min(0)
                 change = torch.minimum((goal - common).relu(), room)
@@ -132,7 +138,10 @@ class WheelGuide:
                 self.final.copy_(self.policy + (change * self.strength)[:, None])
                 action[:, 2::4].copy_(self.final)
             if self.legs is not None:
-                self.legs.apply(action, (j.task == REACH) & ~self.solo & (not (off or j.manual)))
+                mask = (j.task == REACH) & ~self.solo & (not (off or j.manual))
+                if self.mixed:
+                    mask = activity if hasattr(j, "uphill_active") else torch.zeros_like(j.task)
+                self.legs.apply(action, mask)
             return
         # Use the same command as the actor. No oracle heading or body velocity.
         x, y = j.xyz[:, :2].unbind(1)

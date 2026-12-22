@@ -173,6 +173,22 @@
     "universal": {
       "geometry": "planar_v4",
       "focus": "jump_mix",
+      "leg_assist": {
+        "hip":  {"start": 3500, "full": 3650, "fade": 4250, "off": 5500, "peak": 0.25, "loss": 0.3},
+        "knee": {"start": 3500, "full": 3650, "fade": 4250, "off": 5500, "peak": 0.30, "loss": 0.3},
+        "roll": {"start": 3500, "full": 3650, "fade": 4250, "off": 5500, "peak": 0.20, "loss": 0.2}
+      },
+      "climb_assist": {
+        "filter_s": 0.20, "prepare_s": 0.20, "hip_deg": 5.0,
+        "shorten_m": 0.006, "pitch_deg": 3.5, "load_rad_s": 0.5
+      },
+      "wheel_assist": {
+        "start": 3500, "full": 3650, "fade": 4250, "off": 5500,
+        "peak": 0.95, "loss": 0.85,
+        "turn": 1.0, "drive": 0.6, "brake": 0.8,
+        "brake_xy": 0.4, "turn_rad": 0.52,
+        "speed_m_s": 0.8, "yaw_gain": 2.0, "yaw_rad_s": 1.3
+      },
       "map_spawn": {"uphill_fraction": 0.0},
       "mountain_reach_radius_m": 0.35,
       "reach_hold": {
