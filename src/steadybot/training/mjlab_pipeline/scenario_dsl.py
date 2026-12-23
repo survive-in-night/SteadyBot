@@ -445,8 +445,8 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 raise ScenarioValidationError("Reserved Get Up worlds require Jump Mix and a valid jump fraction")
             if "get_up" in u and "hip_limit_deg" in u["get_up"]:
                 limit = u["get_up"]["hip_limit_deg"]
-                if u.get("focus") != "jump_mix" or type(limit) not in (int, float) or not 30 <= limit <= 90:
-                    raise ScenarioValidationError("Get Up hip travel must be between 30 and 90 degrees")
+                if u.get("focus") != "jump_mix" or type(limit) not in (int, float) or not 30 <= limit <= 135:
+                    raise ScenarioValidationError("Get Up hip travel must be between 30 and 135 degrees")
             if "jump_wheel_gains" in u:
                 gains = u["jump_wheel_gains"]
                 if (u.get("focus") != "jump_mix" or u["wheel"].get("mode") != "torque"

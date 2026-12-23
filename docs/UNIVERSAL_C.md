@@ -325,15 +325,17 @@ For the next stage, resume the mountain checkpoint with `--scenario-config modes
 
 | Task | Starts |
 |---|---:|
-| Stationary jump | 28% |
-| Moving jump | 12% |
+| Stationary jump | 35% |
+| Moving jump | 15% |
 | Get Up | 10% |
-| Crouch | 10% |
-| ReachPoint | 10% |
-| FollowPoint | 10% |
+| Crouch | 6% |
+| ReachPoint | 7% |
+| FollowPoint | 7% |
 | Stand, extend, drive, maneuver | 5% each |
 
-With reserve_jump_worlds enabled, 4,588 of 16,384 worlds practice stationary jumps and 1,966 practice moving jumps. A fall ends the episode and clears its history, then the same world starts another jump. Command resampling preserves each jump category. With reserve_get_up_worlds enabled, another 1,638 worlds always practice Get Up. The other 8,192 draw from the remaining seven tasks. Robots start face up or face down on flat ground with Z = 0.2 and have 10 seconds to stand. Success requires one continuous second of stable wheel support at 200 ± 15 mm. Every 100 iterations the solo jump probe also runs 128 supine and 128 prone trials without guidance. The supine and prone sections in evaluations/jump_<iteration>.json report successes and mean completion time among successes. These results do not affect jump assistance decay.
+With reserve_jump_worlds enabled, 5,734 of 16,384 worlds practice stationary jumps and 2,458 practice moving jumps. A fall ends the episode and clears its history, then the same world starts another jump. Command resampling preserves each jump category. With reserve_get_up_worlds enabled, another 1,638 worlds always practice Get Up. The other 6,554 draw from the remaining seven tasks. Robots start face up or face down on flat ground with Z = 0.2 and have 10 seconds to stand. Success requires one continuous second of stable wheel support at 200 ± 15 mm. Every 100 iterations the solo jump probe also runs 128 supine and 128 prone trials without guidance. The supine and prone sections in evaluations/jump_<iteration>.json report successes and mean completion time among successes. These results control a separate Get Up schedule. With two consecutive probes at or above 77/128 successes on **each** side, the maximum residual blend and imitation weight drop by 20 percentage points from an initial 80%, down to zero. A quarter of attempts are sampled without guidance.
+
+Only Get Up expands hip travel to ±135°. The back reference extends the knees further to clear the knee pivot. The controller limits changes in hip and knee position targets to 200°/s and suppresses unloaded wheel torque while lying down. These limits also apply in solo probes. Starts use the lowest point of the knees, wheels and chassis with 2 mm clearance. With both wheels clear, a chassis height above 0.40 m or upward COM speed above 2.5 m/s ends the recovery as a failure. The controller rewards new progress toward lowering both wheels and getting upright.
 
 Target episodes retain their task until reset. The assistance decay starts at the first mixed update and resumes from mixed checkpoints. Switch profiles explicitly at a checkpoint. The older `jump_follow.json` remains available for reproducing prior runs.
 

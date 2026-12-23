@@ -405,6 +405,8 @@ class Jump:
         self.rising = torch.zeros_like(self.ticks, dtype=torch.bool)
         self.rise_hold = zero.clone()
         self.rise_best = zero.clone()
+        self.rise_side = zero.clone()
+        self.rise_up = zero.clone()
         self.depth_paid = torch.zeros_like(self.ticks, dtype=torch.bool)
         if self.interval and hasattr(env, "max_episode_length"):
             slots = env.max_episode_length // self.interval + 1
@@ -477,7 +479,7 @@ class Jump:
             self.guide.reset(ids)
         self.episodes += len(ids)
         self.rising[ids] = False
-        self.rise_hold[ids] = self.rise_best[ids] = 0.
+        self.rise_hold[ids] = self.rise_best[ids] = self.rise_up[ids] = 0.
         self.depth_paid[ids] = False
         self.ticks[ids] = self.applied_slot[ids] = 0
         if self.interval:
@@ -709,7 +711,9 @@ class Jump:
                     self.actual[ids], -gravity[ids, 2], self.age[ids], leg_contact[ids]), 1)
         if self.get_up:
             grounded = fall.clone()
-            fall = torch.where(self.rising, self.age >= self.get_up["timeout_s"], fall)
+            # A recovery must stay on the ground. Reject ballistic launches.
+            launched = clear & ((self.actual > .40) | (self.vz > 2.5))
+            fall = torch.where(self.rising, launched | (self.age >= self.get_up["timeout_s"]), fall)
         upright = gravity[:, 2] < -0.94
         still = both & upright & (self.vz.abs() < 0.18)
         self.stable = torch.where(still, self.stable + dt, 0.0)
@@ -1128,7 +1132,7 @@ class Jump:
             self.previous_up.copy_(self.tilt_cosine)
         if self.get_up:
             from .get_up import score
-            stood = score(self, grounded, gravity, both, dt)
+            stood = score(self, grounded, gravity, both, dt, gap)
             if getattr(self, "get_up_probe", False):
                 # Auto-reset clears success and hold time before wrapper.step returns.
                 self.probe_stood = stood

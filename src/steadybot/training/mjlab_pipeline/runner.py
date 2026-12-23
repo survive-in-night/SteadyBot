@@ -165,6 +165,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                                 gain = used_pose if name == "height" else 1.
                                 result["total_imitation"] += result[key] * gain * self.alg.imitation.cfg[name]
                             result["jump_help"] = self.alg.imitation.guide.jump_factor
+                            result["get_up_help"] = self.alg.imitation.guide.rise_factor
                             for mode, counts in self.alg.imitation.gate.get("report", {}).items():
                                 if mode in ("supine", "prone"):
                                     result[f"solo_{mode}_stood"] = counts["stood"] / counts["trials"]
@@ -461,6 +462,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             else:
                 imitation.gate = gate
                 imitation.guide.jump_factor = gate["level"] / 5
+                imitation.guide.rise_factor = gate.get("rise_level", 4) / 5
                 print(f"[Solo jumps] {gate}", flush=True)
                 self._save_snapshot(path, infos)
             finally:

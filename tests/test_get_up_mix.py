@@ -66,3 +66,78 @@ def test_get_up_reservation_survives_partial_resets_and_command_changes():
             assert (task[g == GET_UP_GROUP] == 0).all()
             assert (xyz[g == GET_UP_GROUP] == torch.tensor([0., 0., .2])).all()
             assert torch.equal((task == 4) | (task == 5), g >= 0)
+
+
+def test_recovery_teacher_and_limiter():
+    from steadybot.training.mjlab_pipeline.get_up import guide_rise, limit_sweep
+    from steadybot.training.mjlab_pipeline.jump_imitation import losses
+    j = SimpleNamespace(rising=torch.tensor([True, True, True, False]), manual=False,
+                        age=torch.ones(4), support=torch.zeros(4,2,dtype=torch.bool), rise_up=torch.zeros(4), rise_side=torch.tensor([1.,-1.,1.,1.]),
+                        get_up=dict(hip_limit_deg=135, slew_deg_s=200))
+    g = SimpleNamespace(slots=[0,1,4,5], off=False, strength=torch.zeros(4), rise_factor=.8)
+    a = torch.zeros(4,8)
+    guide_rise(j, g, a, torch.tensor([False,False,True,False]))
+    assert a[0,0] > 0 and a[1,0] < 0 and not a[2:].any()
+    a[3] = 1
+    limit_sweep(j, a, torch.zeros_like(a), .02)
+    assert a[:3,0].abs().max() <= 4/135 and (a[3] == 1).all()
+    ref, gain = g.rise_demo
+    target = torch.zeros(4,23)
+    target[:,14:18], target[:,22] = ref, gain
+    x = torch.zeros_like(a,requires_grad=True)
+    losses(x,target,torch.ones(2,4),.14,True,{}).sum().backward()
+    assert x.grad[0,0] < 0 < x.grad[1,0] and not x.grad[2:].any()
+    g.off = True
+    guide_rise(j, g, a, torch.zeros(4,dtype=torch.bool))
+    assert not g.strength.any()
+
+
+def test_get_up_gate_and_new_mix():
+    from steadybot.training.mjlab_pipeline.jump_probe import advance
+    from steadybot.training.mjlab_pipeline.jump_mix import jump_groups, GET_UP_GROUP
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    from pathlib import Path
+    cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    up = cfg["universal"]["get_up"]
+    groups = jump_groups(torch.arange(16384),16384,cfg["mix"]["percent"],up["jump_fraction"],True)
+    assert [(groups==k).sum().item() for k in (4,5,GET_UP_GROUP)] == [5734,2458,1638]
+    no = dict(trials=128,lift=0,landed=0)
+    good = dict(trials=128,stood=77)
+    report = dict(stationary=no,moving=no,supine=good,prone=good)
+    gate = advance({},100,report)
+    assert advance(gate,200,dict(report,prone=dict(good,stood=76)))["rise_level"] == 4
+    for i in range(200,801,100):
+        gate = advance(gate,i,report)
+    assert gate["level"] == 4 and gate["rise_level"] == 0
+
+
+def test_recovery_clearance_and_folded_knee_spawn():
+    import mujoco as mj
+    import numpy as np
+    from steadybot.training.mjlab_pipeline.jump import centered_spec
+    from steadybot.training.mjlab_pipeline.grounded_spawn import WheelKinematics
+
+    parent = mj.MjSpec()
+    parent.attach(centered_spec(.14,.2,True,"planar_v4",100,4.8,2.5),
+                  prefix="robot/",frame=parent.worldbody.add_frame())
+    model = parent.compile()
+    data = mj.MjData(model)
+    fk = WheelKinematics(model,"cpu")
+    q = torch.tensor(np.tile(model.qpos0,(2,1)),dtype=torch.float32)
+    q[:,3:7] = torch.tensor([[1.,0.,-1.,0.],[1.,0.,1.,0.]]) / np.sqrt(2)
+    bottom = fk.recovery_floor(q,torch.arange(2),q[:,3:7],.017)
+    assert abs(bottom[0].item() + .14*np.sin(np.deg2rad(50)) + .017) < 1e-5
+    assert bottom[1] > -.11
+    for side in ("left","right"):
+        def geom(name):
+            return model.geom("robot/"+side+"_"+name).id
+        upper, lower, wheel = map(geom,("upper_link_geom","lower_link_geom","wheel_geom"))
+        shell = model.geom("robot/base_collision").id
+        for hip in range(-135,136,15):
+            for knee in (-62,0,100):
+                for roll in (-10,0,10):
+                    for name, angle in zip(("hip","knee","hip_roll"),(hip,knee,roll)):
+                        data.joint(f"robot/{side}_{name}_joint").qpos[0] = np.deg2rad(angle)
+                    mj.mj_fwdPosition(model,data)
+                    for a,b in ((shell,upper),(shell,lower),(shell,wheel),(upper,wheel)):
+                        assert mj.mj_geomDistance(model,data,a,b,.4,None) > 0

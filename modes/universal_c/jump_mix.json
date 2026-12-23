@@ -162,7 +162,7 @@
       "follow_near": 1.0
     },
     "mix": {
-      "percent": [5, 10, 5, 5, 35, 15, 5, 10, 10],
+      "percent": [5, 6, 5, 5, 42, 18, 5, 7, 7],
       "radius_m": 0.25
     },
     "residual": true,
@@ -180,7 +180,7 @@
       "focus": "jump_mix",
       "reserve_jump_worlds": true,
       "reserve_get_up_worlds": true,
-      "get_up": {"hip_limit_deg": 90, "jump_fraction": 0.2, "timeout_s": 10.0, "hold_s": 1.0},
+      "get_up": {"hip_limit_deg": 135, "jump_fraction": 0.16666666666666666, "slew_deg_s": 200, "timeout_s": 10.0, "hold_s": 1.0},
       "jump_wheel_gains": {
         "balance": 0.32, "preload": 0.30, "thrust": 0.32,
         "flight": 0.31, "touch": 0.27, "recover": 0.26

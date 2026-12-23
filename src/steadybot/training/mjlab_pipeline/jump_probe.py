@@ -17,7 +17,12 @@ def advance(previous, iteration, report):
     streak = previous.get("streak", 0) if previous.get("iteration") == iteration - 100 else 0
     streak = streak + 1 if passed else 0
     level = max(0, previous.get("level", 4) - int(streak >= 2))
-    return dict(iteration=iteration, streak=streak % 2, level=level, report=report)
+    rise = previous.get("rise_streak", 0) if previous.get("iteration") == iteration - 100 else 0
+    ready = all(report.get(side, {}).get("trials") == 128 and 77 <= report[side]["stood"] <= 128
+                for side in ("supine", "prone"))
+    rise = rise + 1 if ready else 0
+    return dict(iteration=iteration, streak=streak % 2, level=level, report=report,
+                rise_level=max(0, previous.get("rise_level", 4) - int(rise >= 2)), rise_streak=rise % 2)
 
 
 @torch.inference_mode()

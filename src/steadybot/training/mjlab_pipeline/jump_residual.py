@@ -308,4 +308,7 @@ class Guide:
             self.wheels.apply(j, action, self.off)
             if self.wheels.jump_gains is not None and hasattr(self, "jump_factor"):
                 self.wheels.stabilize_jump(j, action, solo, gain, self.robot_data)
+        if getattr(j, "get_up", None) and "slew_deg_s" in j.get_up:
+            from .get_up import guide_rise
+            guide_rise(j, self, action, solo)
         return action

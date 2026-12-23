@@ -40,17 +40,24 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
             command = torch.cat((output[..., 0::4], output[..., 1::4], output[..., 3::4]), -1)
             mse = (command - label).square().unflatten(-1, (3, 2)).mean(-1)
             weighted = (mse * targets[..., 11:14]).reshape(-1, 3).sum(0) / max(1, error.numel())
-            if targets.shape[-1] == 22:
+            if targets.shape[-1] >= 22:
                 # Match common torque after the dead band without teaching a yaw command.
                 strength = targets[..., 21]
                 raw = output[..., 2::4]
                 applied = raw.sign() * ((raw.abs() - dead) / (1 - dead)).clamp_min(0)
                 common = (raw + (applied - raw).detach()).mean(-1)
                 loss = loss + average((common - speed.mean(-1)).square() * strength, strength > 0)
-            if targets.shape[-1] in (21, 22):
+            if targets.shape[-1] >= 21:
                 # Restore the independent posture/jump labels, without a movement anchor.
                 posture = posture_losses(output, targets[..., 14:18], dead, targets[..., 18],
                                          targets[..., 19], targets[..., 20:21], bounds, link, targets[..., 8])
+                if targets.shape[-1] >= 23:
+                    gain = targets[..., 22]
+                    ref = targets[..., 14:18]
+                    label = ref * (1 - dead) + ref.sign() * dead
+                    legs = torch.cat((output[..., :2], output[..., 4:6]), -1)
+                    rise = average((legs - label).square().mean(-1) * gain, gain > 0)
+                    posture = (posture[0] + rise, posture[1])
                 weighted = torch.cat((weighted, torch.stack(posture)))
             return torch.cat((weighted, loss.unsqueeze(0)))
         return torch.stack((loss.new_zeros(()), loss.new_zeros(()), loss))
@@ -103,7 +110,7 @@ class Imitation:
         u = env.jump.cfg.get("universal", {})
         self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
-            (*algo.storage.actions.shape[:2], 22 if self.combined else 16)
+            (*algo.storage.actions.shape[:2], 23 if self.combined else 16)
         )
         self.updates = 0
         self.legs_cfg = env.jump.cfg.get("universal", {}).get("leg_assist")
@@ -114,6 +121,7 @@ class Imitation:
             if self.combined:
                 self.gate = (saved or {}).get("jump_gate", {})
                 self.guide.jump_factor = self.gate.get("level", 4) / 5
+                self.guide.rise_factor = self.gate.get("rise_level", 4) / 5
             self.updates=max(0,self.env.jump.skills.updates)
             self.base_weights=self.weights.clone()
             self.guide.fade=assistance(self.cfg,self.updates)
@@ -171,6 +179,12 @@ class Imitation:
                 target[:, 8].fill_(self.guide.fade)
                 target[:, 19].mul_(self.guide.jump_factor)
                 target[:, 21].copy_(torch.where(valid, self.guide.wheels.jump_strength, 0.))
+                target[:, 22].zero_()
+                if hasattr(self.guide, "rise_demo"):
+                    reference, gain = self.guide.rise_demo
+                    target[:, 22].copy_(torch.where(valid, gain, 0.))
+                    labels = target[:, 14:18]
+                    labels.copy_(torch.where(target[:, 22:23] > 0, reference, labels))
             target[:,7].zero_()
             wheels = self.guide.wheels
             if wheels is not None:

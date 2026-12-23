@@ -29,12 +29,18 @@ def spawn(env, asset, ids, positions, orientations, velocity):
     if getattr(env.jump, "get_up_probe", False):
         # Forward is +X. Negative pitch puts the back of the torso down.
         pitch = torch.where(ids < 128, -torch.pi / 2, torch.pi / 2)
+    env.jump.rise_side[ids] = -pitch.sign()
     q = quat_from_euler_xyz(torch.zeros_like(pitch), pitch, draws[:, 1] * torch.pi)
     if not hasattr(env, "steadybot_wheel_kinematics"):
         env.steadybot_wheel_kinematics = WheelKinematics(env.sim.mj_model, env.device)
-    lowest = env.steadybot_wheel_kinematics.lowest_point(env.sim.data.qpos, ids, q)
-    # Clear the folded knees and shell, then settle under gravity on the flat pad.
-    z = (-lowest).clamp_min(.145) + .002
+    model = env.sim.mj_model
+    radius = float(model.geom("robot/left_upper_link_geom").size[0])
+    lowest = env.steadybot_wheel_kinematics.recovery_floor(env.sim.data.qpos, ids, q, radius)
+    # At exactly +/-90 degrees the chassis X axis is vertical. Avoid dropping
+    # a flat face several centimetres onto the height field on every reset.
+    shell = model.geom("robot/base_collision")
+    depth = float(shell.size[0]) - env.jump.rise_side[ids] * float(shell.pos[0])
+    z = torch.maximum(-lowest, depth) + .002
     start = env.scene.env_origins[ids] + torch.cat((draws[:, 2:] * 8, z[:, None]), 1)
     positions.copy_(torch.where(mask[:, None], start, positions))
     orientations.copy_(torch.where(mask[:, None], q, orientations))
@@ -45,7 +51,37 @@ def spawn(env, asset, ids, positions, orientations, velocity):
     asset.write_root_link_velocity_to_sim(velocity.masked_fill(mask[:, None], 0.), env_ids=ids)
 
 
-def score(j, grounded, gravity, both, dt):
+def guide_rise(j, guide, action, solo):
+    # Mirror the sweep on the belly. Retract as the chassis comes upright.
+    ramp = ((j.age - .08) / .65).clamp(0, 1)
+    sweep = (.5 - .5 * torch.cos(torch.pi * ramp)) * (1 - j.rise_up.clamp(0, 1))
+    # On the back the folded knee hits first. Extend it as the hip sweeps
+    # so the wheel can reach below that pivot. The belly has no such obstacle.
+    back = j.rise_side > 0
+    hip = torch.where(back, 115., -62.) * sweep / j.get_up["hip_limit_deg"]
+    knee = torch.where(back, .68, .08) * sweep
+    reference = torch.stack((hip, knee, hip, knee), 1).clamp(-1, 1)
+    gain = 0. if guide.off or j.manual or getattr(j, "evaluation", False) else getattr(guide, "rise_factor", 0.)
+    alpha = (j.rising & ~solo).float() * gain * ((1 - j.rise_up) * 5).clamp(0, 1)
+    guide.rise_demo = (reference, alpha)
+    action[:, guide.slots] = torch.lerp(action[:, guide.slots], reference, alpha[:, None])
+    guide.strength.copy_(torch.where(j.rising, alpha, guide.strength))
+
+
+def limit_sweep(j, action, previous, dt):
+    # Limit target steps even during unassisted trials. Delay lines remain normalized.
+    speed = j.get_up["slew_deg_s"]
+    # No traction with the chassis down and wheels airborne. Avoid spinning
+    # unloaded wheels up to full speed just before they strike the floor.
+    unloaded = j.rising[:, None] & ~j.support & (j.rise_up[:, None] < .8)
+    action[:, 2::4].masked_fill_(unloaded, 0.)
+    for start, degrees in ((0, j.get_up["hip_limit_deg"]), (1, 100)):
+        limit = speed * dt / degrees
+        cmd, old = action[:, start::4], previous[:, start::4]
+        cmd.copy_(torch.where(j.rising[:, None], old + (cmd - old).clamp(-limit, limit), cmd))
+
+
+def score(j, grounded, gravity, both, dt, gap=None):
     up = -gravity[:, 2]
     error = (j.actual - .2).abs()
     stable = (j.rising & ~grounded & both & (up > .99) & (error <= .015)
@@ -53,6 +89,10 @@ def score(j, grounded, gravity, both, dt):
     j.rise_hold = torch.where(stable, j.rise_hold + dt, 0.)
     success = j.rise_hold >= j.get_up["hold_s"] - 1e-5
     progress = up.clamp_min(0) + .4 * both * (1 - error / .1).relu()
+    if gap is not None:
+        j.rise_up.copy_(up)
+        progress += .5 * (1 - (gap / .18).clamp(0, 1)).mean(1) + .35 * both
+        progress = torch.where((j.age <= dt) | j.fall, 0., progress)
     improvement = (progress - j.rise_best).relu()
     j.rise_best.copy_(torch.maximum(j.rise_best, progress))
     for key, value in j.terms.items():

@@ -170,6 +170,9 @@ class SteadyBotTorqueAction(ActionTerm):
         jump = getattr(self._env, "jump", None)
         if jump is not None and getattr(jump, "guide", None) is not None:
             action = jump.guide.blend(jump, action)
+        if getattr(jump, "get_up", None) and "slew_deg_s" in jump.get_up:
+            from .get_up import limit_sweep
+            limit_sweep(jump, action, self._raw_actions, self._env.step_dt)
         self._raw_actions.copy_(action)
         if self.cfg.push_kd is not None:
             # One independent phase per world. Restore nominal damping as soon
