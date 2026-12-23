@@ -54,7 +54,10 @@ class MixedSkills(Skills):
             self.streak = 0
 
 
-def jump_groups(ids, count, weights, get_up_fraction):
+GET_UP_GROUP = -2
+
+
+def jump_groups(ids, count, weights, get_up_fraction, reserve_get_up=False):
     """Permute world IDs so the viewer samples all three groups."""
     import math
     stride = max(1, round(count * .618034))
@@ -64,7 +67,11 @@ def jump_groups(ids, count, weights, get_up_fraction):
     scale = count * (1 - get_up_fraction) / sum(weights)
     stationary = round(weights[JUMP] * scale)
     total = round((weights[JUMP] + weights[MOVING]) * scale)
-    return torch.where(rank < stationary, JUMP, torch.where(rank < total, MOVING, -1))
+    groups = torch.where(rank < stationary, JUMP, torch.where(rank < total, MOVING, -1))
+    if reserve_get_up:
+        end = round(count * (weights[JUMP] + weights[MOVING]) / sum(weights))
+        groups = torch.where((rank >= total) & (rank < end), GET_UP_GROUP, groups)
+    return groups
 
 
 def sample_task(sample, weights, level, ordinary=False, full_range=False, groups=None, get_up_fraction=0.):
@@ -85,6 +92,7 @@ def sample_task(sample, weights, level, ordinary=False, full_range=False, groups
         task += (u >= edge / total).long()
     if groups is not None:
         task = torch.where(groups >= 0, groups, task)
+        task = torch.where(groups == GET_UP_GROUP, STAND, task)
     value = ((v - 1 / 3) * 1.5).clamp(0, 1)
     z = torch.where(task == CROUCH, 0.19 * value, 0.2)
     z = torch.where(task == EXTEND, 0.5 - 0.29 * value, z)

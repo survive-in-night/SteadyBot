@@ -28,6 +28,7 @@ def trial(w, policy, env):
     j.guide.off = True
     j.guide.fade = 0.0
     j.evaluation = True
+    j.get_up_probe = bool(j.get_up)
     assert j.guide.wheels is None
     w.seed(742)
     env.steadybot_episode_counters.zero_()
@@ -47,12 +48,21 @@ def trial(w, policy, env):
         .numpy()
         .tobytes()
     ).hexdigest()
+    if j.get_up_probe:
+        gravity = env.scene["robot"].data.projected_gravity_b
+        if not (j.rising[:256].all() and (gravity[:128, 0] < -.99).all()
+                and (gravity[128:256, 0] > .99).all()):
+            raise RuntimeError("Incorrect supine/prone starting orientations")
+        times = torch.zeros(256, device=env.device)
     alive = torch.ones_like(j.task, dtype=torch.bool)
     stats = torch.zeros((768, 7), device=env.device)
     for i in range(500):
         obs, _, done, _ = w.step(policy(obs))
         ended = done.flatten().bool()
         policy.reset(ended)
+        if j.get_up_probe:
+            hit = alive[:256] & j.probe_stood[:256]
+            times.masked_fill_(hit, (i + 1) * env.step_dt)
         alive &= ~ended
         stats = torch.maximum(
             stats,
@@ -83,4 +93,9 @@ def trial(w, policy, env):
             landed=int(b[:, 3].sum()),
             peak_m=float(peak.mean()) if len(peak) else None,
         )
+    if j.get_up_probe:
+        for name, t in zip(("supine", "prone"), times.cpu().split(128)):
+            valid = t[t > 0]
+            result[name] = dict(trials=len(t), stood=len(valid),
+                                mean_s=valid.mean().item() if len(valid) else None)
     return result

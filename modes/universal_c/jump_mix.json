@@ -179,6 +179,7 @@
       "geometry": "planar_v4",
       "focus": "jump_mix",
       "reserve_jump_worlds": true,
+      "reserve_get_up_worlds": true,
       "get_up": {"hip_limit_deg": 90, "jump_fraction": 0.2, "timeout_s": 10.0, "hold_s": 1.0},
       "jump_wheel_gains": {
         "balance": 0.32, "preload": 0.30, "thrust": 0.32,

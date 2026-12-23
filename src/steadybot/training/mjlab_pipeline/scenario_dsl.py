@@ -437,6 +437,12 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or settings["hip_deg"] > 10 or settings["shorten_m"] > .02
                         or settings["pitch_deg"] > 8):
                     raise ScenarioValidationError("Invalid climb assistance")
+            if u.get("reserve_get_up_worlds") and (
+                u.get("focus") != "jump_mix" or not u.get("reserve_jump_worlds")
+                or not isinstance(u.get("get_up"), dict)
+                or not 0 < u["get_up"].get("jump_fraction", 0) < 1
+            ):
+                raise ScenarioValidationError("Reserved Get Up worlds require Jump Mix and a valid jump fraction")
             if "get_up" in u and "hip_limit_deg" in u["get_up"]:
                 limit = u["get_up"]["hip_limit_deg"]
                 if u.get("focus") != "jump_mix" or type(limit) not in (int, float) or not 30 <= limit <= 90:

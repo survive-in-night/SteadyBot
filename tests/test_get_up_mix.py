@@ -50,3 +50,19 @@ def test_reserved_jump_worlds_keep_commands_across_resets_and_slots():
             assert (xyz[g == 5, :2].norm(dim=1) > 0).all()
             if ordinary:
                 assert (xyz[g < 0, 2] <= .5).all()
+
+
+def test_get_up_reservation_survives_partial_resets_and_command_changes():
+    from steadybot.training.mjlab_pipeline.jump_mix import GET_UP_GROUP, jump_groups, sample_task
+
+    weights = [5, 10, 5, 5, 35, 15, 5, 10, 10]
+    ids = torch.arange(16384)
+    groups = jump_groups(ids, len(ids), weights, .2, reserve_get_up=True)
+    assert [(groups == k).sum().item() for k in (4, 5, GET_UP_GROUP, -1)] == [4588, 1966, 1638, 8192]
+    for subset in (ids, ids[::5]):
+        g = groups[subset]
+        for ordinary in (False, True):
+            task, xyz = sample_task(torch.rand(len(g), 4), weights, 3, ordinary, groups=g)
+            assert (task[g == GET_UP_GROUP] == 0).all()
+            assert (xyz[g == GET_UP_GROUP] == torch.tensor([0., 0., .2])).all()
+            assert torch.equal((task == 4) | (task == 5), g >= 0)

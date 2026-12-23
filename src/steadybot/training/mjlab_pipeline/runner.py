@@ -166,6 +166,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                                 result["total_imitation"] += result[key] * gain * self.alg.imitation.cfg[name]
                             result["jump_help"] = self.alg.imitation.guide.jump_factor
                             for mode, counts in self.alg.imitation.gate.get("report", {}).items():
+                                if mode in ("supine", "prone"):
+                                    result[f"solo_{mode}_stood"] = counts["stood"] / counts["trials"]
                                 if mode in ("stationary", "moving"):
                                     for metric in ("lift", "landed"):
                                         result[f"solo_{mode}_{metric}"] = counts[metric] / counts["trials"]

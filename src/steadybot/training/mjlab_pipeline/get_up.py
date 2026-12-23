@@ -26,6 +26,9 @@ def spawn(env, asset, ids, positions, orientations, velocity):
             ranges[ids, joint] = torch.where(mask[:, None], wide, normal)
     draws = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 8572, -1., 1., (4,))
     pitch = torch.where(draws[:, 0] < 0, -1., 1.) * (torch.pi / 2)
+    if getattr(env.jump, "get_up_probe", False):
+        # Forward is +X. Negative pitch puts the back of the torso down.
+        pitch = torch.where(ids < 128, -torch.pi / 2, torch.pi / 2)
     q = quat_from_euler_xyz(torch.zeros_like(pitch), pitch, draws[:, 1] * torch.pi)
     if not hasattr(env, "steadybot_wheel_kinematics"):
         env.steadybot_wheel_kinematics = WheelKinematics(env.sim.mj_model, env.device)
