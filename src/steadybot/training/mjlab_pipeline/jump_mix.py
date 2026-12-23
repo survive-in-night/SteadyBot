@@ -54,9 +54,28 @@ class MixedSkills(Skills):
             self.streak = 0
 
 
-def sample_task(sample, weights, level, ordinary=False, full_range=False):
+def jump_groups(ids, count, weights, get_up_fraction):
+    """Permute world IDs so the viewer samples all three groups."""
+    import math
+    stride = max(1, round(count * .618034))
+    while math.gcd(stride, count) != 1:
+        stride += 1
+    rank = (ids * stride + count // 2) % count
+    scale = count * (1 - get_up_fraction) / sum(weights)
+    stationary = round(weights[JUMP] * scale)
+    total = round((weights[JUMP] + weights[MOVING]) * scale)
+    return torch.where(rank < stationary, JUMP, torch.where(rank < total, MOVING, -1))
+
+
+def sample_task(sample, weights, level, ordinary=False, full_range=False, groups=None, get_up_fraction=0.):
     u, v, a, s = sample.unbind(1)
     # Target episodes keep their task until termination. Only resample ordinary slots.
+    if groups is not None:
+        # Only the Get Up share remains in the random reset pool. It is
+        # converted to a prone/supine start by Jump.reset, never mid-episode.
+        weights = list(weights)
+        weights[JUMP] = 0 if ordinary else (weights[JUMP] + weights[MOVING]) * get_up_fraction
+        weights[MOVING] = 0
     choices = weights[:REACH] if ordinary else weights
     task = torch.zeros_like(u, dtype=torch.long)
     total = sum(choices)
@@ -64,6 +83,8 @@ def sample_task(sample, weights, level, ordinary=False, full_range=False):
     for weight in choices[:-1]:
         edge += weight
         task += (u >= edge / total).long()
+    if groups is not None:
+        task = torch.where(groups >= 0, groups, task)
     value = ((v - 1 / 3) * 1.5).clamp(0, 1)
     z = torch.where(task == CROUCH, 0.19 * value, 0.2)
     z = torch.where(task == EXTEND, 0.5 - 0.29 * value, z)
@@ -347,7 +368,8 @@ class Exercises:
         if j.cfg.get("universal", {}).get("focus") in ("reach_flat", "reach_terrain"):
             return torch.zeros_like(j.task, dtype=torch.bool)
         task, cmd = sample_task(
-            sample, j.skills.mix(), j.level, True, full_range="min_push_gain" in j.cfg
+            sample, j.skills.mix(), j.level, True, full_range="min_push_gain" in j.cfg,
+            groups=None if getattr(j, "evaluation", False) else getattr(j, "jump_groups", None),
         )
         change = (slot > j.applied_slot) & (j.phase == 0) & (j.task < REACH)
         if self.forced:
@@ -363,6 +385,8 @@ class Exercises:
         j.returning = torch.where(change, returning.float(), j.returning)
         j.task = torch.where(change, task, j.task)
         j.commanded = torch.where(change[:, None], cmd, j.commanded)
+        if hasattr(j, "depth_paid"):
+            j.depth_paid &= ~change
         j.applied_slot = torch.where(change, slot, j.applied_slot)
         self.last_segment.masked_fill_(change, 0)
         return change

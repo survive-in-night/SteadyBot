@@ -437,6 +437,10 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or settings["hip_deg"] > 10 or settings["shorten_m"] > .02
                         or settings["pitch_deg"] > 8):
                     raise ScenarioValidationError("Invalid climb assistance")
+            if "get_up" in u and "hip_limit_deg" in u["get_up"]:
+                limit = u["get_up"]["hip_limit_deg"]
+                if u.get("focus") != "jump_mix" or type(limit) not in (int, float) or not 30 <= limit <= 90:
+                    raise ScenarioValidationError("Get Up hip travel must be between 30 and 90 degrees")
             if "jump_wheel_gains" in u:
                 gains = u["jump_wheel_gains"]
                 if (u.get("focus") != "jump_mix" or u["wheel"].get("mode") != "torque"

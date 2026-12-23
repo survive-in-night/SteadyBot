@@ -527,6 +527,7 @@ def update_scenario_motion(
             cursor += repeat
 
 
+@requires_model_fields("jnt_range")
 def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_cfg=SceneEntityCfg("robot")) -> None:
     ids = (torch.arange(env.num_envs, device=env.device, dtype=torch.long)
            if env_ids is None else env_ids.to(env.device, dtype=torch.long))

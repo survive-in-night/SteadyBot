@@ -396,6 +396,11 @@ class Jump:
         self.ticks = torch.zeros_like(zero, dtype=torch.long)
         self.applied_slot = self.ticks.clone()
         self.get_up = cfg.get("universal", {}).get("get_up")
+        self.jump_groups = None
+        if cfg.get("universal", {}).get("reserve_jump_worlds") and not hasattr(env, "paired_trials"):
+            from .jump_mix import jump_groups
+            self.jump_groups = jump_groups(torch.arange(len(zero), device=zero.device), len(zero),
+                                           cfg["mix"]["percent"], self.get_up["jump_fraction"])
         self.rising = torch.zeros_like(self.ticks, dtype=torch.bool)
         self.rise_hold = zero.clone()
         self.rise_best = zero.clone()
@@ -526,12 +531,17 @@ class Jump:
                     ])
                 self.commanded[ids] = self._evaluation_cases[self.task[ids]]
             else:
+                groups = None if self.jump_groups is None or hasattr(env, "paired_trials") else self.jump_groups[ids]
                 self.task[ids], self.commanded[ids] = sample_task(
                     sample, self.skills.mix(), self.level, full_range="min_push_gain" in self.cfg,
+                    groups=groups, get_up_fraction=self.get_up["jump_fraction"] if self.get_up else 0.,
                 )
                 if self.get_up:
-                    draw = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 8571, 0., 1.)
-                    selected = ((self.task[ids] == 4) | (self.task[ids] == 5)) & (draw < self.get_up["jump_fraction"])
+                    if groups is None:
+                        draw = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 8571, 0., 1.)
+                        selected = ((self.task[ids] == 4) | (self.task[ids] == 5)) & (draw < self.get_up["jump_fraction"])
+                    else:
+                        selected = (groups < 0) & (self.task[ids] == 4)
                     self.rising[ids] = selected
                     self.task[ids] = torch.where(selected, 0, self.task[ids])
                     self.commanded[ids] = torch.where(selected[:, None], self.xyz.new_tensor([0., 0., .2]), self.commanded[ids])

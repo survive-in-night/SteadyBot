@@ -333,7 +333,7 @@ For the next stage, resume the mountain checkpoint with `--scenario-config modes
 | FollowPoint | 10% |
 | Stand, extend, drive, maneuver | 5% each |
 
-Get Up replaces 20% of each jump category at reset. The table shows expected start probabilities. Robots start face up or face down on flat ground with Z = 0.2 and have 10 seconds to stand. Success requires one continuous second of stable wheel support at 200 ± 15 mm. Get Up is training-only and excluded from the nine-task evaluation.
+With reserve_jump_worlds enabled, 4,588 of 16,384 worlds practice stationary jumps and 1,966 practice moving jumps. A fall ends the episode and clears its history, then the same world starts another jump. Command resampling preserves each jump category. The remaining worlds draw from non-jump tasks, with Get Up receiving 10 of the remaining 60 weight units. Their instantaneous occupancy varies with episode length. Robots start face up or face down on flat ground with Z = 0.2 and have 10 seconds to stand. Success requires one continuous second of stable wheel support at 200 ± 15 mm. Get Up is training-only and excluded from the nine-task evaluation.
 
 Target episodes retain their task until reset. The assistance decay starts at the first mixed update and resumes from mixed checkpoints. Switch profiles explicitly at a checkpoint. The older `jump_follow.json` remains available for reproducing prior runs.
 

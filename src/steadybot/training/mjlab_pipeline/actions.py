@@ -186,7 +186,12 @@ class SteadyBotTorqueAction(ActionTerm):
             self._push_command()
 
     def _push_command(self):
-        self._delay[self._delay_index].copy_(self._raw_actions)
+        queued = self._delay[self._delay_index]
+        queued.copy_(self._raw_actions)
+        jump = getattr(self._env, "jump", None)
+        if self.cfg.mit_mode and getattr(jump, "get_up", None) and "hip_limit_deg" in jump.get_up:
+            from .get_up import encode_hips
+            encode_hips(queued, jump.rising, self.mit_params, jump.get_up["hip_limit_deg"])
         self._delay_index = (self._delay_index + 1) % self._delay.shape[0]
 
     def apply_actions(self) -> None:

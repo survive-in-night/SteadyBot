@@ -3,11 +3,27 @@ import torch
 from .world_rng import uniform_batch
 
 
+def encode_hips(queued, rising, params, degrees):
+    """Encode only the delayed MIT setpoint in units of the original signed range."""
+    hips = queued[:, 0::4]
+    low, high = params[0, :2].unbind()
+    scale = (degrees * 0.017453292519943295) / torch.where(hips < 0, -low, high)
+    hips.copy_(torch.where(rising[:, None], hips * scale, hips))
+
+
 def spawn(env, asset, ids, positions, orientations, velocity):
     from mjlab.utils.lab_api.math import quat_from_euler_xyz
     from .grounded_spawn import WheelKinematics
 
     mask = env.jump.rising[ids]
+    limit = env.jump.get_up.get("hip_limit_deg")
+    if limit is not None:
+        ranges = env.sim.model.jnt_range
+        for side in ("left", "right"):
+            joint = env.sim.mj_model.joint(f"robot/{side}_hip_joint").id
+            normal = positions.new_tensor(env.sim.mj_model.jnt_range[joint])
+            wide = positions.new_tensor([-limit, limit]).deg2rad()
+            ranges[ids, joint] = torch.where(mask[:, None], wide, normal)
     draws = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 8572, -1., 1., (4,))
     pitch = torch.where(draws[:, 0] < 0, -1., 1.) * (torch.pi / 2)
     q = quat_from_euler_xyz(torch.zeros_like(pitch), pitch, draws[:, 1] * torch.pi)
