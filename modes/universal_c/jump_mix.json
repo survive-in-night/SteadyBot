@@ -178,6 +178,7 @@
     "universal": {
       "geometry": "planar_v4",
       "focus": "jump_mix",
+      "get_up": {"jump_fraction": 0.2, "timeout_s": 10.0, "hold_s": 1.0},
       "jump_wheel_gains": {
         "balance": 0.32, "preload": 0.30, "thrust": 0.32,
         "flight": 0.31, "touch": 0.27, "recover": 0.26
@@ -295,7 +296,7 @@
       "brake": 0.55,
       "return_gain": 0.45,
       "lr_start_step": 3500,
-      "lr_decay_start": 4026,
+      "lr_decay_start": 3600,
       "lr_steps": 6500,
       "lr_floor": 8e-07,
       "action_rate": 0.04,

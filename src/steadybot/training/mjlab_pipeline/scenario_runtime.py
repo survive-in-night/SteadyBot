@@ -601,6 +601,9 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
         if not hasattr(env, "jump"):
             env.jump = Jump(env, program_document["jump"])
         env.jump.reset(env, ids, orientations)
+        if env.jump.get_up:
+            from .get_up import spawn
+            spawn(env, asset, ids, positions, orientations, defaults[:, 7:13] + velocity)
     reset_traveled_distance(env, ids, positions)
 
 

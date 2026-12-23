@@ -10,6 +10,7 @@ TASKS = (
     "Brake / turn",
     "ReachPoint",
     "FollowPoint",
+    "Get up",
 )
 EXTRA = ("maneuver", "reach", "follow")
 

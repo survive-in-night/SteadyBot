@@ -395,6 +395,10 @@ class Jump:
         self.interval = round(cfg.get("z_interval_s", 0) / env.step_dt)
         self.ticks = torch.zeros_like(zero, dtype=torch.long)
         self.applied_slot = self.ticks.clone()
+        self.get_up = cfg.get("universal", {}).get("get_up")
+        self.rising = torch.zeros_like(self.ticks, dtype=torch.bool)
+        self.rise_hold = zero.clone()
+        self.rise_best = zero.clone()
         self.depth_paid = torch.zeros_like(self.ticks, dtype=torch.bool)
         if self.interval and hasattr(env, "max_episode_length"):
             slots = env.max_episode_length // self.interval + 1
@@ -466,6 +470,8 @@ class Jump:
         if self.guide is not None:
             self.guide.reset(ids)
         self.episodes += len(ids)
+        self.rising[ids] = False
+        self.rise_hold[ids] = self.rise_best[ids] = 0.
         self.depth_paid[ids] = False
         self.ticks[ids] = self.applied_slot[ids] = 0
         if self.interval:
@@ -523,6 +529,12 @@ class Jump:
                 self.task[ids], self.commanded[ids] = sample_task(
                     sample, self.skills.mix(), self.level, full_range="min_push_gain" in self.cfg,
                 )
+                if self.get_up:
+                    draw = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 8571, 0., 1.)
+                    selected = ((self.task[ids] == 4) | (self.task[ids] == 5)) & (draw < self.get_up["jump_fraction"])
+                    self.rising[ids] = selected
+                    self.task[ids] = torch.where(selected, 0, self.task[ids])
+                    self.commanded[ids] = torch.where(selected[:, None], self.xyz.new_tensor([0., 0., .2]), self.commanded[ids])
             self.mix.reset(self, env, ids, orientations)
             if getattr(self,"evaluation",False):
                 self.mix.period[ids]=3.
@@ -680,6 +692,9 @@ class Jump:
                 # Preserve the measured trigger before the world is reset.
                 self.live_fall = torch.stack((fall[ids], touching[ids], clearance[ids],
                     self.actual[ids], -gravity[ids, 2], self.age[ids], leg_contact[ids]), 1)
+        if self.get_up:
+            grounded = fall.clone()
+            fall = torch.where(self.rising, self.age >= self.get_up["timeout_s"], fall)
         upright = gravity[:, 2] < -0.94
         still = both & upright & (self.vz.abs() < 0.18)
         self.stable = torch.where(still, self.stable + dt, 0.0)
@@ -1096,6 +1111,11 @@ class Jump:
             improving = (self.tilt_cosine > self.previous_up) & both & (self.slot_age > dt)
             guard_ground_rewards(self.terms, self.tilt_blocked, improving)
             self.previous_up.copy_(self.tilt_cosine)
+        if self.get_up:
+            from .get_up import score
+            stood = score(self, grounded, gravity, both, dt)
+            fall &= ~stood
+            self.success = torch.where(self.rising, stood, self.success)
         for key in self.keys[:-1]:
             self.terms[key] = self.terms[key].masked_fill(fall, 0.0)
         resolved = want & (landed | miss | skipped | fall)
@@ -1108,13 +1128,13 @@ class Jump:
                 # End remaining Stand trials together on the first post-warmup step.
                 warm = self.cfg.get("universal", {}).get("map_spawn", {}).get("stand_updates")
                 if warm and getattr(env, "ppo_updates", 0) >= warm and not getattr(self, "evaluation", False):
-                    return fall | self.mix.finished | (self.task == 0)
-                return fall | self.mix.finished
+                    return fall | self.mix.finished | ((self.task == 0) & ~self.rising)
+                return fall | self.mix.finished | (stood if self.get_up else False)
         return fall
 
     def record(self, fall, resolved, landed, good, tracking, settled):
         # Fixed-duration trials also count early falls; never sample only survivors.
-        basic = (self.task < 4) & ((self.trial_age >= 5.0 - 1e-4) | fall)
+        basic = ~self.rising & (self.task < 4) & ((self.trial_age >= 5.0 - 1e-4) | fall)
         returning = self.returning.bool()
         tests = [
             basic & (self.task == 0) & ~returning,

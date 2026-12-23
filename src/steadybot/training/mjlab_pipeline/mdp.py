@@ -490,6 +490,9 @@ def collapsed_support(
                             (env.steadybot_scenario_ids == scenario_id)
                             & (env.steadybot_phase_index == phase_id)
                         )
+    jump = getattr(env, "jump", None)
+    if getattr(jump, "get_up", None):
+        active &= ~jump.rising
     below = active & (support_height(env) < threshold_m)
     counter = getattr(
         env,

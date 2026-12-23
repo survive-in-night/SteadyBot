@@ -1141,12 +1141,12 @@ def test_whole_map_lr_across_resume_and_stage_boundary():
         rates.extend(cosine_lr(initial, cfg, i) for i in range(start, start + count))
         assert cosine_lr(initial, cfg, start + count) == cfg["lr_floor"]
     assert rates[0] == 8e-6 and rates[3499] == 1.6e-6
-    assert rates[3500:4027] == [5e-6] * 527
-    assert rates[4027] < rates[4026] and rates[-1] == 8e-7
+    assert rates[3500:3601] == [5e-6] * 101
+    assert rates[3601] < rates[3600] and rates[-1] == 8e-7
     for stage in (rates[:3500], rates[3500:]):
         assert all(a >= b for a, b in zip(stage, stage[1:]))
     assert rates[1750] == pytest.approx(4.8e-6, abs=2e-9)
-    assert rates[7013] == pytest.approx(2.9e-6, abs=1e-9)
+    assert rates[6800] == pytest.approx(2.9e-6, abs=1e-9)
 
 
 def test_turn_reward_requires_yaw_and_new_best_and_only_relaxes_stall():

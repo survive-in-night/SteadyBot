@@ -555,7 +555,7 @@ class LiveTrainingBridge:
                 *(jump.terms[k]*self.env.step_dt for k in ("takeoff","apex","landing")),
                 (stats[0]/stats[1].clamp_min(1)).expand_as(jump.age),
                 (stats[2]/jump.episodes.clamp_min(1)).expand_as(jump.age),
-                jump.task, jump.returning, jump.impact,
+                torch.where(jump.rising, 9, jump.task), jump.returning, jump.impact,
                 jump.terms["preload"]*self.env.step_dt,
                 *(v.expand_as(jump.age) for v in jump.dashboard.unbind()),
                 jump.yaw_avg, jump.speed_avg, jump.terms["spin"]*self.env.step_dt,
@@ -601,7 +601,7 @@ class LiveTrainingBridge:
                         m.away_cost[ids] * self.env.step_dt,
                         m.approach_weight[ids], jump.yaw_rate[ids],
                     ), 1)
-                counts=torch.zeros(9,device=ids.device).scatter_add_(0,jump.task,torch.ones_like(jump.age))
+                counts=torch.zeros(10,device=ids.device).scatter_add_(0,torch.where(jump.rising, 9, jump.task),torch.ones_like(jump.age))
                 fields.update(goal_xy=m.target[ids],wheel_xy=m.xy[ids],goal_error=m.distance[ids],
                     goal_active=m.goal_task[ids],hold_radius=m.radius[ids],
                     exercise_mix=counts/len(jump.age),exercise_rates=jump.age.new_tensor(jump.skills.extra),

@@ -160,9 +160,9 @@ The terrain run starts with 150 Stand updates on the flat center, with XYZ (0, 0
 
 Run `python -m steadybot.entrypoints.universal_queue` from the repository root in the training environment with `psutil` installed. Keep the parent process running for both stages. It logs to `logs/universal_queue_*/`, checks the final ReachPoint checkpoint before releasing Viser on port 8082, then resumes Jump Mix on the same port. Both stages use 16,384 robots.
 
-Mountain ReachPoint and Jump Mix use direct wheel torque. Slots 2 and 6 request up to +/-4.8 Nm per wheel after action shaping. Wheel speed feedback control, integral control and wheel guidance are disabled. The six leg joints retain MIT position control. Wheel response time is 15 ms and torque slew is 100 Nm/s. The motor speed envelope, battery sag, current limit, friction and backlash still apply. Legacy velocity checkpoints require their matching profiles. Both scenarios reset on the first detected chassis contact or corner penetration, without a dwell timer.
+Mountain ReachPoint and Jump Mix use direct wheel torque. Slots 2 and 6 request up to +/-4.8 Nm per wheel after action shaping. Wheel speed feedback control, integral control and wheel guidance are disabled. The six leg joints retain MIT position control. Wheel response time is 15 ms and torque slew is 100 Nm/s. The motor speed envelope, battery sag, current limit, friction and backlash still apply. Legacy velocity checkpoints require their matching profiles. Except during Get Up, both scenarios reset on the first detected chassis contact or corner penetration, without a dwell timer.
 
-For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 8e-6 to 1.6e-6 over indices 0–3499 and from 5e-6 to 8e-7 over 4026–9999. The latter starts at the first update after checkpoint 4025. Earlier Jump Mix starts hold 5e-6 until that index. Later resumes keep the same cosine phase. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
+For the whole-map experiment start from random weights with `--scenario-config modes/universal_c/reach_terrain.json` and `--config modes/universal_c/terrain_training.json`. Omit both transfer flags. With zero-based numbering use 3,500 updates through checkpoint 3499, then resume Jump Mix for 6,500 more. Cosine decay runs from 8e-6 to 1.6e-6 over indices 0–3499 and from 5e-6 to 8e-7 over 3600–9999. The latter starts at the first update of the get-up curriculum. Earlier Jump Mix starts hold 5e-6 until that index. Later resumes keep the same cosine phase. The scenario sets the absolute start index, duration and floor. The training overlay sets the initial rate. Mountain ReachPoint uses a 0.35 m hold radius. Flat ReachPoint retains 0.25 m. Both require two seconds at up to 0.20 m/s XY speed and 0.40 rad/s absolute yaw rate.
 
 Mountain ReachPoint and Jump Mix use a speed matching weight of 6 on level
 ground. It rises linearly to 8 at a 30% uphill grade in the commanded direction.
@@ -325,12 +325,15 @@ For the next stage, resume the mountain checkpoint with `--scenario-config modes
 
 | Task | Starts |
 |---|---:|
-| Stationary jump | 35% |
-| Moving jump | 15% |
+| Stationary jump | 28% |
+| Moving jump | 12% |
+| Get Up | 10% |
 | Crouch | 10% |
 | ReachPoint | 10% |
 | FollowPoint | 10% |
 | Stand, extend, drive, maneuver | 5% each |
+
+Get Up replaces 20% of each jump category at reset. The table shows expected start probabilities. Robots start face up or face down on flat ground with Z = 0.2 and have 10 seconds to stand. Success requires one continuous second of stable wheel support at 200 ± 15 mm. Get Up is training-only and excluded from the nine-task evaluation.
 
 Target episodes retain their task until reset. The assistance decay starts at the first mixed update and resumes from mixed checkpoints. Switch profiles explicitly at a checkpoint. The older `jump_follow.json` remains available for reproducing prior runs.
 
