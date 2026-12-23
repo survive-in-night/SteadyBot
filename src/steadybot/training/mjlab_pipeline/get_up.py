@@ -11,6 +11,19 @@ def encode_hips(queued, rising, params, degrees):
     hips.copy_(torch.where(rising[:, None], hips * scale, hips))
 
 
+def select_floor(env, ids, rising):
+    # A flat box face against heightfield triangles can yield a false EPA
+    # penetration as deep as the entire chassis. Use analytic plane contacts
+    # on the flat recovery pad and never leave two active surfaces.
+    model = env.sim.mj_model
+    terrain = model.geom("task_objects/dsl_jump_floor").id
+    plane = model.geom("task_objects/dsl_recovery_floor").id
+    fields = env.sim.model
+    fields.geom_pos[ids, terrain, 2] = torch.where(rising, -32., 0.)
+    fields.geom_pos[ids, plane, 2] = torch.where(rising, 0., -32.)
+    fields.geom_friction[ids, plane] = fields.geom_friction[ids, terrain]
+
+
 def spawn(env, asset, ids, positions, orientations, velocity):
     from mjlab.utils.lab_api.math import quat_from_euler_xyz
     from .grounded_spawn import WheelKinematics
@@ -34,6 +47,7 @@ def spawn(env, asset, ids, positions, orientations, velocity):
     if not hasattr(env, "steadybot_wheel_kinematics"):
         env.steadybot_wheel_kinematics = WheelKinematics(env.sim.mj_model, env.device)
     model = env.sim.mj_model
+    select_floor(env, ids, mask)
     radius = float(model.geom("robot/left_upper_link_geom").size[0])
     lowest = env.steadybot_wheel_kinematics.recovery_floor(env.sim.data.qpos, ids, q, radius)
     # At exactly +/-90 degrees the chassis X axis is vertical. Avoid dropping

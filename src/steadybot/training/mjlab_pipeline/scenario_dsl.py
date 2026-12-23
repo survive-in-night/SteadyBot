@@ -879,7 +879,7 @@ def compile_scene_spec(program: ScenarioProgram) -> mujoco.MjSpec:
         from .terrain import terrain_spec
         profile = program.document["jump"]["universal"]
         return terrain_spec(profile["terrain_seed"], universal=True,
-                            flat=profile.get("focus") == "reach_flat")
+                            flat=profile.get("focus") == "reach_flat", recovery=bool(profile.get("get_up")))
     if "terrain_seed" in program.document:
         from .terrain import terrain_spec
         return terrain_spec(program.document["terrain_seed"])

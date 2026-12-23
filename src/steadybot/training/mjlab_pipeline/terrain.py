@@ -67,7 +67,7 @@ MIX = ((.25, .40, .25, .10), (.20, .35, .30, .15),
        (.15, .25, .35, .25), (.10, .15, .35, .40))
 
 
-def terrain_spec(seed, universal=False, *, flat=False):
+def terrain_spec(seed, universal=False, *, flat=False, recovery=False):
     import mujoco
     # Keep identical collision geometry and height queries on the flat course.
     h = np.zeros((N, N), dtype=np.float32) if flat else landscape(seed, universal=universal)
@@ -85,6 +85,13 @@ def terrain_spec(seed, universal=False, *, flat=False):
     if universal:
         spec.geoms[0].name="dsl_jump_floor"
         spec.geoms[0].priority=2
+    if recovery:
+        # Same material as the heightfield. Park below the map until reset.
+        spec.body("task_objects").add_geom(
+            name="dsl_recovery_floor", type=mujoco.mjtGeom.mjGEOM_PLANE,
+            pos=[0, 0, -32], size=[0, 0, .1], priority=2, solref=[.008, 1],
+            solimp=[.92, .98, .002, .5, 2], friction=[1, .004, .0001],
+            rgba=[0, 0, 0, 0])
     spec.hfields[0].userdata = h.ravel()
     return spec
 

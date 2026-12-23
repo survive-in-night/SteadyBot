@@ -711,9 +711,7 @@ class Jump:
                     self.actual[ids], -gravity[ids, 2], self.age[ids], leg_contact[ids]), 1)
         if self.get_up:
             grounded = fall.clone()
-            # A recovery must stay on the ground. Reject ballistic launches.
-            launched = clear & ((self.actual > .40) | (self.vz > 2.5))
-            fall = torch.where(self.rising, launched | (self.age >= self.get_up["timeout_s"]), fall)
+            fall = torch.where(self.rising, self.age >= self.get_up["timeout_s"], fall)
         upright = gravity[:, 2] < -0.94
         still = both & upright & (self.vz.abs() < 0.18)
         self.stable = torch.where(still, self.stable + dt, 0.0)

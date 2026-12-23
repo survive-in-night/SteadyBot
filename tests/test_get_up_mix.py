@@ -141,3 +141,32 @@ def test_recovery_clearance_and_folded_knee_spawn():
                     mj.mj_fwdPosition(model,data)
                     for a,b in ((shell,upper),(shell,lower),(shell,wheel),(upper,wheel)):
                         assert mj.mj_geomDistance(model,data,a,b,.4,None) > 0
+
+
+def test_recovery_switches_only_selected_worlds_to_analytic_floor():
+    import mujoco as mj
+    from steadybot.training.mjlab_pipeline.get_up import select_floor
+    from steadybot.training.mjlab_pipeline.terrain import terrain_spec
+
+    parent = mj.MjSpec()
+    parent.attach(terrain_spec(42, universal=True, flat=True, recovery=True),
+                  prefix="task_objects/", frame=parent.worldbody.add_frame())
+    model = parent.compile()
+    terrain = model.geom("task_objects/dsl_jump_floor").id
+    plane = model.geom("task_objects/dsl_recovery_floor").id
+    assert model.geom_type[plane] == mj.mjtGeom.mjGEOM_PLANE
+    assert model.geom_type[terrain] == mj.mjtGeom.mjGEOM_HFIELD
+    assert model.geom_priority[plane] == model.geom_priority[terrain]
+    assert (model.geom_solref[plane] == model.geom_solref[terrain]).all()
+    assert (model.geom_solimp[plane] == model.geom_solimp[terrain]).all()
+    fields = SimpleNamespace(geom_pos=torch.tensor(model.geom_pos).float().repeat(3,1,1),
+                             geom_friction=torch.tensor(model.geom_friction).float().repeat(3,1,1))
+    env = SimpleNamespace(sim=SimpleNamespace(mj_model=model,model=fields))
+    fields.geom_friction[1,terrain,0] = .65
+    select_floor(env,torch.arange(3),torch.tensor([False,True,True]))
+    assert fields.geom_pos[:,plane,2].tolist() == [-32.,0.,0.]
+    assert fields.geom_pos[:,terrain,2].tolist() == [0.,-32.,-32.]
+    torch.testing.assert_close(fields.geom_friction[1,plane],fields.geom_friction[1,terrain])
+    select_floor(env,torch.tensor([2]),torch.tensor([False]))
+    assert fields.geom_pos[:,plane,2].tolist() == [-32.,0.,-32.]
+    assert fields.geom_pos[:,terrain,2].tolist() == [0.,-32.,0.]

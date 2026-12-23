@@ -46,6 +46,10 @@ def _runtime_scenarios(program_document: dict[str, Any]) -> list[dict[str, Any]]
 def _reset_topology(env, asset_cfg, program_document):
     entity = env.scene[asset_cfg.name]
     geom_ids = entity.indexing.geom_ids[asset_cfg.geom_ids].to(dtype=torch.long)
+    if program_document.get("jump", {}).get("universal", {}).get("get_up"):
+        # The recovery plane is a physical substitute for the same DSL floor.
+        plane = env.sim.mj_model.geom("task_objects/dsl_recovery_floor").id
+        geom_ids = geom_ids[geom_ids != plane]
     geom_names_list: list[str] = []
     for scenario in _runtime_scenarios(program_document):
         for obj in scenario.get("topology", []):
