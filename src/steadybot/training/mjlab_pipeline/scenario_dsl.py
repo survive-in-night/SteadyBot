@@ -443,7 +443,14 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 or not 0 < u["get_up"].get("jump_fraction", 0) < 1
             ):
                 raise ScenarioValidationError("Reserved Get Up worlds require Jump Mix and a valid jump fraction")
+            if isinstance(u.get("get_up"), dict) and "world_fraction" in u["get_up"]:
+                share = u["get_up"]["world_fraction"]
+                if not u.get("reserve_get_up_worlds") or type(share) not in (int, float) or not 0 < share < 1:
+                    raise ScenarioValidationError("Get Up world_fraction requires a valid reserved share")
             if "get_up" in u and "hip_limit_deg" in u["get_up"]:
+                weight = u["get_up"].get("hip_direction_loss", 0)
+                if type(weight) not in (int, float) or not 0 <= weight < float("inf"):
+                    raise ScenarioValidationError("Get Up hip_direction_loss must be finite and nonnegative")
                 limit = u["get_up"]["hip_limit_deg"]
                 if u.get("focus") != "jump_mix" or type(limit) not in (int, float) or not 30 <= limit <= 135:
                     raise ScenarioValidationError("Get Up hip travel must be between 30 and 135 degrees")

@@ -327,13 +327,15 @@ For the next stage, resume the mountain checkpoint with `--scenario-config modes
 |---|---:|
 | Stationary jump | 35% |
 | Moving jump | 15% |
-| Get Up | 10% |
-| Crouch | 6% |
-| ReachPoint | 7% |
-| FollowPoint | 7% |
-| Stand, extend, drive, maneuver | 5% each |
+| Get Up | 8.5% |
+| Crouch | 6.225% |
+| ReachPoint | 7.2625% |
+| FollowPoint | 7.2625% |
+| Stand, extend, drive, maneuver | 5.1875% each |
 
-With reserve_jump_worlds enabled, 5,734 of 16,384 worlds practice stationary jumps and 2,458 practice moving jumps. A fall ends the episode and clears its history, then the same world starts another jump. Command resampling preserves each jump category. With reserve_get_up_worlds enabled, another 1,638 worlds always practice Get Up. The other 6,554 draw from the remaining seven tasks. Robots start face up or face down on flat ground with Z = 0.2 and have 10 seconds to stand. Success requires one continuous second of stable wheel support at 200 ± 15 mm. Every 100 iterations the solo jump probe also runs 128 supine and 128 prone trials without guidance. The supine and prone sections in evaluations/jump_<iteration>.json report successes and mean completion time among successes. These results control a separate Get Up schedule. With two consecutive probes at or above 77/128 successes on **each** side, the maximum residual blend and imitation weight drop by 20 percentage points from an initial 80%, down to zero. A quarter of attempts are sampled without guidance.
+With reserve_jump_worlds enabled, 5,734 of 16,384 worlds practice stationary jumps and 2,458 practice moving jumps. A fall ends the episode and clears its history, then the same world starts another jump. Command resampling preserves each jump category. With reserve_get_up_worlds enabled, another 1,392 worlds always practice Get Up. The optional `get_up.world_fraction` sets this quota independently of the jump cohort. The other 6,800 draw from the remaining seven tasks. Robots start face up or face down on flat ground with Z = 0.2 and have 10 seconds to stand. Success requires one continuous second of stable wheel support at 200 ± 15 mm. Every 100 iterations the solo jump probe also runs 128 supine and 128 prone trials without guidance. The supine and prone sections in evaluations/jump_<iteration>.json report successes and mean completion time among successes. These results control a separate Get Up schedule. With two consecutive probes at or above 77/128 successes on **each** side, the maximum residual blend and imitation weight drop by 20 percentage points from an initial 80%, down to zero. A quarter of attempts are sampled without guidance.
+
+Get Up adds a squared directional penalty per hip to the angle imitation loss. The default Jump Mix coefficient is 2.0 (`get_up.hip_direction_loss`). It penalizes reversing or failing to initiate the sweep, then vanishes at 25% of the reference magnitude beyond the motor dead band. The ordinary angle loss still tracks the full target. Both terms use the same assistance schedule and exclude solo trials.
 
 Only Get Up expands hip travel to ±135°. The back reference extends the knees further to clear the knee pivot. The controller limits changes in hip and knee position targets to 200°/s and suppresses unloaded wheel torque while lying down. These limits also apply in solo probes. Starts use the lowest point of the knees, wheels and chassis with 2 mm clearance. Get Up uses an analytic plane at the same elevation and friction as the flat pad. This avoids false box penetration against heightfield triangles. All other tasks retain the heightfield. Recovery has no height or upward-speed reset. The controller rewards new progress toward lowering both wheels and getting upright.
 

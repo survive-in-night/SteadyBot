@@ -18,7 +18,7 @@ def average(x, mask):
     return (x * mask).sum() / mask.sum().clamp_min(1)
 
 
-def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
+def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None, hip_direction_loss=0.):
     # Compare deterministic policy outputs before the motor dead zone. Inverting
     # the dead zone on the label preserves gradients even at a zero command.
     ref = targets[..., :4]
@@ -56,7 +56,17 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None):
                     ref = targets[..., 14:18]
                     label = ref * (1 - dead) + ref.sign() * dead
                     legs = torch.cat((output[..., :2], output[..., 4:6]), -1)
-                    rise = average((legs - label).square().mean(-1) * gain, gain > 0)
+                    error = (legs - label).square().mean(-1)
+                    if hip_direction_loss:
+                        # Each hip must clear the motor dead band in the reference
+                        # direction. Stop adding pressure at 25% of the requested
+                        # sweep. A neutral reference has no preferred sign.
+                        hip = ref[..., ::2]
+                        signed = legs[..., ::2] * hip.sign()
+                        margin = dead + .25 * hip.abs() * (1 - dead)
+                        shortfall = (margin - signed).relu() * (hip != 0)
+                        error = error + hip_direction_loss * shortfall.square().mean(-1)
+                    rise = average(error * gain, gain > 0)
                     posture = (posture[0] + rise, posture[1])
                 weighted = torch.cat((weighted, torch.stack(posture)))
             return torch.cat((weighted, loss.unsqueeze(0)))
@@ -108,6 +118,7 @@ class Imitation:
             [cfg[k] for k in ("angles", "height", "movement")]
         )
         u = env.jump.cfg.get("universal", {})
+        self.hip_direction_loss = (u.get("get_up") or {}).get("hip_direction_loss", 0.)
         self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
             (*algo.storage.actions.shape[:2], 23 if self.combined else 16)

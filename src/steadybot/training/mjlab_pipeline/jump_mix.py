@@ -57,7 +57,7 @@ class MixedSkills(Skills):
 GET_UP_GROUP = -2
 
 
-def jump_groups(ids, count, weights, get_up_fraction, reserve_get_up=False):
+def jump_groups(ids, count, weights, get_up_fraction, reserve_get_up=False, world_fraction=None):
     """Permute world IDs so the viewer samples all three groups."""
     import math
     stride = max(1, round(count * .618034))
@@ -70,6 +70,12 @@ def jump_groups(ids, count, weights, get_up_fraction, reserve_get_up=False):
     groups = torch.where(rank < stationary, JUMP, torch.where(rank < total, MOVING, -1))
     if reserve_get_up:
         end = round(count * (weights[JUMP] + weights[MOVING]) / sum(weights))
+        # Override only the recovery quota. Leave the two jump cohorts intact
+        # and return unused slots to the ordinary task sampler.
+        if world_fraction is not None:
+            end = total + int(count * world_fraction)
+            if end > count:
+                raise ValueError("Get Up and jumps exceed the world count")
         groups = torch.where((rank >= total) & (rank < end), GET_UP_GROUP, groups)
     return groups
 

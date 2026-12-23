@@ -401,7 +401,8 @@ class Jump:
         if cfg.get("universal", {}).get("reserve_jump_worlds") and not hasattr(env, "paired_trials"):
             from .jump_mix import jump_groups
             self.jump_groups = jump_groups(torch.arange(len(zero), device=zero.device), len(zero),
-                                           cfg["mix"]["percent"], self.get_up["jump_fraction"], self.reserve_get_up)
+                                           cfg["mix"]["percent"], self.get_up["jump_fraction"], self.reserve_get_up,
+                                           world_fraction=self.get_up.get("world_fraction"))
         self.rising = torch.zeros_like(self.ticks, dtype=torch.bool)
         self.rise_hold = zero.clone()
         self.rise_best = zero.clone()

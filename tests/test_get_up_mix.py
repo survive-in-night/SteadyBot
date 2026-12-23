@@ -99,8 +99,8 @@ def test_get_up_gate_and_new_mix():
     from pathlib import Path
     cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
     up = cfg["universal"]["get_up"]
-    groups = jump_groups(torch.arange(16384),16384,cfg["mix"]["percent"],up["jump_fraction"],True)
-    assert [(groups==k).sum().item() for k in (4,5,GET_UP_GROUP)] == [5734,2458,1638]
+    groups = jump_groups(torch.arange(16384),16384,cfg["mix"]["percent"],up["jump_fraction"],True,up["world_fraction"])
+    assert [(groups==k).sum().item() for k in (4,5,GET_UP_GROUP,-1)] == [5734,2458,1392,6800]
     no = dict(trials=128,lift=0,landed=0)
     good = dict(trials=128,stood=77)
     report = dict(stationary=no,moving=no,supine=good,prone=good)
@@ -170,3 +170,29 @@ def test_recovery_switches_only_selected_worlds_to_analytic_floor():
     select_floor(env,torch.tensor([2]),torch.tensor([False]))
     assert fields.geom_pos[:,plane,2].tolist() == [-32.,0.,-32.]
     assert fields.geom_pos[:,terrain,2].tolist() == [0.,-32.,0.]
+
+
+def test_get_up_direction_is_per_hip_and_fades_without_affecting_other_actions():
+    from steadybot.training.mjlab_pipeline.jump_imitation import losses
+
+    target = torch.zeros(6,23)
+    target[:,4] = .05
+    target[:,14] = target[:,16] = torch.tensor([.8,-.4,.8,.8,0.,.8])
+    target[:,22] = torch.tensor([.8,.8,.4,0.,.8,.8])
+    actions = torch.zeros(6,8)
+    actions[:,0] = torch.tensor([-.6,.6,-.6,-.6,-.6,.02])
+    actions[:,4] = torch.tensor([.6,-.6,.6,-.6,-.6,.6])
+    x = actions.atanh().requires_grad_()
+
+    def loss(weight):
+        return losses(x,target,torch.ones(2,4),.14,True,{},hip_direction_loss=weight)
+
+    delta = loss(2.) - loss(0.)
+    assert delta[3] > 0 and torch.count_nonzero(delta) == 1
+    delta.sum().backward()
+    assert x.grad[0,0] < 0 < x.grad[1,0]
+    assert x.grad[5,0] < 0
+    torch.testing.assert_close(x.grad[2,0],x.grad[0,0]/2)
+    assert not x.grad[3:5].any() and not x.grad[:,1:].any()
+    target[:,22].zero_()
+    torch.testing.assert_close(loss(2.),loss(0.))
