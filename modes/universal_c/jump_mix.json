@@ -180,7 +180,13 @@
       "focus": "jump_mix",
       "reserve_jump_worlds": true,
       "reserve_get_up_worlds": true,
-      "get_up": {"hip_limit_deg": 135, "jump_fraction": 0.16666666666666666, "world_fraction": 0.085, "hip_direction_loss": 2.0, "slew_deg_s": 200, "timeout_s": 10.0, "hold_s": 1.0},
+      "get_up": {"hip_limit_deg": 135, "jump_fraction": 0.16666666666666666, "world_fraction": 0.085, "hip_direction_loss": 2.0,
+        "phases": {
+          "lower": [0.90, 1.0],
+          "support": [1.0, 1.2],
+          "lift": [1.0, 1.5],
+          "balance": [0.95, 1.2]
+        }, "slew_deg_s": 200, "timeout_s": 10.0, "hold_s": 1.0},
       "jump_wheel_gains": {
         "balance": 0.32, "preload": 0.30, "thrust": 0.32,
         "flight": 0.31, "touch": 0.27, "recover": 0.26

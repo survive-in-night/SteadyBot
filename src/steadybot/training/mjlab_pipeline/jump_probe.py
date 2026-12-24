@@ -104,3 +104,32 @@ def trial(w, policy, env):
             result[name] = dict(trials=len(t), stood=len(valid),
                                 mean_s=valid.mean().item() if len(valid) else None)
     return result
+
+
+@torch.inference_mode()
+def teacher_trial(w, env):
+    """Run the recovery controller alone, including motor limits and delays."""
+    j = env.jump
+    j.evaluation = j.get_up_probe = j.teacher_probe = True
+    j.guide.off = True
+    assert hasattr(j, "rise_table") and env.num_envs == 256
+    w.seed(742)
+    env.steadybot_episode_counters.zero_()
+    w.reset()
+    assert j.rising.all() and (j.rise_side[:128] == 1).all() and (j.rise_side[128:] == -1).all()
+    alive = torch.ones_like(j.rising)
+    action = j.age.new_zeros((256, 8))
+    counts = j.age.new_zeros((256, 6))
+    for step in range(round(j.get_up["timeout_s"] / env.step_dt)):
+        _, _, done, _ = w.step(action)
+        assert j.guide.rise_demo[1].min() == 1
+        measures = torch.stack((j.support.all(1), j.rise_up > .99, j.probe_stood,
+                                torch.where(j.probe_stood, j.get_up['hold_s'], j.rise_hold), j.actual, j.vz), 1)
+        counts = torch.maximum(counts, measures * alive[:, None])
+        alive &= ~done.flatten().bool()
+    result = {}
+    for name, b in zip(("supine", "prone"), counts.cpu().split(128)):
+        result[name] = dict(trials=128, both=int(b[:, 0].sum()), upright=int(b[:, 1].sum()),
+                            stood=int(b[:, 2].sum()), peak_hold=float(b[:, 3].max()),
+                            peak_height=float(b[:, 4].max()), peak_vz=float(b[:, 5].max()))
+    return result

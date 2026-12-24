@@ -408,6 +408,10 @@ class Jump:
         self.rise_best = zero.clone()
         self.rise_side = zero.clone()
         self.rise_up = zero.clone()
+        if self.get_up and "phases" in self.get_up:
+            from .get_up import PHASES
+            self.rise_table = zero.new_tensor([self.get_up["phases"][key] for key in PHASES])
+            self.rise_robot = env.scene["robot"].data
         self.depth_paid = torch.zeros_like(self.ticks, dtype=torch.bool)
         if self.interval and hasattr(env, "max_episode_length"):
             slots = env.max_episode_length // self.interval + 1

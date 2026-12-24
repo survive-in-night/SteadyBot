@@ -10,7 +10,7 @@ import torch
 
 
 @torch.no_grad()
-def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, jump_probe=False, wheel_limits=None, mit_trials=None, terrain_trials=False):
+def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, jump_probe=False, teacher_probe=False, wheel_limits=None, mit_trials=None, terrain_trials=False):
     import mjlab.tasks  # noqa: F401 - register the task before loading it
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
@@ -24,7 +24,7 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
     task = "Mjlab-FollowPoint-Flat-SteadyBot"
     cfg, agent = load_env_cfg(task, play=True), load_rl_cfg(task)
     apply_scenario_program(
-        cfg, load_scenario_program(checkpoint.parent / "scenario.json")
+        cfg, load_scenario_program(Path('modes/universal_c/jump_mix.json') if teacher_probe else checkpoint.parent / 'scenario.json')
     )
     apply_overlay(cfg, agent, load_overlay(checkpoint.parent / "training.json"))
     universal="universal" in cfg.commands["motion"].scenario_program["jump"]
@@ -36,11 +36,16 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
         cfg.scene.num_envs = 128 * (len(mit_trials) if mit_trials else (27 if terrain_trials == "drive" else 4))
     if jump_probe:
         cfg.scene.num_envs = 6 * 128
+    if teacher_probe:
+        cfg.scene.num_envs = 256
     cfg.seed = 742
     cfg.auto_reset = True
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
     try:
         wrapper = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
+        if teacher_probe:
+            from .jump_probe import teacher_trial
+            return teacher_trial(wrapper, env)
         runner = load_runner_cls(task)(
             wrapper, asdict(agent), log_dir=None, device=env.device
         )
@@ -429,7 +434,10 @@ def compare(folder):
 
 
 if __name__ == "__main__":
-    if sys.argv[2:3] == ["--jump-probe"]:
+    if sys.argv[2:3] == ["--get-up-teacher"]:
+        result = evaluate(Path(sys.argv[1]).resolve(), teacher_probe=True)
+        Path(sys.argv[3]).write_text(json.dumps(result), encoding="utf-8")
+    elif sys.argv[2:3] == ["--jump-probe"]:
         result = evaluate(Path(sys.argv[1]).resolve(), jump_probe=True)
         Path(sys.argv[3]).write_text(json.dumps(result), encoding="utf-8")
     elif sys.argv[2:3] == ["--stand-probe"]:

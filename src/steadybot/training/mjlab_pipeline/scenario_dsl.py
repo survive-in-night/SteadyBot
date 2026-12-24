@@ -448,6 +448,15 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                 if not u.get("reserve_get_up_worlds") or type(share) not in (int, float) or not 0 < share < 1:
                     raise ScenarioValidationError("Get Up world_fraction requires a valid reserved share")
             if "get_up" in u and "hip_limit_deg" in u["get_up"]:
+                if "phases" in u["get_up"]:
+                    from .get_up import PHASES
+                    phases = u["get_up"]["phases"]
+                    if (not isinstance(phases, dict) or set(phases) != set(PHASES)
+                            or any(not isinstance(row, list) or len(row) != 2
+                                   or any(type(x) not in (int, float) for x in row)
+                                   or not 0 <= row[0] <= 1 or not 0 <= row[1] < float("inf")
+                                   for row in phases.values())):
+                        raise ScenarioValidationError("Invalid Get Up phase assistance or loss weights")
                 weight = u["get_up"].get("hip_direction_loss", 0)
                 if type(weight) not in (int, float) or not 0 <= weight < float("inf"):
                     raise ScenarioValidationError("Get Up hip_direction_loss must be finite and nonnegative")

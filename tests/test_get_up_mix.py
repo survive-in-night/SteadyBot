@@ -196,3 +196,41 @@ def test_get_up_direction_is_per_hip_and_fades_without_affecting_other_actions()
     assert not x.grad[3:5].any() and not x.grad[:,1:].any()
     target[:,22].zero_()
     torch.testing.assert_close(loss(2.),loss(0.))
+
+
+def test_recovery_phases_and_solo_isolation():
+    from steadybot.training.mjlab_pipeline.get_up import guide_rise
+    from steadybot.training.mjlab_pipeline.jump_imitation import losses
+    age = torch.tensor([.2,.55,1.1,2.,.55,.55])
+    z = torch.zeros_like(age)
+    robot = SimpleNamespace(projected_gravity_b=torch.zeros(6,3), root_link_ang_vel_b=torch.zeros(6,3),
+                            root_link_lin_vel_b=torch.zeros(6,3))
+    robot.projected_gravity_b[3,0] = -.1
+    j = SimpleNamespace(age=age, rise_robot=robot, rising=torch.arange(6)<5, manual=False,
+                        rise_side=z-1, rise_up=torch.tensor([0.,0.,.2,1.,0.,0.]),
+                        rise_table=torch.tensor([[.9,1.],[1.,1.2],[1.,1.5],[.95,1.2]]),
+                        support=torch.ones(6,2,dtype=torch.bool),get_up=dict(hip_limit_deg=135))
+    g = SimpleNamespace(off=False,strength=z.clone(),rise_factor=.8)
+    action = torch.full((6,8),.1)
+    guide_rise(j,g,action,torch.arange(6)==4)
+    assert (action[4:]==.1).all()
+    assert g.rise_extra[:4,0].tolist()==[0,1,2,3]
+    torch.testing.assert_close(g.strength,torch.tensor([.72,.8,.8,.76,0.,0.]))
+    assert g.rise_extra[1,1]>0 and g.rise_extra[3,1]<0
+    target = torch.zeros(6,26)
+    target[:,14:18],target[:,22] = g.rise_demo
+    target[:,23:] = g.rise_extra
+    def objective(x,t):
+        return losses(x,t,torch.ones(2,4),.14,True,{},2.)[3]
+    x = torch.zeros_like(action,requires_grad=True)
+    total = objective(x,target)
+    total.backward()
+    assert not x.grad[4:].any() and x.grad[1,2]<0 and x.grad[3,6]>0
+    for i in range(4):
+        ids = [0,1,2,3]+[i]*10
+        torch.testing.assert_close(objective(x[ids],target[ids]),total)
+    g.off=True
+    before=action.clone()
+    guide_rise(j,g,action,torch.zeros(6,dtype=torch.bool))
+    torch.testing.assert_close(action,before)
+    assert not g.strength.any()

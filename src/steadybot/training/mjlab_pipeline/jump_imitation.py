@@ -66,7 +66,19 @@ def losses(mean, targets, bounds, link, wheels=False, legs_cfg=None, hip_directi
                         margin = dead + .25 * hip.abs() * (1 - dead)
                         shortfall = (margin - signed).relu() * (hip != 0)
                         error = error + hip_direction_loss * shortfall.square().mean(-1)
-                    rise = average(error * gain, gain > 0)
+                    if targets.shape[-1] >= 26:
+                        # Give each stage equal sampling priority regardless of duration.
+                        # Column 22 carries the decaying assistance, 23 the phase,
+                        # 24 common wheel torque and 25 the phase loss coefficient.
+                        wheel = targets[..., 24:25]
+                        wheel_label = wheel * (1 - dead) + wheel.sign() * dead
+                        error += (output[..., 2::4] - wheel_label).square().mean(-1)
+                        error += .25 * output[..., 3::4].square().mean(-1)
+                        weighted_error = error * gain * targets[..., 25]
+                        rise = sum(average(weighted_error, (gain > 0) & (targets[..., 23] == phase))
+                                   for phase in range(4)) / 4
+                    else:
+                        rise = average(error * gain, gain > 0)
                     posture = (posture[0] + rise, posture[1])
                 weighted = torch.cat((weighted, torch.stack(posture)))
             return torch.cat((weighted, loss.unsqueeze(0)))
@@ -121,7 +133,7 @@ class Imitation:
         self.hip_direction_loss = (u.get("get_up") or {}).get("hip_direction_loss", 0.)
         self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
-            (*algo.storage.actions.shape[:2], 23 if self.combined else 16)
+            (*algo.storage.actions.shape[:2], 26 if self.combined else 16)
         )
         self.updates = 0
         self.legs_cfg = env.jump.cfg.get("universal", {}).get("leg_assist")
@@ -190,10 +202,14 @@ class Imitation:
                 target[:, 8].fill_(self.guide.fade)
                 target[:, 19].mul_(self.guide.jump_factor)
                 target[:, 21].copy_(torch.where(valid, self.guide.wheels.jump_strength, 0.))
-                target[:, 22].zero_()
+                target[:, 22:].zero_()
                 if hasattr(self.guide, "rise_demo"):
                     reference, gain = self.guide.rise_demo
                     target[:, 22].copy_(torch.where(valid, gain, 0.))
+                    if hasattr(self.guide, "rise_extra"):
+                        target[:, 23:26].copy_(self.guide.rise_extra)
+                    else:
+                        target[:, 25].fill_(4.)
                     labels = target[:, 14:18]
                     labels.copy_(torch.where(target[:, 22:23] > 0, reference, labels))
             target[:,7].zero_()

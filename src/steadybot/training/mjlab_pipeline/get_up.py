@@ -65,7 +65,54 @@ def spawn(env, asset, ids, positions, orientations, velocity):
     asset.write_root_link_velocity_to_sim(velocity.masked_fill(mask[:, None], 0.), env_ids=ids)
 
 
+PHASES = ("lower", "support", "lift", "balance")
+
+
+def phased_rise(j, guide, action, solo):
+    # The knee is the first pivot on a supine start. Roll onto the front
+    # before the common wheel-supported sweep. All angles are MIT setpoints.
+    back = j.rise_side > 0
+    age = j.age
+    pre = (((age - .05) / .60).clamp(0, 1) - ((age - .75) / .67).clamp(0, 1)) * back
+    t = age - 1.55 * back
+    lower = ((t - .06) / .62).clamp(0, 1)
+    lift = ((t - .92) / .64).clamp(0, 1)
+    folded = lower * (1 - lift)
+    hip = ((135 * pre - 135 * folded) / j.get_up["hip_limit_deg"]).clamp(-1, 1)
+    knee_deg = 90 * pre - 39 * folded
+    knee = knee_deg / torch.where(knee_deg < 0, 62., 100.)
+    legs = torch.stack((hip, knee, hip, knee), 1)
+    robot = j.rise_robot
+    brake = (.48 * robot.projected_gravity_b[:, 0] + .055 * robot.root_link_ang_vel_b[:, 1]
+             + .05 * robot.root_link_lin_vel_b[:, 0]).clamp(-.4, .4)
+    # First catch the rotation, then increase velocity feedback once the
+    # legs are extended. Compensate for the chassis COM ahead of the axle.
+    slow = (.48 * robot.projected_gravity_b[:, 0] + .058 * robot.root_link_ang_vel_b[:, 1]
+            + .19 * robot.root_link_lin_vel_b[:, 0] - .009).clamp(-.4, .4)
+    brake = torch.lerp(brake, slow, ((t - 2.) / .8).clamp(0, 1))
+    catch = j.rise_up > .62
+    # Advance on a time budget even when contact flickers. Only transmit
+    # drive torque to loaded wheels during the sweep (see limit_sweep).
+    phase = (t > .24).long() + (t >= .92).long()
+    phase = torch.where(catch | (t >= 1.60), 3, phase)
+    wheel = torch.where(catch, brake, .43 * (t > .24) * (t < 1.60))
+    wheel = wheel * j.support.any(1)
+    blend, loss = j.rise_table[phase].unbind(1)
+    if getattr(j, "teacher_probe", False):
+        alpha = j.rising.float()
+    else:
+        gain = 0. if guide.off or j.manual or getattr(j, "evaluation", False) else getattr(guide, "rise_factor", 0.)
+        alpha = (j.rising & ~solo).float() * gain * blend
+    guide.rise_demo = (legs, alpha)
+    guide.rise_extra = torch.stack((phase, wheel, loss), 1)
+    reference = torch.stack((hip, knee, wheel, torch.zeros_like(hip)), 1).repeat(1, 2)
+    action.lerp_(reference, alpha[:, None])
+    guide.strength.copy_(torch.where(j.rising, alpha, guide.strength))
+
+
 def guide_rise(j, guide, action, solo):
+    if hasattr(j, "rise_table"):
+        return phased_rise(j, guide, action, solo)
     # Mirror the sweep on the belly. Retract as the chassis comes upright.
     ramp = ((j.age - .08) / .65).clamp(0, 1)
     sweep = (.5 - .5 * torch.cos(torch.pi * ramp)) * (1 - j.rise_up.clamp(0, 1))

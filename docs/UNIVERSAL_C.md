@@ -337,6 +337,17 @@ With reserve_jump_worlds enabled, 5,734 of 16,384 worlds practice stationary jum
 
 Get Up adds a squared directional penalty per hip to the angle imitation loss. The default Jump Mix coefficient is 2.0 (`get_up.hip_direction_loss`). It penalizes reversing or failing to initiate the sweep, then vanishes at 25% of the reference magnitude beyond the motor dead band. The ordinary angle loss still tracks the full target. Both terms use the same assistance schedule and exclude solo trials.
 
+The four Get Up stages have separate residual and loss multipliers in `jump.universal.get_up.phases`. Each pair sets the fraction of the current gate and the weight of the stage mean. At the initial 80% gate the blends are 72%, 80%, 80% and 76%. A supine start includes a roll onto the front before the shared sweep.
+
+| Stage | Controller reference |
+|---|---|
+| Lower | Position hips and knees to bring the wheels down |
+| Support | Fold the knees and apply wheel torque with ground contact |
+| Lift | Extend both legs toward neutral and continue driving |
+| Balance | Catch the pitch with wheel feedback and damp forward velocity |
+
+The four stage losses are averaged separately over assisted samples before combining them. The teacher controls hips, knees, rolls and wheels. The actor input is unchanged. For a controller-only test run `python -m steadybot.training.mjlab_pipeline.jump_eval PATH_TO_CHECKPOINT --get-up-teacher report.json` from the repository root. This uses the current Jump Mix scenario and the checkpoint directory's training overlay, with no neural network. It measures the first 10-second attempt for 128 starts per side. These results never update the solo gate.
+
 Only Get Up expands hip travel to ±135°. The back reference extends the knees further to clear the knee pivot. The controller limits changes in hip and knee position targets to 200°/s and suppresses unloaded wheel torque while lying down. These limits also apply in solo probes. Starts use the lowest point of the knees, wheels and chassis with 2 mm clearance. Get Up uses an analytic plane at the same elevation and friction as the flat pad. This avoids false box penetration against heightfield triangles. All other tasks retain the heightfield. Recovery has no height or upward-speed reset. The controller rewards new progress toward lowering both wheels and getting upright.
 
 Target episodes retain their task until reset. The assistance decay starts at the first mixed update and resumes from mixed checkpoints. Switch profiles explicitly at a checkpoint. The older `jump_follow.json` remains available for reproducing prior runs.
