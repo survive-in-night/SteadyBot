@@ -3,12 +3,19 @@ import torch
 from steadybot.training.mjlab_pipeline.get_up import score
 
 
+def init_recovery(j):
+    for name in ("rise_start", "rise_lift", "rise_last_support", "rise_attempts",
+                 "rise_phase", "rise_grace", "rise_upright", "rise_paid", "rise_clear"):
+        setattr(j, name, torch.zeros_like(j.rising, dtype=torch.float))
+
+
 def test_get_up_requires_continuous_stance_and_leaves_other_rewards_alone():
     z = torch.zeros(3)
     j = SimpleNamespace(actual=z+.2, rising=torch.tensor([True, True, False]),
                         xy_speed=z, yaw_rate=z, vz=z, rise_hold=z.clone(), rise_best=z.clone(),
                         get_up={"hold_s":1.}, fall=z.bool(),
                         terms={k:z+3 for k in ("level","reach","effort","failure")})
+    init_recovery(j)
     gravity = torch.tensor([[0.,0.,-1.]]).expand(3,3)
     for i in range(50):
         success = score(j, torch.tensor([False,i==25,False]), gravity, ~z.bool(), .02)
@@ -211,6 +218,9 @@ def test_recovery_phases_and_solo_isolation():
                         rise_table=torch.tensor([[.9,1.],[1.,1.2],[1.,1.5],[.95,1.2]]),
                         support=torch.ones(6,2,dtype=torch.bool),get_up=dict(hip_limit_deg=135))
     g = SimpleNamespace(off=False,strength=z.clone(),rise_factor=.8)
+    init_recovery(j)
+    j.rise_clear.fill_(1)
+    j.actual = z+.2
     action = torch.full((6,8),.1)
     guide_rise(j,g,action,torch.arange(6)==4)
     assert (action[4:]==.1).all()
@@ -242,13 +252,14 @@ def test_repeated_partial_rises_cannot_profit_on_timeout():
                         rise_hold=z.clone(), rise_best=z.clone(), rise_best_hold=z.clone(),
                         get_up={"hold_s":1.}, fall=z.bool(), age=z+.1, rise_up=z.clone(),
                         terms={k:z.clone() for k in ("level","reach","failure")})
+    init_recovery(j)
     total = 0.
     for i in range(500):
         j.fall.fill_(i == 499)
         grounded = torch.tensor([i % 50 == 49])
         assert not score(j, grounded, torch.tensor([[0.,0.,-1.]]), ~z.bool(), .02, z[:,None])
         total += sum(j.terms.values()).item() * .02
-    assert total < -2.
+    assert total < 0 and j.rise_paid.item() == 1
     assert .97 < j.rise_best_hold.item() < 1.
 
 
@@ -274,3 +285,61 @@ def test_single_knee_pad_support_and_material():
         assert np.isclose(contact.friction[0], .4)
         assert np.allclose(data.geom(pad.name).xpos, data.joint(side + "_knee_joint").xanchor)
     assert np.isclose(model.body_mass.sum(), 3.04, atol=1e-5)
+
+
+def test_retry_reclassifies_pose_and_never_balances_on_timeout_alone():
+    from steadybot.training.mjlab_pipeline.get_up import guide_rise, limit_sweep
+    z = torch.zeros(3)
+    robot = SimpleNamespace(projected_gravity_b=torch.tensor([[-1.,0.,0.],[1.,0.,0.],[0.,1.,0.]]),
+                            root_link_ang_vel_b=torch.zeros(3,3), root_link_lin_vel_b=torch.zeros(3,3))
+    j = SimpleNamespace(age=z+4, rise_robot=robot, rising=~z.bool(), manual=False,
+                        rise_side=torch.tensor([-1.,1.,1.]), rise_up=z.clone(),
+                        rise_table=torch.ones(4,2), support=torch.zeros(3,2,dtype=torch.bool),
+                        get_up=dict(hip_limit_deg=135, slew_deg_s=200))
+    init_recovery(j)
+    j.guide = SimpleNamespace(off=False,strength=z.clone(),rise_factor=.8)
+    action = torch.zeros(3,8)
+    guide_rise(j,j.guide,action,z.bool())
+    assert j.rise_side.tolist() == [1.,-1.,-1.]
+    assert (j.rise_attempts == 1).all() and not j.rise_phase.any()
+    j.age += .55
+    guide_rise(j,j.guide,action,z.bool())
+    limit_sweep(j,action,torch.zeros_like(action),.02)
+    assert j.guide.rise_demo[0][:,0].abs().max() <= 4/135
+    assert not action[:,2::4].any()
+    j.rise_up.fill_(1)
+    j.rise_clear.fill_(1)
+    j.support[0] = True
+    guide_rise(j,j.guide,action,z.bool())
+    assert j.rise_phase.tolist() == [3.,0.,0.]
+    j.support.zero_()
+    j.rise_up.zero_()
+    guide_rise(j,j.guide,action,z.bool())
+    assert j.rise_attempts.tolist() == [2.,1.,1.]
+    assert not j.rise_phase.any()
+
+
+def test_rise_hold_grace_pauses_without_counting_or_repaying():
+    z = torch.zeros(1)
+    j = SimpleNamespace(actual=z+.2, rising=~z.bool(), xy_speed=z.clone(), yaw_rate=z,
+                        vz=z, rise_hold=z.clone(), rise_best=z.clone(), rise_best_hold=z.clone(),
+                        get_up={"hold_s":1.}, fall=z.bool(), age=z+.1, rise_up=z.clone(),
+                        terms={k:z.clone() for k in ("level","reach","failure")})
+    init_recovery(j)
+
+    def tick(speed):
+        j.xy_speed.fill_(speed)
+        return score(j, z.bool(), torch.tensor([[0.,0.,-1.]]), ~z.bool(), .02, z[:,None])
+    for _ in range(25):
+        tick(0.)
+    assert j.rise_paid.item() == 1
+    for _ in range(5):
+        tick(.12)
+    torch.testing.assert_close(j.rise_hold, z+.5)
+    tick(.12)
+    assert not j.rise_hold.any()
+    for _ in range(49):
+        assert not tick(0.)
+        assert j.terms["level"].item() < 1
+    assert tick(0.)
+    assert j.terms["reach"].item() * .02 == 10

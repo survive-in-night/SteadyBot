@@ -548,6 +548,14 @@ class LiveTrainingBridge:
                     fields["pool_age"] = jump.age.new_zeros(len(ids))
                 fields.update(attention_snapshot(att, ids, jump.age))
             # One compact row per sampled world; global counts stay on device.
+            if getattr(jump, "get_up", None):
+                fields["rise_data"] = torch.stack((
+                    jump.rise_phase[ids], jump.rise_attempts[ids], jump.age[ids],
+                    jump.rise_hold[ids], jump.rise_grace[ids], jump.rise_paid[ids],
+                    jump.rise_clear[ids], jump.xy_speed[ids], jump.yaw_rate[ids],
+                    jump.rise_up[ids], jump.rise_best_hold[ids],
+                    *(jump.terms[k][ids] * self.env.step_dt for k in ("level", "effort", "reach", "failure")),
+                ), 1)
             stats = jump.total
             fields["jump_data"] = torch.stack((
                 *jump.xyz.unbind(1), jump.xyz[:,:2].norm(dim=1), jump.actual, jump.height,

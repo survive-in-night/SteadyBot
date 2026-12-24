@@ -420,6 +420,10 @@ class Jump:
         self.rise_best = zero.clone()
         self.rise_best_hold = zero.clone()
         self.rise_side = zero.clone()
+        self.rise_state = zero.new_zeros((len(zero), 9))
+        (self.rise_start, self.rise_lift, self.rise_last_support, self.rise_attempts,
+         self.rise_phase, self.rise_grace, self.rise_upright, self.rise_paid,
+         self.rise_clear) = self.rise_state.unbind(1)
         self.rise_up = zero.clone()
         if self.get_up and "phases" in self.get_up:
             from .get_up import PHASES
@@ -497,6 +501,7 @@ class Jump:
             self.guide.reset(ids)
         self.episodes += len(ids)
         self.rising[ids] = False
+        self.rise_state[ids] = 0.
         self.rise_hold[ids] = self.rise_best_hold[ids] = self.rise_best[ids] = self.rise_up[ids] = 0.
         self.depth_paid[ids] = False
         self.ticks[ids] = self.applied_slot[ids] = 0

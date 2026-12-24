@@ -1178,6 +1178,22 @@ class ViserLiveViewer:
         elif "jump_data" in frame:
             j = frame["jump_data"][selected]
             phase = ("Idle","Crouch","Thrust","Flight","Landing","Recovery")[int(j[6])]
+            if "rise_data" in frame and int(j[18]) == 9:
+                r = frame["rise_data"][selected]
+                phase = ("Lower", "Support", "Lift", "Balance")[int(r[0])]
+                checks = (("body clearance", r[6]), ("both wheels", j[44] and j[45]),
+                          ("tilt", r[9] > .99), ("height", abs(j[4]-.2) <= .015),
+                          ("XY speed", r[7] <= .1), ("yaw", abs(r[8]) <= .25),
+                          ("vertical speed", abs(j[7]) < .18))
+                blockers = ", ".join(name for name, ok in checks if not ok)
+                signals += (f"<h3>Get Up · {phase} · attempt {int(r[1])+1}</h3>"
+                            f"Time {r[2]:.2f} / 10 s · Hold {r[3]:.2f} / 1 s<br>"
+                            f"Grace {r[4]:.2f} / 0.10 s · Best hold {r[10]:.0%}<br>"
+                            f"Waiting for {blockers or 'hold time'}<br>"
+                            f"XY {r[7]:.3f} m/s · Yaw {r[8]:+.2f} rad/s<br>"
+                            f"First stand bonus {'earned' if r[5] else 'pending'}<br>"
+                            f"Step · progress and time {r[11]:+.4f} · effort {r[12]:+.4f} · "
+                            f"success {r[13]:+.2f} · timeout {r[14]:+.2f}<br>")
             if "jump_guide" in frame:
                 guide=frame["jump_guide"][selected]
                 reason=("none","shallow crouch","no lift","recovery timeout","no support","fall")[int(guide[2])]

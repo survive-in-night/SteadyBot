@@ -69,20 +69,46 @@ PHASES = ("lower", "support", "lift", "balance")
 
 
 def phased_rise(j, guide, action, solo):
-    # The knee is the first pivot on a supine start. Roll onto the front
-    # before the common wheel-supported sweep. All angles are MIT setpoints.
+    robot = j.rise_robot
+    gravity = robot.projected_gravity_b
+    both = j.support.all(1)
+    contact = j.support.any(1)
+    # Hysteresis keeps a brief loss of support from restarting a good sweep.
+    upright = (j.rise_up > .72) & both & (j.rise_clear > 0)
+    balancing = (j.rise_phase == 3) & (j.rise_up > .60) & contact & (j.rise_clear > 0)
+    catch = j.rising & (upright | balancing)
+    elapsed = j.age - j.rise_start
+    sweep_age = elapsed - 1.55 * (j.rise_side > 0)
+    lifting = j.rise_lift > 0
+    j.rise_last_support.copy_(torch.where(contact, j.age, j.rise_last_support))
+    lost = (j.age - j.rise_last_support > .40) & ~contact & (j.rise_up < .4)
+    failed_lift = lifting & (((j.age - j.rise_lift > 1.05) & (j.rise_up < .60)) | lost | (j.age - j.rise_lift > 1.6))
+    retry = j.rising & ~catch & (
+        ((j.rise_phase == 3) & (j.rise_up < .40)) | failed_lift | (~lifting & (sweep_age > 1.24)))
+    # Reclassify on every retry. A lateral fall uses the longer roll-over
+    # sweep, alternating direction if the body remains on its side.
+    lateral = gravity[:, 1].abs() > gravity[:, 0].abs()
+    side = torch.where(lateral, -j.rise_side, torch.where(gravity[:, 0] < 0, 1., -1.))
+    j.rise_side.copy_(torch.where(retry, side, j.rise_side))
+    j.rise_start.copy_(torch.where(retry, j.age, j.rise_start))
+    j.rise_attempts.add_(retry.float())
+    age = j.age - j.rise_start
     back = j.rise_side > 0
-    age = j.age
-    pre = (((age - .05) / .60).clamp(0, 1) - ((age - .75) / .67).clamp(0, 1)) * back
     t = age - 1.55 * back
+    supported = contact | ((j.rise_last_support > j.rise_start) & (j.age - j.rise_last_support <= .12))
+    begin = (t >= .92) & supported & ~lifting
+    j.rise_lift.copy_(torch.where(retry | ~j.rising, 0.,
+                       torch.where(begin, j.age, j.rise_lift)))
+    lifting = j.rise_lift > 0
+    pre = (((age - .05) / .60).clamp(0, 1) - ((age - .75) / .67).clamp(0, 1)) * back
     lower = ((t - .06) / .62).clamp(0, 1)
-    lift = ((t - .92) / .64).clamp(0, 1)
+    lift = ((t - .92) / .64).clamp(0, 1) * lifting
+    # Finish extending smoothly through the catch, even during brief unloading.
     folded = lower * (1 - lift)
     hip = ((135 * pre - 135 * folded) / j.get_up["hip_limit_deg"]).clamp(-1, 1)
     knee_deg = 90 * pre - 39 * folded
     knee = knee_deg / torch.where(knee_deg < 0, 62., 100.)
     legs = torch.stack((hip, knee, hip, knee), 1)
-    robot = j.rise_robot
     brake = (.48 * robot.projected_gravity_b[:, 0] + .055 * robot.root_link_ang_vel_b[:, 1]
              + .05 * robot.root_link_lin_vel_b[:, 0]).clamp(-.4, .4)
     # First catch the rotation, then increase velocity feedback once the
@@ -90,14 +116,13 @@ def phased_rise(j, guide, action, solo):
     slow = (.48 * robot.projected_gravity_b[:, 0] + .058 * robot.root_link_ang_vel_b[:, 1]
             + .19 * robot.root_link_lin_vel_b[:, 0] - .009).clamp(-.4, .4)
     brake = torch.lerp(brake, slow, ((t - 2.) / .8).clamp(0, 1))
-    catch = j.rise_up > .62
-    # Advance on a time budget even when contact flickers. Only transmit
-    # drive torque to loaded wheels during the sweep (see limit_sweep).
-    phase = (t > .24).long() + (t >= .92).long()
-    phase = torch.where(catch | (t >= 1.60), 3, phase)
-    wheel = torch.where(catch, brake, .43 * (t > .24) * (t < 1.60))
-    wheel = wheel * j.support.any(1)
+    phase = torch.where(catch, 3, torch.where(lifting, 2, ((t > .24) & contact).long()))
+    j.rise_phase.copy_(phase)
+    # Brake during the upward rotation before transferring to balance.
+    wheel = torch.where(j.rise_up > .62, brake, .43 * (t > .24) * (t < 1.60))
+    wheel = wheel * contact
     blend, loss = j.rise_table[phase].unbind(1)
+    blend = torch.where((j.rise_up > .62) & (phase == 2), j.rise_table[3, 0], blend)
     if getattr(j, "teacher_probe", False):
         alpha = j.rising.float()
     else:
@@ -140,6 +165,11 @@ def limit_sweep(j, action, previous, dt):
         limit = speed * dt / degrees
         cmd, old = action[:, start::4], previous[:, start::4]
         cmd.copy_(torch.where(j.rising[:, None], old + (cmd - old).clamp(-limit, limit), cmd))
+        # Teach the reachable reference for this step, not the end of a new
+        # sweep after a retry. Do not copy the student's residual into labels.
+        if hasattr(getattr(j, "guide", None), "rise_extra"):
+            label = j.guide.rise_demo[0][:, start::2]
+            label.copy_(old + (label - old).clamp(-limit, limit))
 
 
 def score(j, grounded, gravity, both, dt, gap=None):
@@ -147,14 +177,26 @@ def score(j, grounded, gravity, both, dt, gap=None):
     error = (j.actual - .2).abs()
     stable = (j.rising & ~grounded & both & (up > .99) & (error <= .015)
               & (j.xy_speed <= .1) & (j.yaw_rate.abs() <= .25) & (j.vz.abs() < .18))
-    j.rise_hold = torch.where(stable, j.rise_hold + dt, 0.)
+    clear = j.rising & ~grounded
+    j.rise_clear.copy_(clear & (j.actual > .14))
+    on_wheels = clear & both & (up > .94) & (j.actual > .15)
+    # Give a small grace budget per streak for velocity/sensor jitter only.
+    pause = (clear & both & (up > .96) & (error < .03) & ~stable & (j.rise_hold > 0)
+             & (j.rise_grace + dt <= .10001) & (j.xy_speed < .2)
+             & (j.yaw_rate.abs() < .5) & (j.vz.abs() < .3))
+    keep = stable | pause
+    j.rise_grace.copy_(torch.where(keep, j.rise_grace + dt * pause, 0.))
+    j.rise_hold = torch.where(keep, j.rise_hold + dt * stable, 0.)
+    j.rise_upright.copy_(torch.where(on_wheels, j.rise_upright + dt, 0.))
+    first = (j.rise_upright >= .12 - 1e-5) & (j.rise_paid == 0)
+    j.rise_paid.add_(first.float())
     success = j.rise_hold >= j.get_up["hold_s"] - 1e-5
     progress = up.clamp_min(0) + .4 * both * (1 - error / .1).relu()
     if gap is not None:
         j.rise_up.copy_(up)
         progress += .5 * (1 - (gap / .18).clamp(0, 1)).mean(1) + .35 * both
         progress = torch.where((j.age <= dt) | j.fall, 0., progress)
-    # Limit total shaping to 1.8 points, below the two-point timeout cost.
+    # Pay each milestone once, including across retries.
     # A broken streak cannot earn the same partial hold twice.
     if not hasattr(j, "rise_best_hold"):
         j.rise_best_hold = torch.zeros_like(j.rise_hold)
@@ -169,10 +211,10 @@ def score(j, grounded, gravity, both, dt, gap=None):
             continue
         rate = 0.
         if key == "level":
-            rate = (.4 * improvement + .9 * sustained) / dt - .2
+            rate = (.4 * improvement + .5 * sustained + 2. * first) / dt - .05
         elif key == "reach":
-            rate = 8 * success / dt
+            rate = 10 * success / dt
         elif key == "failure":
-            rate = -2 * (j.fall & ~success) / dt
+            rate = -(2 + 2 * j.rise_paid) * (j.fall & ~success) / dt
         j.terms[key] = torch.where(j.rising, rate, value)
     return success

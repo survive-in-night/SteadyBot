@@ -211,7 +211,10 @@ class Imitation:
                     else:
                         target[:, 25].fill_(4.)
                     labels = target[:, 14:18]
-                    labels.copy_(torch.where(target[:, 22:23] > 0, reference, labels))
+                    assisted = target[:, 22:23] > 0
+                    labels.copy_(torch.where(assisted, reference, labels))
+                    # The rise phase owns these hip/knee labels exclusively.
+                    target[:, 18:20].masked_fill_(assisted, 0.)
             target[:,7].zero_()
             wheels = self.guide.wheels
             if wheels is not None:
