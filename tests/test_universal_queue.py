@@ -1,4 +1,8 @@
 import unittest
+import subprocess
+import sys
+
+import pytest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -15,16 +19,18 @@ class QueueTest(unittest.TestCase):
             if args[1] == "-c":
                 checks.append((Path(args[-2]).name, args[-1]))
                 return
+
+        def monitor(args, env, log):
             commands.append(args)
-            self.assertEqual(kwargs["env"]["STEADYBOT_LIVE_PORT"], "8082")
-            kwargs["stdout"].write(
-                "[INFO] Logging experiment in directory: logs/mock_run\n"
-            )
+            self.assertEqual(env["STEADYBOT_LIVE_PORT"], "8082")
+            self.assertEqual(args[args.index("--num-envs") + 1], "16384")
+            return Path("logs/mock_run"), False
 
         with (
             TemporaryDirectory() as folder,
             patch.object(queue.tempfile, "mkdtemp", return_value=folder),
             patch.object(queue.subprocess, "run", side_effect=fake_run),
+            patch.object(queue, "monitor", side_effect=monitor),
             patch.object(queue, "release_viewer") as release,
         ):
             queue.main()
@@ -54,6 +60,49 @@ class QueueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_hung_oom(tmp_path):
+    script = (
+        "import time; print('[INFO] Logging experiment in directory: logs/run'); "
+        "print('torch.AcceleratorError: CUDA error: out of memory'); time.sleep(10)"
+    )
+    assert queue.monitor([sys.executable, "-u", "-c", script], None, tmp_path / "log") == (
+        Path("logs/run"), True
+    )
+
+
+def test_nonfatal_warning_then_unrelated_error(tmp_path):
+    script = "print('[LIVE] CUDA out of memory'); raise RuntimeError('invalid config')"
+    with pytest.raises(subprocess.CalledProcessError):
+        queue.monitor([sys.executable, "-c", script], None, tmp_path / "log")
+
+
+def test_recover_preserves_budget(tmp_path, monkeypatch):
+    for step in (6350, 6375):
+        (tmp_path / f"model_{step}.pt").touch()
+    def check(path, step):
+        if step == 6375:
+            raise subprocess.CalledProcessError(1, [])
+    monkeypatch.setattr(queue, "check_checkpoint", check)
+    with (
+        patch.object(queue, "release_viewer"),
+        patch.object(queue.time, "sleep"),
+        patch.object(queue, "launch", side_effect=[(tmp_path, True), (tmp_path, False)]) as launch,
+    ):
+        queue.train(tmp_path, "jump_mix", "config", 3674, Path("model_6325.pt"))
+        assert launch.call_args.args[-2:] == (3649, tmp_path / "model_6350.pt")
+
+
+def test_bounded_retries(tmp_path):
+    with (
+        patch.object(queue.time, "sleep"),
+        patch.object(queue, "launch", return_value=(None, True)) as launch,
+        pytest.raises(RuntimeError, match="retry limit"),
+    ):
+        queue.train(tmp_path, "jump_mix", "config", 3674, Path("model_6325.pt"))
+    assert launch.call_count == 4
+    assert launch.call_args.args[-2:] == (3674, Path("model_6325.pt"))
 
 
 def test_hill_queue(tmp_path, monkeypatch):

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -14,6 +15,55 @@ import psutil
 
 ROOT = Path("modes/universal_c")
 PORT = 8082
+OOM_RETRIES = 3
+CUDA_OOM = re.compile(
+    r"^(?:torch\.(?:cuda\.)?(?:AcceleratorError|OutOfMemoryError)|RuntimeError): "
+    r".*CUDA.*out of memory", re.I
+)
+
+
+def monitor(args, env, log):
+    marker = "[INFO] Logging experiment in directory: "
+    run = None
+    with log.open("w", encoding="utf-8") as out, log.open(
+        encoding="utf-8", errors="replace"
+    ) as stream:
+        proc = subprocess.Popen(args, env=env, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            while True:
+                status = proc.poll()
+                for line in stream:
+                    if marker in line:
+                        run = Path(line.partition(marker)[2].strip())
+                    if CUDA_OOM.match(line):
+                        return run, True
+                if status is not None:
+                    if status:
+                        raise subprocess.CalledProcessError(status, args)
+                    if run is None:
+                        raise RuntimeError(f"No training directory in {log}")
+                    return run, False
+                time.sleep(2)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def recovery_checkpoint(run, step, end):
+    candidates = []
+    for path in run.glob("model_*.pt"):
+        suffix = path.stem.removeprefix("model_")
+        if suffix.isdecimal() and step < int(suffix) <= end:
+            candidates.append((int(suffix), path))
+    for iteration, path in sorted(candidates, reverse=True):
+        try:
+            check_checkpoint(path, iteration)
+        except subprocess.CalledProcessError:
+            print(f"Skipping invalid checkpoint {path}", flush=True)
+            continue
+        return iteration, path
+    return None
 
 
 def stages():
@@ -29,6 +79,28 @@ def stages():
 
 
 def train(folder, profile, config, count, checkpoint=None):
+    step = -1 if checkpoint is None else int(checkpoint.stem.removeprefix("model_"))
+    end = step + count
+    for attempt in range(OOM_RETRIES + 1):
+        suffix = f".retry{attempt}" if attempt else ""
+        log = folder / f"{profile}{suffix}.log"
+        print(f"{profile} · {end-step} updates · {log}", flush=True)
+        run, oom = launch(log, profile, config, end - step, checkpoint)
+        if not oom:
+            return run
+        if run is not None:
+            release_viewer(run)
+            step, checkpoint = recovery_checkpoint(run, step, end) or (step, checkpoint)
+            if step == end:
+                return run
+        if attempt == OOM_RETRIES:
+            raise RuntimeError(f"CUDA OOM retry limit reached in {log}")
+        delay = 10 * 2**attempt
+        print(f"CUDA OOM · retry in {delay}s from {checkpoint or 'scratch'}", flush=True)
+        time.sleep(delay)
+
+
+def launch(log, profile, config, count, checkpoint):
     args = [
         sys.executable,
         "-u",
@@ -68,16 +140,7 @@ def train(folder, profile, config, count, checkpoint=None):
         MKL_NUM_THREADS="2",
         OPENBLAS_NUM_THREADS="2",
     )
-    log = folder / f"{profile}.log"
-    print(f"{profile} · {count} updates · {log}", flush=True)
-    with log.open("w", encoding="utf-8") as out:
-        subprocess.run(args, env=env, stdout=out, stderr=subprocess.STDOUT, check=True)
-    marker = "[INFO] Logging experiment in directory: "
-    with log.open(encoding="utf-8", errors="replace") as stream:
-        for line in stream:
-            if marker in line:
-                return Path(line.partition(marker)[2].strip())
-    raise RuntimeError(f"No training directory in {log}")
+    return monitor(args, env, log)
 
 
 def check_checkpoint(path, iteration):
