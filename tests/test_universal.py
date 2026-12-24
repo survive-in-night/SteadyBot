@@ -727,7 +727,7 @@ def test_reach_hold_quality_and_single_interruption():
     settled[8] = False
     m.entered.fill_(1)
     m.targets(j, .02, no, settled, z)
-    torch.testing.assert_close(m.hold_bonus, torch.tensor([4.012] + [3.812]*5 + [0.]*3))
+    torch.testing.assert_close(m.hold_bonus, torch.tensor([5.020] + [4.720]*5 + [0.]*3))
     assert not m.reset_cost.any()
     m.hold[:6] = 1.
     j.quiet[0] = False
@@ -746,7 +746,7 @@ def test_reach_hold_quality_and_single_interruption():
     assert not m.reset_cost.any()
     assert ((second[0] - first[0]) * .02).item() == pytest.approx(1.6)
     # The streak penalty is one-shot. Excess yaw still incurs a continuous cost.
-    assert m.brake_cost[0].item() == pytest.approx(.006, abs=1e-7)
+    assert m.brake_cost[0].item() == pytest.approx(.009, abs=1e-7)
     assert (second[0] + m.brake_cost[0]).item() == pytest.approx(
         cfg["weights"]["zone"] + .1 * cfg["universal"]["brake"])
     assert ((second[2] - first[2]) * .02).item() == pytest.approx(1.6 + cfg["weights"]["exit"])
@@ -961,7 +961,7 @@ def test_ground_motion_balance_by_profile(profile, monkeypatch):
     cfg = load_scenario_program(Path(f"modes/universal_c/{profile}.json")).document["jump"]
     z = torch.zeros(9)
     j = SimpleNamespace(cfg=cfg, age=z, ticks=z.long(), xyz=torch.zeros(9, 3),
-                        task=torch.arange(9), w=cfg["weights"], manual=True,
+                        task=torch.arange(9), w=cfg["weights"], manual=True, xy_speed=z, rising=z.bool(),
                         slot_age=z+1, terms={}, skills=SimpleNamespace(rates=[1.]*4, reach_mastery=1.),
                         roll_cost=z, pitch_cost=z)
     m = Exercises(j)
@@ -1376,3 +1376,23 @@ def test_torque_resume_and_adaptive_smoothing():
     scale = oscillation_scale(x([1., 1., .95, 1., 1.]), x([0., 0., 0., -2., 0.]),
                               x([False]*4 + [True]), x([.04, .06, .06, .06, .06]), .02)
     torch.testing.assert_close(scale, x([0., 1., .15, .15, .1]))
+
+
+def test_jump_mix_retention_preserves_reserved_cohorts():
+    from steadybot.training.mjlab_pipeline.universal import Curriculum
+
+    weights = [5, 6, 5, 5, 42, 18, 5, 7, 7]
+    c = Curriculum(weights, "jump_mix")
+    c.observe([0]*11, [127]*11)
+    assert c.mix() == weights
+    c.observe([0]*11, [256]*11)
+    adjusted = c.mix()
+    assert adjusted[0] > weights[0] and adjusted[7] > weights[7]
+    assert adjusted[4:6] == weights[4:6] and sum(adjusted) == pytest.approx(100)
+    assert all(v >= .75 * w for v, w in zip(adjusted, weights))
+    restored = Curriculum(weights, "jump_mix")
+    restored.restore(vars(c), False)
+    assert restored.mix() == adjusted
+    for _ in range(10):
+        restored.observe([256]*11, [256]*11)
+    assert restored.mix() == weights

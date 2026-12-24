@@ -32,11 +32,22 @@ class Curriculum(AssistedSkills):
         self.updates = 0 if self.focus else -1
         self.recovery = False
         self.stand_eval = -1.0
+        self.retention = [None, None]
         self.reach_floor = (course or {}).get("min_level", 1) - 1
         self.reach_level = self.reach_floor
         self.reach_streak = 0
         self.reach_mastery = 0.0
         self.reach_rate = -1.0
+
+    def observe(self, hits, trials):
+        super().observe(hits, trials)
+        if self.focus == "jump_mix":
+            # 480-step windows. Skip sparse samples and avoid reacting to one reset burst.
+            for k, i in enumerate((0, 8)):
+                if trials[i] >= 128:
+                    rate = hits[i] / trials[i]
+                    old = self.retention[k]
+                    self.retention[k] = rate if old is None else .8 * old + .2 * rate
 
     def observe_reach(self, course, trials, wins, advanced):
         if trials < course["min_trials"]:
@@ -69,7 +80,19 @@ class Curriculum(AssistedSkills):
         if self.focus:
             # Skip both the stand gate and the ramp, without fast-forwarding
             # the independent 2,000-update imitation decay.
-            return list(self.weights)
+            weights = list(self.weights)
+            if self.focus == "jump_mix":
+                # Only rebalance the unreserved pool. At most 25% of any donor.
+                donors = (1, 2, 3, 6, 8)
+                budget = sum(weights[i] for i in donors)
+                boosts = [0. if rate is None else min(1., max(0., (goal - rate) / .3))
+                          for rate, goal in zip(self.retention, (.65, .55))]
+                share = .125 * sum(boosts)
+                for i in donors:
+                    weights[i] *= 1 - share
+                for i, boost in zip((0, 7), boosts):
+                    weights[i] += budget * .125 * boost
+            return weights
         factor = min(1.0, max(0, self.updates) / 200)
         if self.recovery:
             factor *= 70 / 85
@@ -78,6 +101,8 @@ class Curriculum(AssistedSkills):
 
     def restore(self, state, heights_changed):
         super().restore(state, heights_changed)
+        if self.focus == "jump_mix" and state.get("focus") == self.focus:
+            self.retention = list(state.get("retention", [None, None]))
         self.updates = state["updates"]
         if self.focus:
             self.updates = max(0, self.updates)

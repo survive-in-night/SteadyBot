@@ -694,6 +694,10 @@ class Exercises:
             height_weight = torch.where(driving, height_weight, 1.)
             pose_quality = 1 - height_weight * (1 - h)
         standing = credit * stationary * pose_quality * self.tilt_credit
+        if j.cfg.get("universal", {}).get("focus") == "jump_mix":
+            # Stand alone: give up passive pose credit while drifting or spinning.
+            quiet = torch.exp(-.5 * ((j.xy_speed / .10).square() + (j.yaw_rate / .25).square()))
+            standing = torch.where((j.task == STAND) & ~j.rising, standing * (.5 + .5 * quiet), standing)
         drive = credit * moving * self.motion_credit
         # A fresh policy needs a balance signal before it can match speed.
         balance = quality * drive

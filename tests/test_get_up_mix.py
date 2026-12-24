@@ -234,3 +234,19 @@ def test_recovery_phases_and_solo_isolation():
     guide_rise(j,g,action,torch.zeros(6,dtype=torch.bool))
     torch.testing.assert_close(action,before)
     assert not g.strength.any()
+
+
+def test_repeated_partial_rises_cannot_profit_on_timeout():
+    z = torch.zeros(1)
+    j = SimpleNamespace(actual=z+.2, rising=~z.bool(), xy_speed=z, yaw_rate=z, vz=z,
+                        rise_hold=z.clone(), rise_best=z.clone(), rise_best_hold=z.clone(),
+                        get_up={"hold_s":1.}, fall=z.bool(), age=z+.1, rise_up=z.clone(),
+                        terms={k:z.clone() for k in ("level","reach","failure")})
+    total = 0.
+    for i in range(500):
+        j.fall.fill_(i == 499)
+        grounded = torch.tensor([i % 50 == 49])
+        assert not score(j, grounded, torch.tensor([[0.,0.,-1.]]), ~z.bool(), .02, z[:,None])
+        total += sum(j.terms.values()).item() * .02
+    assert total < -2.
+    assert .97 < j.rise_best_hold.item() < 1.

@@ -154,6 +154,14 @@ def score(j, grounded, gravity, both, dt, gap=None):
         j.rise_up.copy_(up)
         progress += .5 * (1 - (gap / .18).clamp(0, 1)).mean(1) + .35 * both
         progress = torch.where((j.age <= dt) | j.fall, 0., progress)
+    # Limit total shaping to 1.8 points, below the two-point timeout cost.
+    # A broken streak cannot earn the same partial hold twice.
+    if not hasattr(j, "rise_best_hold"):
+        j.rise_best_hold = torch.zeros_like(j.rise_hold)
+    fraction = (j.rise_hold / j.get_up["hold_s"]).clamp_max(1.)
+    sustained = (fraction - j.rise_best_hold).relu()
+    j.rise_best_hold.copy_(torch.maximum(j.rise_best_hold, fraction))
+    progress = progress.clamp(0, 2.25)
     improvement = (progress - j.rise_best).relu()
     j.rise_best.copy_(torch.maximum(j.rise_best, progress))
     for key, value in j.terms.items():
@@ -161,7 +169,7 @@ def score(j, grounded, gravity, both, dt, gap=None):
             continue
         rate = 0.
         if key == "level":
-            rate = 4 * improvement / dt - .2 + 2 * stable
+            rate = (.4 * improvement + .9 * sustained) / dt - .2
         elif key == "reach":
             rate = 8 * success / dt
         elif key == "failure":

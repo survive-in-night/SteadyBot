@@ -406,6 +406,7 @@ class Jump:
         self.rising = torch.zeros_like(self.ticks, dtype=torch.bool)
         self.rise_hold = zero.clone()
         self.rise_best = zero.clone()
+        self.rise_best_hold = zero.clone()
         self.rise_side = zero.clone()
         self.rise_up = zero.clone()
         if self.get_up and "phases" in self.get_up:
@@ -484,7 +485,7 @@ class Jump:
             self.guide.reset(ids)
         self.episodes += len(ids)
         self.rising[ids] = False
-        self.rise_hold[ids] = self.rise_best[ids] = self.rise_up[ids] = 0.
+        self.rise_hold[ids] = self.rise_best_hold[ids] = self.rise_best[ids] = self.rise_up[ids] = 0.
         self.depth_paid[ids] = False
         self.ticks[ids] = self.applied_slot[ids] = 0
         if self.interval:
@@ -994,7 +995,7 @@ class Jump:
             / dt
             - w["idle"] * idle,
             apex=w["apex"]
-            * (0.2 if self.level < 4 else 1.0)
+            * (1.0 if self.level >= 4 or self.cfg.get("universal", {}).get("focus") == "jump_mix" else 0.2)
             * landed
             * torch.exp(-((self.peak - self.goal) / tolerance).square())
             / dt,
