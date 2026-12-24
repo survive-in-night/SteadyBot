@@ -110,6 +110,10 @@ Look for the iteration time in the terminal. This short run checks the pipeline.
 
 Edit [config/robot.json](config/robot.json) before starting an MJLab training process. Each process reads it once. Keep a copy with your checkpoint when changing hardware.
 
+For planar_v4, each knee has a single spherical contact pad with the link radius. `legs.knee_pad.inset_m` recesses the adjacent capsule ends without moving the joint. The pad has higher contact priority than the floor so its friction coefficient (0.4) applies on contact. Its mass is included in the existing link inertials.
+
+`limits.mechanical_power_w` sets per-motor MIT shaft power ceilings in watts. The controller caps absolute torque by power divided by absolute joint speed in both directions, alongside current, voltage and speed limits. Passive friction is separate. The default 40 W hip/knee, 80 W wheel and 4 W roll settings are simulation assumptions pending hardware measurements.
+
 - `base` sets chassis dimensions (XYZ), mass and the centre of mass relative to the midpoint of the two hip mounts. The default is 5 mm forward and 20 mm up relative to the hip midpoint.
 - `legs` sets the common link length, masses, hip spacing from the centreline and crouched, normal and extended heights in metres. `wheels` controls tyre dimensions, mass and friction.
 - `limits`, `joint_dynamics`, `actuator` and `mit_mode` configure motor and joint physics. Scenarios select the wheel controller. Direct torque uses `wheel_torque` and velocity control uses `wheel_velocity`.

@@ -244,6 +244,8 @@ class SteadyBotTorqueAction(ActionTerm):
         )
         if self.cfg.mit_mode:
             limit = torch.minimum(limit, torch.minimum(self.mit_params[:, 4], self._active_limits))
+            # Motor shaft power, before passive bearing and gearbox losses.
+            limit = torch.minimum(limit, self.motor_power / velocity.abs().clamp_min(1e-6))
             self.mit_diag[:, :, 2] = requested
             self.mit_diag[:, :, 3] = requested.abs() > limit
         target = torch.clamp(requested, min=-limit, max=limit)

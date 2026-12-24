@@ -46,6 +46,7 @@ def drive(
     diagnostic: wp.array3d(dtype=float), leg_kd: wp.array(dtype=float), push_gain: wp.array(dtype=float),
     trials: wp.array2d(dtype=float),
     pi_state: wp.array3d(dtype=float),
+    power: wp.array(dtype=float),
 ):
     world, motor = wp.tid()
     # Joint order in MuJoCo and command slots in the eight-output policy can differ.
@@ -120,6 +121,7 @@ def drive(
     if voltage > 0.0:
         limit = wp.min(limit, wp.min(maximum, params[motor, 4]))
         diagnostic[world, motor, 2] = requested
+        limit = wp.min(limit, power[motor] / wp.max(wp.abs(speed), 1.e-6))
         diagnostic[world, motor, 3] = wp.where(wp.abs(requested) > limit, 1.0, 0.0)
     target = wp.clamp(requested, -limit, limit)
     if motor == 3 or motor == 7:
@@ -182,6 +184,7 @@ def apply_drive(term):
         cfg.viscous_friction_nm_s_rad, *arrays[10:],
         cfg.mit_mode["voltage_v"] / 24. if cfg.mit_mode else 0., *term._mit_arrays,
         getattr(term, 'mit_trials', None),
-        wp.from_torch(term.wheel_pi) if cfg.mit_mode else None],
+        wp.from_torch(term.wheel_pi) if cfg.mit_mode else None,
+        wp.from_torch(term.motor_power) if cfg.mit_mode else None],
         stream=wp.stream_from_torch(torch.cuda.current_stream(term.device)))
     term._entity.set_joint_effort_target(term._delivered_torque, joint_ids=term._target_ids)

@@ -15,7 +15,10 @@ TORQUE = (LIMITS["hip_nm"], LIMITS["knee_nm"], ROBOT["mit_mode"]["wheel"]["torqu
 SPEED = (LIMITS["leg_rad_s"], LIMITS["leg_rad_s"], LIMITS["wheel_rad_s"], LIMITS["roll_rad_s"])
 SPEED = tuple(map(float, SPEED))
 TORQUE = tuple(map(float, TORQUE))
-for value in (*TORQUE, *SPEED, LINK, RADIUS, HALF_WIDTH, BASE["mass_kg"], *BASE["size_m"],
+POWER = tuple(float(LIMITS["mechanical_power_w"][k]) for k in ("hip", "knee", "wheel", "roll"))
+if not 0 < LEGS["knee_pad"]["inset_m"] < LEGS["link_radius_m"]:
+    raise ValueError("Invalid knee pad inset")
+for value in (*POWER, LEGS["knee_pad"]["friction"], *TORQUE, *SPEED, LINK, RADIUS, HALF_WIDTH, BASE["mass_kg"], *BASE["size_m"],
               WHEELS["mass_kg"], LEGS["upper_mass_kg"], LEGS["lower_mass_kg"], LEGS["link_radius_m"]):
     if not math.isfinite(value) or value <= 0:
         raise ValueError("config/robot.json requires positive finite masses, dimensions and limits")

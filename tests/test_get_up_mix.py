@@ -250,3 +250,27 @@ def test_repeated_partial_rises_cannot_profit_on_timeout():
         total += sum(j.terms.values()).item() * .02
     assert total < -2.
     assert .97 < j.rise_best_hold.item() < 1.
+
+
+def test_single_knee_pad_support_and_material():
+    import mujoco as mj
+    import numpy as np
+    from steadybot.training.mjlab_pipeline.jump import centered_spec
+
+    spec = centered_spec(.14, .2, True, "planar_v4", 100)
+    spec.worldbody.add_geom(name="floor", type=mj.mjtGeom.mjGEOM_PLANE,
+                            size=[0, 0, .1], priority=2, friction=[1., .004, .0001])
+    model = spec.compile()
+    data = mj.MjData(model)
+    data.qpos[3:7] = np.array([1., 0., -1., 0.]) / np.sqrt(2)
+    mj.mj_forward(model, data)
+    data.qpos[2] += .0169 - data.geom("left_knee_pad").xpos[2]
+    mj.mj_forward(model, data)
+    contacts = [c for c in data.contact if model.geom("floor").id in c.geom]
+    assert len(contacts) == 2
+    for side in ("left", "right"):
+        pad = model.geom(side + "_knee_pad")
+        contact, = [c for c in contacts if pad.id in c.geom]
+        assert np.isclose(contact.friction[0], .4)
+        assert np.allclose(data.geom(pad.name).xpos, data.joint(side + "_knee_joint").xanchor)
+    assert np.isclose(model.body_mass.sum(), 3.04, atol=1e-5)

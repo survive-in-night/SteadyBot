@@ -61,6 +61,8 @@ def initialize(term):
         term.mit_params=torch.cat((term.mit_params,term.mit_params[3:4]))
         speed=wheel["limit_rad_s"]
         term.mit_params[2::4,:4]=term.mit_params.new_tensor([-speed,speed,0.,wheel["kd"]])
+    from .hardware import POWER
+    term.motor_power = term._active_limits.new_tensor((POWER * 2)[:len(term.mit_params)])
     term.mit_gains = term._active_limits.new_ones((term.num_envs, 2))
     # Zero selects the original per-motor Kd, including legacy checkpoints.
     term.mit_push_gain = term._active_limits.new_ones(term.num_envs)

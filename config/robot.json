@@ -17,6 +17,7 @@
     "upper_mass_kg": 0.06,
     "lower_mass_kg": 0.06,
     "link_radius_m": 0.017,
+    "knee_pad": {"friction": 0.4, "inset_m": 0.006},
     "hip_offset_m": 0.124,
     "knee_max_deg": 100,
     "heights_m": [
@@ -36,6 +37,7 @@
     ]
   },
   "limits": {
+    "mechanical_power_w": {"hip": 40, "knee": 40, "wheel": 80, "roll": 4},
     "hip_nm": 4,
     "knee_nm": 4,
     "leg_rad_s": 50,

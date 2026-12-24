@@ -416,3 +416,22 @@ def test_sag_plateaus_at_rated_load():
         Action.apply_actions(t)
     assert (t.mit_diag[:, 1, 2] > 4.).all()
     torch.testing.assert_close(t._applied_torque[:, 1], torch.full((3,), 4 * (1 - t.cfg.battery_sag_fraction)))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"))])
+def test_shaft_power_limits_survive_motor_lag(device):
+    if device == "cuda":
+        import warp as wp
+        wp.init()
+    t = fixture(device=device)
+    t._raw_actions.fill_(1)
+    t._speed_limits.fill_(100.)
+    t._active_limits[:, 2::4] = 4.8
+    t._applied_torque[:, 2::4] = 4.8
+    speed = t._entity.data.joint_vel[:, :7]
+    speed[:] = torch.tensor([25., -25., 40., -6., -25., 25., -40.], device=device)
+    Action.apply_actions(t)
+    power = (t._applied_torque * speed).abs()
+    assert (power <= t.motor_power + 1e-4).all()
+    torch.testing.assert_close(power[0, [2, 6]], torch.full((2,), 80., device=device))

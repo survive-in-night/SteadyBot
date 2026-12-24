@@ -25,12 +25,12 @@ TERMS = (
 )
 
 
-def leg_ground_contact(env):
+def leg_ground_contact(env, pads=False):
     from .scenario_runtime import contact_count
     return contact_count(env, (
         "left_upper_link_geom", "left_lower_link_geom",
         "right_upper_link_geom", "right_lower_link_geom",
-    ), ("floor",)) > 0
+    ) + (("left_knee_pad", "right_knee_pad") if pads else ()), ("floor",)) > 0
 
 
 def stance_angles(link_m, height):
@@ -62,6 +62,18 @@ def centered_spec(link_m=0.1, normal_height=None, dual=False, geometry="legacy",
                 spec.geom(f"{side}_{part}_link_geom").fromto[5] = -link_m
             spec.body(side + "_lower_leg").pos[2] = -link_m
             spec.body(side + "_wheel").pos[2] = -link_m
+        if dual and geometry == "planar_v4":
+            import mujoco
+            pad = LEGS["knee_pad"]
+            # Keep the original joint centers and inertials. Only one rounded
+            # contact surface at the knee, with priority above the floor (2).
+            spec.geom(side + "_upper_link_geom").fromto[5] = -link_m + pad["inset_m"]
+            spec.geom(side + "_lower_link_geom").fromto[2] = -pad["inset_m"]
+            spec.body(side + "_lower_leg").add_geom(
+                name=side + "_knee_pad", type=mujoco.mjtGeom.mjGEOM_SPHERE,
+                size=[LEGS["link_radius_m"], 0, 0], priority=3, mass=0.,
+                friction=[pad["friction"], .004, .0001], solref=[.008, 1],
+                solimp=[.92, .98, .002, .5, 2], rgba=[.23, .25, .28, 1.])
     if normal_height is None:
         normal_height = {0.1: 0.15356, 0.12: 0.17927, 0.14: 0.200}[link_m]
     spec.body("base").ipos[2] = .05 + BASE["com_from_hip_midpoint_m"][2]
@@ -708,7 +720,7 @@ class Jump:
             terrain_z = ground(env, corners[..., :2]) + env.scene.env_origins[:, 2:3]
             clearance = (corners[..., 2] - terrain_z).amin(dim=1)
             # A folded knee can support the robot with every shell corner clear.
-            leg_contact = leg_ground_contact(env)
+            leg_contact = leg_ground_contact(env, self.cfg.get("universal", {}).get("geometry") == "planar_v4")
             fall |= touching | leg_contact | (clearance <= 0)
             ids = getattr(env, "live_sample_ids", None)
             if ids is not None:
