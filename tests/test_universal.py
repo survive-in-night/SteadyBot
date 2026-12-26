@@ -975,7 +975,10 @@ def test_ground_motion_balance_by_profile(profile, monkeypatch):
         j.support = torch.ones(9, 2, dtype=torch.bool)
         j.yaw_rate = z
         env.scene = {"robot": SimpleNamespace(data=SimpleNamespace(heading_w=z))}
-        env.sim = SimpleNamespace(data=SimpleNamespace(geom_xpos=torch.zeros(9,2,3)))
+        j.phase = z.clone()
+        j.departing, j.touchdown, j.stable_landing = z.bool(), z.bool(), z.bool()
+        env.sim = SimpleNamespace(data=SimpleNamespace(geom_xpos=torch.zeros(9,2,3),
+                                                        subtree_com=torch.zeros(9,1,3)))
         j.base = 0
         env.sim.mj_model = SimpleNamespace(body_subtreemass=[1.59])
         env.action_manager = SimpleNamespace(get_term=lambda _: SimpleNamespace(
@@ -984,6 +987,22 @@ def test_ground_motion_balance_by_profile(profile, monkeypatch):
         m.reward(j, env, z + error, z+1, ~z.bool(), ~z.bool(),
                  j.xyz[:, 0] == 0, z.bool(), ~z.bool(), j.xyz[:, :2], z+1)
         return torch.stack([j.terms[k] for k in ("travel", "level", "support")])
+    if profile == "jump_mix":
+        j.xyz[5, 0] = .5
+        j.phase[5] = 3
+        j.departing[5] = True
+        score(0.)
+        j.departing[5] = False
+        env.sim.data.subtree_com[5, 0, 0] = .2
+        j.touchdown[5] = True
+        contact = score(0.)[0, 5]
+        j.touchdown[5] = False
+        j.stable_landing[5] = True
+        paid = score(0.)[0, 5]
+        j.stable_landing[5] = False
+        assert (paid - contact).item() == pytest.approx(2. / env.step_dt)
+        assert score(0.)[0, 5] == contact
+        j.xyz[5, 0] = 0.
     normal = score(0.)
     low = score(.05)
     if profile != "reach_flat":
@@ -1416,3 +1435,54 @@ def test_jump_height_split_and_accuracy():
     torch.testing.assert_close(score(~event, event), torch.tensor([-.9, 4., 4.]))
     assert score(~event, ~event).count_nonzero() == 0
     assert jump_accuracy(peak, goal)[0].item() == pytest.approx(1.75)
+
+
+def test_moving_jump_routes_and_flight():
+    from types import SimpleNamespace as NS
+    from steadybot.training.mjlab_pipeline.scenario_dsl import compile_scene_spec, load_scenario_program
+    from steadybot.training.mjlab_pipeline.map_spawn import spawn_map, heights
+    from steadybot.training.mjlab_pipeline.jump_mix import MOVING, jump_groups, flight_credit
+    program = load_scenario_program(Path("modes/universal_c/jump_mix.json"))
+    model = compile_scene_spec(program).compile()
+    cfg = program.document["jump"]
+    u = cfg["universal"]
+    n = 16384
+    z = torch.zeros(n)
+    ids = torch.arange(n)
+    xyz = torch.zeros(n, 3)
+    quat = torch.zeros(n, 4)
+    joints = torch.zeros(n, 6)
+
+    def write(pos, joint_ids, env_ids):
+        joints[env_ids] = pos
+
+    class Scene(dict):
+        env_origins = torch.zeros(n, 3)
+
+    names = [f"{side}_{joint}_joint" for side in ("left", "right")
+             for joint in ("hip_roll", "hip", "knee")]
+    scene = Scene(robot=NS(joint_names=names, write_joint_position_to_sim=write))
+    env = NS(scene=scene, sim=NS(mj_model=model), device="cpu", num_envs=n,
+             ppo_updates=499,
+             cfg=NS(seed=42), steadybot_episode_counters=ids * 0, steadybot_episode_start_root_pos=xyz)
+    groups = jump_groups(ids, n, cfg["mix"]["percent"], u["get_up"]["jump_fraction"],
+                         True, world_fraction=u["get_up"]["world_fraction"])
+    env.jump = NS(jump_groups=groups)
+    quat[:, 0] = 1.
+    spawn_map(env, ids, xyz, quat, u)
+    assert not env.ascent[groups != MOVING].any()
+    fraction = env.ascent[groups == MOVING].float().mean().item()
+    print("Moving jump uphill fraction", fraction)
+    assert fraction == pytest.approx(.2, abs=.035)
+    yaw = 2 * torch.atan2(quat[env.ascent, 3], quat[env.ascent, 0])
+    offset = torch.stack((yaw.cos(), yaw.sin()), 1)
+    xy = xyz[env.ascent, :2]
+    assert (heights(env.ground_grid, xy + offset * 1.5)
+            - heights(env.ground_grid, xy + offset * .4) > .39).all()
+    env.jump.evaluation = True
+    spawn_map(env, ids, xyz, quat, u)
+    assert not env.ascent.any()
+    delta = torch.tensor([[.2, 0], [.2, 0], [-.2, 0], [0, .2]])
+    gain = flight_credit(delta, torch.tensor([[1., 0.]]), torch.tensor([0., .05, .05, .05]),
+                         u["moving_jump_reward"])
+    torch.testing.assert_close(gain, torch.tensor([2., 4., 0., 0.]))

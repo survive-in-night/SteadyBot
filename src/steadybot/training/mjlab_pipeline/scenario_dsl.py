@@ -356,7 +356,7 @@ def load_scenario_program(path: Path) -> ScenarioProgram:
                         or not 0 <= options.get("stand_updates", 0) < u["lr_steps"]
                         or type(options["uphill_fraction"]) not in (int, float)
                         or not 0 <= options["uphill_fraction"] <= 1
-                        or (u["focus"] == "jump_mix" and options["uphill_fraction"] != 0)):
+                        or (u["focus"] == "jump_mix" and options["uphill_fraction"] and not u.get("reserve_jump_worlds"))):
                     raise ScenarioValidationError("Invalid whole-map spawn settings")
             for key in ("hold", "hold_quality", "hold_reset", "hold_reset_per_s"):
                 value = u.get(key, 0)

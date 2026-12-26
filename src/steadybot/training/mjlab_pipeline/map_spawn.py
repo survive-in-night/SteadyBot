@@ -135,6 +135,21 @@ def spawn_map(env, ids, positions, orientations, cfg):
             samples = uniform_batch(env, ids, counters, 8621, 0., 1., (3,))
     elif cfg["focus"] == "jump_mix":
         xy = torch.where((r[:, :1] < .5), xy * (8 / EDGE), xy)
+        fraction = cfg["map_spawn"]["uphill_fraction"]
+        jump = getattr(env, "jump", None)
+        groups = getattr(jump, "jump_groups", None)
+        if fraction and groups is not None and not getattr(jump, "evaluation", False):
+            from .jump_mix import MOVING
+            if not hasattr(env, "ascent_routes"):
+                env.ascent_routes = ascent_routes(grid)
+            routes = env.ascent_routes
+            draw = uniform_batch(env, ids, counters, 1987, 0., 1.)
+            pick = (groups[ids] == MOVING) & (draw < fraction)
+            chosen = routes[(r[:, 7] * len(routes)).long().clamp_max(len(routes)-1)]
+            env.ascent[ids] = pick
+            xy = torch.where(pick[:, None], chosen[:, :2], xy)
+            yaw = torch.where(pick, chosen[:, 2], yaw)
+            env.map_yaw[ids] = yaw
     else:
         samples = uniform_batch(env, ids, counters, 8621, 0., 1., (3,))
         unit = direction(yaw + (2 * samples[:, 2] - 1) * math.pi)

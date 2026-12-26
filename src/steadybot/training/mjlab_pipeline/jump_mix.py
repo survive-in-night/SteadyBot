@@ -198,12 +198,25 @@ def travel_score(cmd, velocity, age, w, approach_weight=1., linear_share=0.):
     return reward, cost, quality, error <= tolerance
 
 
+def flight_credit(delta, direction, rise, cfg):
+    forward = (delta * direction).sum(1).clamp_min(0)
+    progress = (forward / cfg["distance_m"]).clamp_max(1)
+    obstacle = (rise / cfg["rise_m"]).clamp(0, 1)
+    return progress * (cfg["distance"] + cfg["obstacle"] * obstacle)
+
+
 class Exercises:
     def __init__(self, j):
         zero = torch.zeros_like(j.age)
         self.cfg = j.cfg["mix"]
         self.height_mode = j.cfg.get("universal", {}).get("body_height_reward", "all")
         self.balance_floor = j.cfg.get("universal", {}).get("drive_balance_floor", 0.)
+        self.jump_drive = j.cfg.get("universal", {}).get("moving_jump_reward")
+        if self.jump_drive:
+            self.launch_xy = torch.zeros_like(j.xyz[:, :2])
+            self.launch_dir = self.launch_xy.clone()
+            self.launch_ground = zero.clone()
+            self.pending_flight = zero.clone()
         self.terrain = None
         if terrain := j.cfg.get("universal", {}).get("terrain_drive"):
             from .terrain_drive import TerrainDrive
@@ -264,6 +277,9 @@ class Exercises:
     def reset(self, j, env, ids, orientations=None):
         if self.terrain is not None:
             self.terrain.reset(ids)
+            if self.jump_drive:
+                self.pending_flight[ids] = 0
+                self.launch_dir[ids] = 0
         r = uniform_batch(
             env, ids, env.steadybot_episode_counters[ids], 8621, 0.0, 1.0, (12,)
         )
@@ -647,6 +663,10 @@ class Exercises:
             near = self.goal_task & (self.distance <= .7)
             ring = near & (j.task == REACH) & (self.distance > self.radius)
             active = driving & moving & (~near | ring) & ~fall & ~self.brake
+            if self.jump_drive:
+                # Keep terrain timers alive across grounded preparation.
+                ground_jump = (j.task == MOVING) & ~fall & j.support.any(1)
+                active = active | ground_jump
             omega = env.action_manager.get_term("torque").mit_diag[:, 2::4, 1]
             climb, traction_cost = self.terrain.step(
                 dt, wheels, surface, direction, forward, omega, j.support, active,
@@ -730,6 +750,33 @@ class Exercises:
             + drive * reward
             - cost * moving
         )
+        if self.jump_drive and self.terrain is not None:
+            cfg = self.jump_drive
+            running = ground_jump & (j.phase == 0) & ~j.stable_landing
+            rollback = self.terrain.rollback_cost
+            # During preload and recovery allow short balance corrections.
+            # The terrain timer charges only sustained uphill retreat.
+            penalty = torch.where(running, cost, torch.maximum(traction_cost, rollback))
+            penalty = penalty + cfg["rollback_extra"] * rollback
+            # Repeated jumps can go straight from recovery into preload.
+            # Pay progress while supported even if there is no driving interval.
+            rate = cfg["travel_scale"] * reward - penalty
+            j.terms["travel"] += rate * ground_jump
+
+            # Freeze direction at first clearance, measure COM displacement
+            # only until first contact, then wait for a stable landing.
+            xy = env.sim.data.subtree_com[:, j.base, :2]
+            takeoff = (j.task == MOVING) & j.departing
+            self.launch_xy = torch.where(takeoff[:, None], xy, self.launch_xy)
+            self.launch_dir = torch.where(takeoff[:, None], direction, self.launch_dir)
+            self.launch_ground = torch.where(takeoff, surface, self.launch_ground)
+            self.pending_flight = torch.where(
+                j.touchdown & (j.task == MOVING),
+                flight_credit(xy - self.launch_xy, self.launch_dir, surface - self.launch_ground, cfg),
+                self.pending_flight,
+            )
+            j.terms["travel"] += self.pending_flight * j.stable_landing * (j.task == MOVING) / dt
+            self.pending_flight.masked_fill_(takeoff | j.stable_landing | fall, 0.)
         j.terms["travel"] -= (
             (velocity - cmd).square().sum(1).clamp_max(1) * (~posture) * (speed > 0)
         )

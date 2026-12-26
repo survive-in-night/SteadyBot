@@ -573,6 +573,10 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
     orientations = quat_mul(defaults[:, 3:7], quat_from_euler_xyz(*angles.unbind(-1)))
     universal = program_document.get("jump", {}).get("universal", {})
     map_start = universal.get("map_spawn") and not getattr(env, "wheel_benchmark", False)
+    # Fixed world assignments must exist before selecting the first terrain.
+    if "jump" in program_document and not hasattr(env, "jump"):
+        from .jump import Jump
+        env.jump = Jump(env, program_document["jump"])
     if map_start:
         from .map_spawn import spawn_map
         spawn_map(env, ids, positions, orientations, universal)
@@ -602,9 +606,6 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
                 env.pursuit.stages = PursuitStages(env, program_document["group_weights"], program_document.get("leg_posture"), program_document.get("vary_early_routes", False), program_document.get("adaptive_reach_rewards", False), far_speed_reward_boost=program_document.get("far_speed_reward_boost", 0.))
         env.pursuit.reset(env, ids, positions, orientations)
     if "jump" in program_document:
-        from .jump import Jump
-        if not hasattr(env, "jump"):
-            env.jump = Jump(env, program_document["jump"])
         env.jump.reset(env, ids, orientations)
         if env.jump.get_up:
             from .get_up import spawn

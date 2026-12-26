@@ -579,6 +579,11 @@ class Jump:
                     sample, self.skills.mix(), self.level, full_range="min_push_gain" in self.cfg,
                     groups=groups, get_up_fraction=self.get_up["jump_fraction"] if self.get_up and not self.reserve_get_up else 0.,
                 )
+                if self.cfg["universal"].get("moving_jump_reward") and hasattr(env, "ascent"):
+                    uphill = env.ascent[ids] & (self.task[ids] == 5)
+                    xy = self.commanded[ids, :2]
+                    self.commanded[ids, 0] = torch.where(uphill, xy.norm(dim=1), xy[:, 0])
+                    self.commanded[ids, 1] = torch.where(uphill, 0., xy[:, 1])
                 if self.get_up:
                     if groups is None:
                         draw = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 8571, 0., 1.)
@@ -1056,6 +1061,9 @@ class Jump:
         )
         if self.mix is not None:
             velocity = torch.stack((dx, dy), 1) + self.xyz[:, :2]
+            self.departing = push & clear & (self.air <= dt)
+            self.touchdown = touch
+            self.stable_landing = landed
             self.mix.reward(
                 self,
                 env,
