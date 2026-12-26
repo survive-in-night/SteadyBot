@@ -101,6 +101,8 @@ WEIGHTS = {
     "push": 0.75,
     "launch": 1.5,
     "apex": 2,
+    "jump_height": 0.0,
+    "shortfall": 0.0,
     "soft": 1.5,
     "landing": 3,
     "miss": 1,

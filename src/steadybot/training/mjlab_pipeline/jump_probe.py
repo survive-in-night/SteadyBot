@@ -27,7 +27,17 @@ def advance(previous, iteration, report):
 
 @torch.inference_mode()
 def trial(w, policy, env):
+    # Preserve the original 0.8 report for the assistance gate and historical comparisons.
+    reports = {str(z): _trial(w, policy, env, z) for z in (0.8, 0.6, 1.0)}
+    if len({r["physical_starts"] for r in reports.values()}) != 1:
+        raise RuntimeError("Unpaired jump starts across Z")
+    return dict(reports["0.8"], by_z=reports)
+
+
+@torch.inference_mode()
+def _trial(w, policy, env, z):
     j = env.jump
+    j.probe_z = z
     env.ppo_updates = 3801
     j.skills.updates = 2000
     j.guide.off = True
@@ -39,7 +49,7 @@ def trial(w, policy, env):
     env.steadybot_episode_counters.zero_()
     obs, _ = w.reset()
     policy.reset(torch.ones_like(j.task, dtype=torch.bool))
-    fingerprint = hashlib.sha256(
+    initial = (
         torch.cat(
             [
                 env.sim.data.qpos.clone(),
@@ -51,8 +61,13 @@ def trial(w, policy, env):
         )
         .cpu()
         .numpy()
-        .tobytes()
-    ).hexdigest()
+
+    )
+    fingerprint = hashlib.sha256(initial).hexdigest()
+    if not torch.allclose(j.xyz[512:, 2], torch.full_like(j.xyz[512:, 2], z)):
+        raise RuntimeError("Incorrect jump command")
+    from .jump import targets
+    goal = targets(j.xyz[512, 2], j.cfg)[1].item()
     if j.get_up_probe:
         gravity = env.scene["robot"].data.projected_gravity_b
         if not (j.rising[:256].all() and (gravity[:128, 0] < -.99).all()
@@ -87,7 +102,8 @@ def trial(w, policy, env):
         )
     if stats[:, 6].max().item() != 0:
         raise RuntimeError("Assisted jump in solo evaluation")
-    result = dict(starts=fingerprint, seed=742)
+    result = dict(starts=fingerprint, seed=742, z=z, target_m=goal,
+                  physical_starts=hashlib.sha256(initial[:, :-3].tobytes()).hexdigest())
     for name, b in zip(["stationary", "moving"], stats[512:].cpu().split(128)):
         peak = b[b[:, 2] > 0, 4]
         result[name] = dict(
@@ -97,6 +113,7 @@ def trial(w, policy, env):
             lift=int(b[:, 2].sum()),
             landed=int(b[:, 3].sum()),
             peak_m=float(peak.mean()) if len(peak) else None,
+            mean_abs_error_m=float((peak - goal).abs().mean()) if len(peak) else None,
         )
     if j.get_up_probe:
         for name, t in zip(("supine", "prone"), times.cpu().split(128)):

@@ -38,11 +38,11 @@ class QueueTest(unittest.TestCase):
         reach, mix = commands
         self.assertNotIn("--resume", reach)
         self.assertEqual(reach[reach.index("--max-iterations") + 1], "3500")
-        self.assertEqual(mix[mix.index("--max-iterations") + 1], "6500")
+        self.assertEqual(mix[mix.index("--max-iterations") + 1], "7500")
         self.assertEqual(
             Path(mix[mix.index("--resume") + 1]), Path("logs/mock_run/model_3499.pt")
         )
-        self.assertEqual(checks, [("model_3499.pt", "3499"), ("model_9999.pt", "9999")])
+        self.assertEqual(checks, [("model_3499.pt", "3499"), ("model_10999.pt", "10999")])
 
     def test_invalid_checkpoint_stops_queue(self):
         with (
@@ -150,7 +150,7 @@ def test_resume_reach_preserves_mix_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(queue.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
     queue.main(tmp_path / "model_200.pt")
     assert calls == [("reach_terrain", 3299, "model_200.pt"),
-                     ("jump_mix", 6500, "model_3499.pt")]
+                     ("jump_mix", 7500, "model_3499.pt")]
 
 
 def test_resume_mixed_stage_only(tmp_path, monkeypatch):
@@ -162,4 +162,4 @@ def test_resume_mixed_stage_only(tmp_path, monkeypatch):
     monkeypatch.setattr(queue, "check_checkpoint", lambda *args: None)
     monkeypatch.setattr(queue.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path))
     queue.main(tmp_path / "model_3600.pt")
-    assert calls == [("jump_mix", 6399, "model_3600.pt")]
+    assert calls == [("jump_mix", 7399, "model_3600.pt")]

@@ -339,6 +339,17 @@ def targets(z, cfg):
     return height, torch.where(z > 0.5, lo + (hi - lo) * (2 * z - 1), 0.0)
 
 
+def jump_accuracy(peak, goal):
+    return (peak - goal).abs() / (0.015 + 0.25 * goal)
+
+
+def jump_height_bonus(peak, goal, summit, landed, max_height, weights):
+    achieved = torch.minimum(peak.clamp_min(0), goal.clamp_min(0))
+    height = weights["jump_height"] * achieved / max_height
+    deficit = (goal - peak).clamp_min(0) / goal.clamp_min(1e-6)
+    return 0.5 * height * (summit.float() + landed.float()) - weights["shortfall"] * deficit * landed
+
+
 class Jump:
     def __init__(self, env, cfg):
         self.cfg = cfg
@@ -353,7 +364,7 @@ class Jump:
         zero = self.xyz[:, 0]
         self.keys = reward_keys(cfg)
         self.terms = {key: torch.zeros_like(zero) for key in self.keys}
-        self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
+        self.buffers = "yaw0 yaw_avg speed_avg age phase stable flight peak summit_paid start prev vz deadline air attempts wins impact landings launch_v rise depth push_best waiting slot_age old_height held trial_age reached trial_hit crouched returning timeout".split()
         weights2 = cfg.get("universal", {}).get("second_difference")
         self.smooth_weights = zero.new_tensor(weights2 * 2) if weights2 else None
         if weights2:
@@ -559,6 +570,9 @@ class Jump:
                         [.5,0,.8],[.5,0,.2],[0,0,.2],[0,0,.2],
                     ])
                 self.commanded[ids] = self._evaluation_cases[self.task[ids]]
+                if hasattr(self, "probe_z"):
+                    jumps = (self.task[ids] == 4) | (self.task[ids] == 5)
+                    self.commanded[ids, 2] = torch.where(jumps, self.probe_z, self.commanded[ids, 2])
             else:
                 groups = None if self.jump_groups is None or hasattr(env, "paired_trials") else self.jump_groups[ids]
                 self.task[ids], self.commanded[ids] = sample_task(
@@ -750,6 +764,7 @@ class Jump:
         for key in (
             "impact",
             "peak",
+            "summit_paid",
             "flight",
             "depth",
             "push_best",
@@ -822,6 +837,8 @@ class Jump:
         )
         self.flight = torch.where(flying & clear, self.air, self.flight)
         touch = flying & (self.left | self.right)
+        summit = flying & ((self.vz <= 0) | touch) & (self.summit_paid == 0) & ~fall
+        self.summit_paid.masked_fill_(summit, 1.0)
         self.impact = torch.where(flying & clear, (-self.vz).clamp_min(0), self.impact)
         self.phase = torch.where(touch, 4.0, self.phase)
         self.timeout = torch.where(touch, self.age + 2.0, self.timeout)
@@ -851,8 +868,8 @@ class Jump:
         self.phase = torch.where(landed | miss, 0.0, self.phase)
         if g is not None:
             g.elapsed = torch.where(self.phase == old_phase, g.elapsed + dt, 0.0)
-        tolerance = 0.015 + 0.25 * self.goal
-        good = landed & want & ((self.peak - self.goal).abs() <= tolerance)
+        height_error = jump_accuracy(self.peak, self.goal)
+        good = landed & want & (height_error <= 1)
         self.attempts += begin.float()
         self.wins += good.float()
         self.landings += landed.float()
@@ -1014,8 +1031,11 @@ class Jump:
             apex=w["apex"]
             * (1.0 if self.level >= 4 or self.cfg.get("universal", {}).get("focus") == "jump_mix" else 0.2)
             * landed
-            * torch.exp(-((self.peak - self.goal) / tolerance).square())
-            / dt,
+            * torch.exp(-height_error.square())
+            / dt
+            + jump_height_bonus(
+                self.peak, self.goal, summit, landed, self.cfg["peak_m"][1], w
+            ) / dt,
             landing=landed
             * (w["landing"] + w["soft"] / (1 + self.impact.square()))
             / dt,

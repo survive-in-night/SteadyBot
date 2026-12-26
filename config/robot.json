@@ -1,6 +1,6 @@
 {
   "base": {
-    "mass_kg": 2.5,
+    "mass_kg": 1.8,
     "com_from_hip_midpoint_m": [
       0.005,
       0,

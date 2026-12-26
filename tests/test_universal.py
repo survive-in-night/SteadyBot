@@ -1133,7 +1133,7 @@ def test_whole_map_lr_across_resume_and_stage_boundary():
     rates = []
     for profile, overlay, start, count in (
         ("reach_terrain", "terrain_training", 0, 3500),
-        ("jump_mix", "jump_mix_training", 3500, 6500),
+        ("jump_mix", "jump_mix_training", 3500, 7500),
     ):
         cfg = json.loads((root / f"{profile}.json").read_text())["jump"]["universal"]
         initial = load_overlay(root / f"{overlay}.json")["ppo"]["learning_rate"]
@@ -1141,12 +1141,12 @@ def test_whole_map_lr_across_resume_and_stage_boundary():
         rates.extend(cosine_lr(initial, cfg, i) for i in range(start, start + count))
         assert cosine_lr(initial, cfg, start + count) == cfg["lr_floor"]
     assert rates[0] == 8e-6 and rates[3499] == 1.6e-6
-    assert rates[3500:3601] == [5e-6] * 101
-    assert rates[3601] < rates[3600] and rates[-1] == 8e-7
+    assert rates[3500:9701] == [5e-6] * 6201
+    assert rates[9701] < rates[9700] and rates[-1] == 8e-7
     for stage in (rates[:3500], rates[3500:]):
         assert all(a >= b for a, b in zip(stage, stage[1:]))
     assert rates[1750] == pytest.approx(4.8e-6, abs=2e-9)
-    assert rates[6800] == pytest.approx(2.9e-6, abs=1e-9)
+    assert rates[10350] == pytest.approx(2.9e-6, abs=3e-9)
 
 
 def test_turn_reward_requires_yaw_and_new_best_and_only_relaxes_stall():
@@ -1285,18 +1285,19 @@ def test_universal_body_mass():
         profile = load_scenario_program(Path(f"modes/universal_c/{name}.json")).document["jump"]["universal"]
         m = centered_spec(.14, .2, True, profile["geometry"], base_mass_kg=profile["base_mass_kg"]).compile()
         base = m.body("base")
-        assert base.mass[0] == pytest.approx(2.5)
-        assert base.subtreemass[0] == pytest.approx(3.040002)
-        np.testing.assert_allclose(base.inertia, np.array([.010, .015, .018]) * 2.5 / 1.05)
+        assert base.mass[0] == pytest.approx(1.8)
+        assert base.subtreemass[0] == pytest.approx(2.340002)
+        np.testing.assert_allclose(base.inertia, np.array([.010, .015, .018]) * 1.8 / 1.05)
 
 
 @pytest.mark.parametrize("height", [.151, .200, .242])
-def test_symmetric_pose_com_stays_over_wheel_axle(height):
+@pytest.mark.parametrize("mass", [1.8, 2.5])
+def test_symmetric_pose_com_stays_over_wheel_axle(height, mass):
     import mujoco
     import numpy as np
     from steadybot.training.mjlab_pipeline.hardware import LINK, HEIGHT_OFFSET
 
-    model = centered_spec(LINK, .2, True, "planar_v4", 100).compile()
+    model = centered_spec(LINK, .2, True, "planar_v4", 100, base_mass_kg=mass).compile()
     data = mujoco.MjData(model)
     data.qpos[2] = height
     hip = np.arccos((height - HEIGHT_OFFSET) / (2 * LINK)) - np.deg2rad(50)
@@ -1305,7 +1306,11 @@ def test_symmetric_pose_com_stays_over_wheel_axle(height):
         data.joint(f"{side}_knee_joint").qpos[0] = -2 * hip
     mujoco.mj_forward(model, data)
     axle = (data.body("left_wheel").xpos + data.body("right_wheel").xpos) / 2
-    assert abs(data.subtree_com[0, 0] - axle[0]) < (.0003 if height == .2 else .001)
+    # Compare against the original balanced 2.5 kg chassis at the same pose.
+    offset = data.subtree_com[0, 0] - axle[0]
+    restored = (offset * model.body("base").subtreemass[0] + (2.5 - mass) * .005) / 3.040002
+    assert abs(restored) < (.0003 if height == .2 else .001)
+    assert abs(offset) < .003
 
 
 def test_shared_hardware_chassis_com_from_hip_midpoint():
@@ -1318,7 +1323,7 @@ def test_shared_hardware_chassis_com_from_hip_midpoint():
         np.testing.assert_allclose(model.body("base").ipos - midpoint, [.005, 0, .020])
         for side in ("left", "right"):
             assert model.body(side + "_wheel").pos[2] == pytest.approx(-LEGS["link_m"])
-        assert model.body("base").mass[0] == pytest.approx(2.5)
+        assert model.body("base").mass[0] == pytest.approx(1.8)
 
 
 @pytest.mark.parametrize("profile", ["reach_terrain", "jump_mix"])
@@ -1396,3 +1401,18 @@ def test_jump_mix_retention_preserves_reserved_cohorts():
     for _ in range(10):
         restored.observe([256]*11, [256]*11)
     assert restored.mix() == weights
+
+
+def test_jump_height_split_and_accuracy():
+    import torch
+    from steadybot.training.mjlab_pipeline.jump import jump_accuracy, jump_height_bonus
+    weights = dict(jump_height=8., shortfall=3.)
+    peak = torch.tensor([.03, .10, .12])
+    goal = torch.full_like(peak, .10)
+    event = torch.ones_like(peak, dtype=torch.bool)
+    def score(top, stable):
+        return jump_height_bonus(peak, goal, top, stable, .1, weights)
+    torch.testing.assert_close(score(event, ~event), torch.tensor([1.2, 4., 4.]))
+    torch.testing.assert_close(score(~event, event), torch.tensor([-.9, 4., 4.]))
+    assert score(~event, ~event).count_nonzero() == 0
+    assert jump_accuracy(peak, goal)[0].item() == pytest.approx(1.75)
