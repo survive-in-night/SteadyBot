@@ -1,7 +1,9 @@
 from types import SimpleNamespace as NS
 from pathlib import Path
+import json
 import os
 
+import pytest
 import torch
 
 from steadybot.entrypoints import ditch_queue
@@ -134,14 +136,19 @@ def test_flight_reward_excludes_leg_extension_and_failed_landings():
     torch.testing.assert_close(j.terms["takeoff"]*.02,z+8)
 
 
-def test_fast_approach_cue_and_latch():
+@pytest.mark.parametrize("mode", ["ditch", "mopd"])
+def test_fast_approach_cue_and_latch(mode):
     d = course()
-    d.cfg.update(cue_m=.36, cue_speed_ref=1., cue_lookahead_s=.32)
+    modes = Path(__file__).resolve().parents[1] / "modes" / "universal_c"
+    d.cfg.update(json.loads((modes / f"{mode}.json").read_text())["jump"]["universal"]["ditch"])
     j = NS(xyz=torch.zeros(128,3), speed_avg=torch.ones(128))
     j.speed_avg[1] = 2.
-    d.command(j, torch.full((128,),-.65))
+    d.command(j, torch.full((128,),-.71))
+    assert not d.triggered.any()
+    d.command(j, torch.full((128,),-.69))
     assert not d.triggered[0] and d.triggered[1]
-    torch.testing.assert_close(d.cue[1],torch.tensor(.68))
+    torch.testing.assert_close(d.cue[0],torch.tensor(.38))
+    torch.testing.assert_close(d.cue[1],torch.tensor(.70))
     j.speed_avg.zero_()
     d.command(j,torch.full((128,),-.5))
     assert j.xyz[1,2] == 1.

@@ -15,7 +15,7 @@
         "threshold": 0.8,
         "windows": 3,
         "speed": 2.0,
-        "cue_m": 0.36,
+        "cue_m": 0.38,
         "cue_speed_ref": 1.0,
         "cue_lookahead_s": 0.32
       },
