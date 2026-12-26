@@ -82,3 +82,66 @@ def test_handoff(monkeypatch, tmp_path):
     assert calls == [("ditch",2000,"model_10999.pt"),("mopd",1000,"model_12999.pt")]
     assert Path(os.environ["STEADYBOT_TEACHER_MIX"]).name == "model_10999.pt"
     assert Path(os.environ["STEADYBOT_TEACHER_DITCH"]).name == "model_12999.pt"
+    calls.clear()
+    ditch_queue.continue_training(Path("model_10999.pt"), tmp_path, Path("model_11150.pt"))
+    assert calls == [("ditch",1849,"model_11150.pt"),("mopd",1000,"model_12999.pt")]
+    assert Path(os.environ["STEADYBOT_TEACHER_MIX"]).name == "model_10999.pt"
+
+
+def test_ditch_help_is_loaded_only_and_fades():
+    d = Ditch(NS(sim=NS(mj_model=NS(geom=lambda name: NS(id=0))), device="cpu", num_envs=256),
+              dict(course().cfg, assist=dict(hip=-.256, knee=.16, fade_from=11450, off=12500)))
+    g = NS(slots=[0,1,4,5], bounds=torch.ones(2,4), command=torch.zeros(256,4),
+           demo=torch.zeros(256,8), strength=torch.zeros(256))
+    j = NS(phase=torch.full((256,),2.), support=torch.ones(256,2,dtype=torch.bool))
+    j.phase[129] = 3
+    j.support[130,0] = False
+    for update, scale in [(None,0.), (11151,1.), (11975,.5), (12500,0.)]:
+        if update is not None:
+            d.schedule(update)
+        action = torch.zeros(256,8)
+        d.help_push(j, action, g)
+        assert not action[:128].any() and not action[129:132].any()
+        assert not action[:,2::4].any() and not action[:,3::4].any()
+        torch.testing.assert_close(action[128,g.slots], d.bias*scale)
+        assert g.demo[128,5] == -scale
+
+
+def test_flight_reward_excludes_leg_extension_and_failed_landings():
+    d = course()
+    d.cfg.update(speed=1.2, flight=dict(approach_weight=5, speed_weight=4, thrust_weight=4, clearance_weight=6,
+                                      rise_weight=5, clearance_m=.08, rise_m=.06, vz_m_s=1.1))
+    z = torch.zeros(128)
+    com = torch.full((128,1,3),.65)
+    env = NS(step_dt=.02, sim=NS(data=NS(subtree_com=com)),
+             scene={"robot": NS(data=NS(root_link_lin_vel_w=torch.full((128,3),1.2)))})
+    j = NS(base=0, departing=~z.bool(), vz=z+1.1, left=z.bool(), right=z.bool(),
+           terms=dict(takeoff=z.clone(), apex=z.clone(), travel=z.clone()))
+    d.launched.fill_(True)
+    d.confirmed = z.bool()
+    gap = torch.full((128,2),.08)
+    d.flight_reward(j,env,gap,z.bool(),z.bool(),z)
+    assert not d.rise.any() and not j.terms["apex"].any()
+    j.departing.zero_()
+    d.confirmed.fill_(True)
+    com.add_(.06)
+    d.flight_reward(j,env,gap,z.bool(),z.bool(),z)
+    d.crossed.fill_(True)
+    won = z.bool()
+    won[0] = True
+    d.flight_reward(j,env,gap,~won,won,z)
+    torch.testing.assert_close(j.terms["apex"]*.02, won.float()*11)
+    torch.testing.assert_close(j.terms["takeoff"]*.02,z+8)
+
+
+def test_fast_approach_cue_and_latch():
+    d = course()
+    d.cfg.update(cue_m=.36, cue_speed_ref=1., cue_lookahead_s=.32)
+    j = NS(xyz=torch.zeros(128,3), speed_avg=torch.ones(128))
+    j.speed_avg[1] = 2.
+    d.command(j, torch.full((128,),-.65))
+    assert not d.triggered[0] and d.triggered[1]
+    torch.testing.assert_close(d.cue[1],torch.tensor(.68))
+    j.speed_avg.zero_()
+    d.command(j,torch.full((128,),-.5))
+    assert j.xyz[1,2] == 1.

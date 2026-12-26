@@ -607,6 +607,8 @@ class LiveTrainingBridge:
                     course.active[ids].float(), course.width[ids], course.triggered[ids].float(),
                     torch.full_like(course.width[ids], course.rate),
                     torch.full_like(course.width[ids], float(course.count < self.env.num_envs)),
+                    course.cue[ids], course.help_used[ids], course.launch_speed[ids],
+                    course.launch_vz[ids], course.clearance[ids], course.rise[ids],
                 ), 1)
             if jump.mix is not None:
                 m=jump.mix

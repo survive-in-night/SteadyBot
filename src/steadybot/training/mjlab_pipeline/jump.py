@@ -774,6 +774,9 @@ class Jump:
         # Phase 0: wait for support. Score skipped commands as failed trials too.
         wait = want & (self.phase == 0)
         begin = wait & settled & (self.age > 0.5)
+        if hasattr(self, "ditch"):
+            # A rolling approach needs even support, not a full landing hold.
+            begin |= self.ditch.active & wait & (self.stable >= .10 - 1e-5) & (self.age > .5)
         self.waiting = torch.where(wait & ~begin, self.waiting + dt, 0.0)
         skipped = self.waiting >= 2.0 - 1e-5
         idle = wait & (self.slot_age > 0.5) & ~begin
@@ -810,6 +813,11 @@ class Jump:
                 & (g.elapsed >= self.cfg.get("preload_min_s", .14))
                 & ~begin
             )
+            if hasattr(self, "ditch"):
+                # A shallow dip can reverse between samples. Track the physical
+                # thrust even when the 160 mm posture gate was never crossed.
+                ready |= (self.ditch.active & crouch & upright & (self.vz > .12)
+                          & (g.elapsed >= .08) & (both | clear) & ~begin)
             shallow = crouch & ~ready & (self.age >= self.deadline - 1e-5)
             self.deadline = torch.where(ready, self.age, self.deadline)
         else:
@@ -1201,7 +1209,13 @@ class Jump:
             fall &= ~stood
             self.success = torch.where(self.rising, stood, self.success)
         if hasattr(self, "ditch"):
+            self.ditch.confirmed = launch
             end = self.ditch.step(self, env, fall, gap, landed)
+            resolved = self.ditch.active & end
+            self.total += torch.stack(((resolved & self.success).sum(), resolved.sum(),
+                                       (resolved & fall).sum()))
+            for key in self.keys[:-1]:
+                self.terms[key] = self.terms[key].masked_fill(fall, 0.0)
             return torch.where(self.ditch.active, end, fall | self.mix.finished | stood)
         for key in self.keys[:-1]:
             self.terms[key] = self.terms[key].masked_fill(fall, 0.0)

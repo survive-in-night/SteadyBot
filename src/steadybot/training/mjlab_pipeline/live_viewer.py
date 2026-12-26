@@ -1021,10 +1021,17 @@ class ViserLiveViewer:
         state_notice += f"Episode step {int(frame['episode_step'][selected])}<br>"
         training_label = _reach_label(frame) or ("Jump mix" if "jump_mix" in frame else session["task_id"])
         if "ditch" in frame:
-            active, width, cue, rate, mixed = frame["ditch"][selected]
+            active, width, cue, rate, mixed, *flight = frame["ditch"][selected]
             training_label = "MOPD" if mixed else "Ditch"
             if active:
                 state_notice += f"Ditch {width*100:.0f} cm · Jump cue {bool(cue)}<br>"
+                if flight and not mixed:
+                    lead, help_used, vx, vz, clearance, rise = flight
+                    state_notice += (
+                        f"Cue {lead*100:.1f} cm · Push help {help_used:.0%}<br>"
+                        f"Takeoff X {vx:.2f} · COM Z {vz:.2f} m/s<br>"
+                        f"Wheel clearance {clearance*100:.1f} cm · COM rise after lift {rise*100:.1f} cm<br>"
+                    )
                 if rate >= 0:
                     state_notice += f"Solo crossings {rate:.1%}<br>"
         self.stats.content = (
@@ -1232,15 +1239,17 @@ class ViserLiveViewer:
                         mode="solo probe" if hold[1] else f"stage {int(hold[10])}"
                         signals+=(f"<p>{mode} · Hold {hold[2]:.2f} / 1 s<br>"
                                   f"{', '.join(blockers) or 'Held'}</p>")
-                if guide[17]>=0:
+                if guide[17]>=0 and "ditch" not in frame:
                     signals+=f"<p>Lift {guide[17]:.1%} | Stable {guide[18]:.1%} | Accurate {guide[19]:.1%}</p>"
+            outcome = (f"All ditch crossings {j[16]:.1%}" if "ditch" in frame
+                       else f"Successful jumps {j[16]:.1%} | Falls {j[17]:.1%}")
             signals += (f"<p>XYZ ({j[0]:+.2f}, {j[1]:+.2f}, {j[2]:.2f}) | XY {j[3]:.2f}<br>"
                         f"{phase} | Base {j[4]:.3f} / {j[5]:.3f} m<br>"
                         f"Vz {j[7]:+.2f} m/s | Flight {j[8]:.2f} s<br>"
                         f"COM rise {j[9]:.3f} / {j[10]:.3f} m<br>"
                         f"Contact L {int(j[11])} R {int(j[12])}<br>"
                         f"Takeoff {j[13]:+.3f} | Apex {j[14]:+.3f} | Landing {j[15]:+.3f}<br>"
-                        f"Successful jumps {j[16]:.1%} | Falls {j[17]:.1%}</p>")
+                        f"{outcome}</p>")
             if len(j) >= 35:
                 from .jump_skills import SKILLS
                 from .jump_skills import TASKS

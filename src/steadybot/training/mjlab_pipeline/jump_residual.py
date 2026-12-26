@@ -314,4 +314,7 @@ class Guide:
         if getattr(j, "get_up", None) and "slew_deg_s" in j.get_up:
             from .get_up import guide_rise
             guide_rise(j, self, action, solo)
+        if (hasattr(j, "ditch") and j.ditch.assist and not j.manual
+                and not getattr(j, "evaluation", False) and self.demo is not None):
+            j.ditch.help_push(j, action, self)
         return action

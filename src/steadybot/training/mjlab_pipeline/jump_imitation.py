@@ -153,6 +153,7 @@ class Imitation:
                 self.guide.rise_factor = self.gate.get("rise_level", 4) / 5
                 if hasattr(self.env.jump, "ditch"):
                     self.guide.jump_factor = self.guide.rise_factor = 0.
+                    self.env.jump.ditch.schedule(self.env.ppo_updates)
             self.updates=max(0,self.env.jump.skills.updates)
             self.base_weights=self.weights.clone()
             self.guide.fade=assistance(self.cfg,self.updates)
@@ -211,7 +212,9 @@ class Imitation:
                 target[:, 18:20].copy_(target[:, 5:7])
                 target[:, 20].copy_(target[:, 8])
                 target[:, 8].fill_(self.guide.fade)
-                target[:, 19].mul_(self.guide.jump_factor)
+                # Ditch stores its own signed per-world assistance in column 19.
+                if not hasattr(self.env.jump, "ditch"):
+                    target[:, 19].mul_(self.guide.jump_factor)
                 target[:, 21].copy_(torch.where(valid, self.guide.wheels.jump_strength, 0.))
                 target[:, 22:].zero_()
                 if hasattr(self.guide, "rise_demo"):
@@ -251,6 +254,8 @@ class Imitation:
         self.updates += 1
         self.guide.fade = assistance(self.cfg, self.updates)
         if self.combined:
+            if hasattr(self.env.jump, "ditch"):
+                self.env.jump.ditch.schedule(self.env.ppo_updates)
             self.weights[4].copy_(self.base_weights[1] * self.guide.fade)
         if self.guide.wheels is not None:
             wheels = self.guide.wheels

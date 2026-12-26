@@ -186,6 +186,15 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                         jump.ditch.advance()
                     result["ditch_width_m"] = jump.ditch.cfg["widths_m"][jump.ditch.level]
                     result["ditch_success"] = jump.ditch.rate
+                    result["ditch_push_help"] = jump.ditch.help_scale.item()
+                    result["ditch_all_crossings"] = (jump.total[0] / jump.total[1].clamp_min(1)).item()
+                    count, vx, vz = jump.ditch.takeoff_stats.tolist()
+                    if count:
+                        result["ditch_takeoff_vx"] = vx / count
+                        result["ditch_takeoff_vz"] = vz / count
+                    jump.ditch.takeoff_stats.zero_()
+                    # The old Jump Mix rates in the checkpoint are stale here.
+                    return result
                 if "universal" in self.jump:
                     steps = (self.current_learning_iteration + 1) * self.cfg["num_steps_per_env"]
                     if (self.logger.log_dir and jump.skills.probe_due(steps)

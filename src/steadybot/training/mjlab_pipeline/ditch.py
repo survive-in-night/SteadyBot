@@ -34,6 +34,20 @@ class Ditch:
         self.crossed = self.width.bool()
         self.best = self.width.clone()
         self.rate = -1.
+        self.cue = self.width.clone()
+        self.lift_com = self.width.clone()
+        self.rise = self.width.clone()
+        self.clearance = self.width.clone()
+        self.launch_speed = self.width.clone()
+        self.launch_vz = self.width.clone()
+        self.takeoff_stats = self.width.new_zeros(3)
+        self.help_scale = self.width.new_zeros(())
+        self.help_used = self.width.clone()
+        self.assist = cfg.get("assist")
+        if self.assist:
+            ids = torch.arange(env.num_envs, device=env.device)
+            self.guided = self.active & (ids >= self.probes) & (ids % 4 != 3)
+            self.bias = self.width.new_tensor([self.assist["hip"], self.assist["knee"]] * 2)
 
     def spawn(self, env, ids, positions, orientations):
         rand = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 9762, 0., 1.)
@@ -55,9 +69,35 @@ class Ditch:
         env.push_schedule[ids, 0] = torch.where(active, -1., env.push_schedule[ids, 0])
         self.triggered[ids] = self.launched[ids] = self.crossed[ids] = False
         self.best[ids] = -distance
+        for field in (self.rise, self.clearance, self.launch_speed, self.launch_vz, self.lift_com):
+            field[ids] = 0.
+
+    def schedule(self, update):
+        if self.assist:
+            end = self.assist["off"]
+            self.help_scale.fill_(max(0., min(1., (end - update) / (end - self.assist["fade_from"]))))
+
+    def help_push(self, j, action, guide):
+        # Training opts in via schedule(). Never assist the 128 progression worlds.
+        push = self.guided & (j.phase == 2) & j.support.all(1)
+        self.help_used.copy_(push * self.help_scale)
+        legs = (action[:, guide.slots] + self.help_used[:, None] * self.bias).clamp(-1, 1)
+        action[:, guide.slots] = legs
+        guide.command.copy_(legs * torch.where(legs < 0, guide.bounds[1], guide.bounds[0]))
+        guide.strength.copy_(self.help_used)
+        # Store the applied leg target before auto-reset clears the phase.
+        guide.demo[:, :4].copy_(legs)
+        guide.demo[:, 5].copy_(-self.help_used)
 
     def command(self, j, x):
-        self.triggered |= x >= -self.cfg["cue_m"]
+        self.cue.fill_(self.cfg["cue_m"])
+        if "cue_lookahead_s" in self.cfg:
+            # At 2 m/s a 320 ms preload uses 64 cm of approach.
+            lead = (j.speed_avg - self.cfg["cue_speed_ref"]) * self.cfg["cue_lookahead_s"]
+            self.cue += lead.clamp(-.05, .42)
+        if self.assist:
+            self.cue += self.guided * self.help_scale * self.assist.get("extra_lead_m", 0.)
+        self.triggered |= x >= -self.cue
         j.xyz[:, 2] = torch.where(self.active, torch.where(self.triggered, 1., .2), j.xyz[:, 2])
 
     def step(self, j, env, fall, gap, landed):
@@ -74,14 +114,44 @@ class Ditch:
         won = landed & self.crossed & (rear >= self.width) & ~failed
         end = won | failed
         progress = torch.minimum(rear, self.width)
-        gain = (progress - self.best).clamp(0, .04)
+        gain = (progress - self.best).clamp(0, .06)
         self.best = torch.maximum(self.best, progress)
         j.terms["travel"] += self.active * (gain * 5 + won.float() * 20) / dt
         j.terms["failure"] -= (failed & ~fall & self.active).float() * 5 / dt
+        if "flight" in self.cfg:
+            self.flight_reward(j, env, gap, failed, won, gain)
         j.success = torch.where(self.active, won, j.success)
         first = end & (self.width == self.target) & (self.result < 0)
         self.result.copy_(torch.where(first, won.float(), self.result))
         return end
+
+    def flight_reward(self, j, env, gap, failed, won, gain):
+        # Neither straightening on the bank nor rolling off it earns flight credit.
+        w = self.cfg["flight"]
+        dt = env.step_dt
+        com = env.sim.data.subtree_com[:, j.base, 2]
+        vx = env.scene["robot"].data.root_link_lin_vel_w[:, 0]
+        # Pay per new metre, so driving slowly for more steps doesn't help.
+        approach = self.active & ~failed & ~self.launched & ~self.crossed & j.left & j.right
+        match = (1 - (vx / self.cfg["speed"] - 1).abs()).clamp_min(0)
+        j.terms["travel"] += w["approach_weight"] * approach * gain * match.square() / dt
+        launch = self.active & j.departing & self.launched & ~failed
+        self.lift_com.copy_(torch.where(launch, com, self.lift_com))
+        self.launch_speed.copy_(torch.where(launch, vx, self.launch_speed))
+        self.launch_vz.copy_(torch.where(launch, j.vz, self.launch_vz))
+        airborne = self.active & self.launched & ~self.crossed & ~failed & ~j.left & ~j.right
+        for best, value in ((self.rise, com - self.lift_com), (self.clearance, gap.amin(1))):
+            best.copy_(torch.where(airborne, torch.maximum(best, value), best))
+        speed = (self.launch_speed / self.cfg["speed"]).clamp(0, 1)
+        thrust = (self.launch_vz / w["vz_m_s"]).clamp(0, 1)
+        # Pay once at confirmed liftoff and once after a stable far-bank landing.
+        confirmed = airborne & self.confirmed
+        self.takeoff_stats += torch.stack((confirmed.sum(), (self.launch_speed * confirmed).sum(),
+                                           (self.launch_vz * confirmed).sum()))
+        j.terms["takeoff"] += confirmed * (w["speed_weight"] * speed + w["thrust_weight"] * thrust) / dt
+        quality = (w["clearance_weight"] * (self.clearance / w["clearance_m"]).clamp_max(1)
+                   + w["rise_weight"] * (self.rise / w["rise_m"]).clamp_max(1))
+        j.terms["apex"] += (won & self.active) * quality / dt
 
     def advance(self):
         window = self.result[:self.probes]
