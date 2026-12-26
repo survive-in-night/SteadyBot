@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">SteadyBench</string>
+    <string name="subtitle">Universal C 128   /   10000   •   50 Hz</string>
+    <string name="quick">Замер</string>
+    <string name="long_run">10 минут</string>
+    <string name="stop">Стоп</string>
+    <string name="ready">Готов к замеру</string>
+    <string name="copy">Скопировать результаты</string>
+    <string name="hint">Выберите режим и нажмите «Замер». Для проверки стабильности на частоте 50 Гц запустите тест на 10 минут.</string>
+    <string name="missing_model">Требуются локальные модели</string>
+    <string name="export_hint">Подготовьте файлы в app/src/main/assets по инструкции в README.md и пересоберите приложение.</string>
+    <string-array name="modes">
+        <item>NPU (Hexagon) · INT8</item>
+        <item>NPU · INT16 (W8A16)</item>
+        <item>NPU · UINT16 (W8A16)</item>
+        <item>NPU · FP16 (проверка поддержки)</item>
+        <item>Сравнить точность NPU</item>
+        <item>Все режимы</item>
+        <item>Lean · один слой на NPU</item>
+        <item>Head · активное ожидание (нагрев)</item>
+        <item>Head · три слоя на NPU</item>
+        <item>Разделение весов NPU + GPU</item>
+        <item>QNN NPU + CPU</item>
+        <item>QNN NPU + CPU · упрощённая</item>
+        <item>Исходный граф · строгий NPU</item>
+        <item>QNN GPU + CPU</item>
+        <item>CPU · оригинал</item>
+        <item>CPU · упрощённая</item>
+    </string-array>
+</resources>

@@ -1,0 +1,16 @@
+.gradle/
+.idea/
+build/
+*.log
+local.properties
+classes.jar
+policy.manifest.json
+*.iml
+*.zip
+*.apk
+*.aab
+*.pt
+*.onnx
+*.bin
+/results/
+/gradle/gradle-daemon-jvm.properties

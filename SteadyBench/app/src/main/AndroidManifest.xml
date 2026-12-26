@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<application android:icon="@drawable/ic_steady" android:label="@string/app_name" android:theme="@style/Theme.SteadyBench" android:allowBackup="false">
+<uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+<uses-native-library android:name="libOpenCL.so" android:required="false"/>
+<activity android:name=".Main" android:exported="true" android:configChanges="orientation|screenSize">
+<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+</activity></application></manifest>

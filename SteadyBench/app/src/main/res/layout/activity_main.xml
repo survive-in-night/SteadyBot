@@ -1,0 +1,25 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:padding="18dp" android:background="#101923">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/app_name" android:textColor="#68EAD2" android:textSize="30sp" android:textStyle="bold"/>
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="@string/subtitle" android:textColor="#CEDFE9" android:textSize="16sp"/>
+    <Spinner android:id="@+id/mode" android:layout_width="match_parent" android:layout_height="54dp"
+        android:entries="@array/modes"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+        <Button android:id="@+id/quick" style="@style/BenchButton" android:text="@string/quick"
+            android:backgroundTint="#68EAD2" android:textColor="#09212A"/>
+        <Button android:id="@+id/longRun" style="@style/BenchButton" android:text="@string/long_run"/>
+        <Button android:id="@+id/stop" style="@style/BenchButton" android:text="@string/stop"/>
+    </LinearLayout>
+    <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:paddingVertical="10dp" android:text="@string/ready" android:textColor="#68EAD2" android:textSize="16sp"/>
+    <ScrollView android:id="@+id/scroll" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <TextView android:id="@+id/results" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/hint" android:textSize="15sp" android:textColor="#EEEEEE" android:textIsSelectable="true"/>
+    </ScrollView>
+    <Button android:id="@+id/copy" style="@style/BenchButton" android:layout_width="match_parent"
+        android:layout_weight="0" android:text="@string/copy"/>
+</LinearLayout>

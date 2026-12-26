@@ -1,0 +1,15 @@
+<resources>
+    <style name="Theme.SteadyBench" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101923</item>
+        <item name="android:colorAccent">#68EAD2</item>
+        <item name="android:textColorPrimary">#E1EDF6</item>
+    </style>
+    <style name="BenchButton" parent="android:style/Widget.Material.Button">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">#E1EDF6</item>
+        <item name="android:backgroundTint">#25394A</item>
+    </style>
+</resources>
