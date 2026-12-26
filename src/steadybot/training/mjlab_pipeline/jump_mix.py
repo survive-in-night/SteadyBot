@@ -216,7 +216,9 @@ class Exercises:
             self.launch_xy = torch.zeros_like(j.xyz[:, :2])
             self.launch_dir = self.launch_xy.clone()
             self.launch_ground = zero.clone()
-            self.pending_flight = zero.clone()
+            self.uphill_grade = zero.clone()
+            self.best_ground = zero.clone()
+            self.touch_progress = zero.clone()
         self.terrain = None
         if terrain := j.cfg.get("universal", {}).get("terrain_drive"):
             from .terrain_drive import TerrainDrive
@@ -278,7 +280,9 @@ class Exercises:
         if self.terrain is not None:
             self.terrain.reset(ids)
             if self.jump_drive:
-                self.pending_flight[ids] = 0
+                self.uphill_grade[ids] = 0
+                self.best_ground[ids] = -torch.inf
+                self.touch_progress[ids] = 0
                 self.launch_dir[ids] = 0
         r = uniform_batch(
             env, ids, env.steadybot_episode_counters[ids], 8621, 0.0, 1.0, (12,)
@@ -667,6 +671,7 @@ class Exercises:
                 # Keep terrain timers alive across grounded preparation.
                 ground_jump = (j.task == MOVING) & ~fall & j.support.any(1)
                 active = active | ground_jump
+                self.uphill_grade.copy_(grade * ground_jump)
             omega = env.action_manager.get_term("torque").mit_diag[:, 2::4, 1]
             climb, traction_cost = self.terrain.step(
                 dt, wheels, surface, direction, forward, omega, j.support, active,
@@ -763,20 +768,30 @@ class Exercises:
             rate = cfg["travel_scale"] * reward - penalty
             j.terms["travel"] += rate * ground_jump
 
-            # Freeze direction at first clearance, measure COM displacement
-            # only until first contact, then wait for a stable landing.
+            # Measure retained displacement at stable landing, in the launch frame.
             xy = env.sim.data.subtree_com[:, j.base, :2]
             takeoff = (j.task == MOVING) & j.departing
             self.launch_xy = torch.where(takeoff[:, None], xy, self.launch_xy)
             self.launch_dir = torch.where(takeoff[:, None], direction, self.launch_dir)
             self.launch_ground = torch.where(takeoff, surface, self.launch_ground)
-            self.pending_flight = torch.where(
-                j.touchdown & (j.task == MOVING),
-                flight_credit(xy - self.launch_xy, self.launch_dir, surface - self.launch_ground, cfg),
-                self.pending_flight,
+            delta = xy - self.launch_xy
+            along = (delta * self.launch_dir).sum(1)
+            self.touch_progress = torch.where(j.touchdown, along, self.touch_progress)
+            landed = j.stable_landing & (j.task == MOVING) & ~fall
+            credit_m = flight_credit(delta, self.launch_dir, surface - self.launch_ground, cfg)
+            # Update the record only on support, never from terrain under a flying robot.
+            record = torch.where(torch.isfinite(self.best_ground), self.best_ground, surface)
+            fresh = (surface - record).clamp_min(0)
+            self.best_ground = torch.where(
+                ground_jump & ((j.phase == 0) | landed), torch.maximum(record, surface), record
             )
-            j.terms["travel"] += self.pending_flight * j.stable_landing * (j.task == MOVING) / dt
-            self.pending_flight.masked_fill_(takeoff | j.stable_landing | fall, 0.)
+            credit_m += cfg["new_height_per_m"] * fresh * (along > 0)
+            j.terms["travel"] += credit_m * landed / dt
+            # Keep the summit payment and any shortfall penalties intact.
+            retreat = (self.touch_progress.clamp_min(0) - along).clamp_min(0)
+            discount = (retreat / cfg["rollback_m"]).clamp_max(1)
+            j.terms["apex"] -= j.terms["apex"].relu() * discount * landed
+            self.launch_dir.masked_fill_((landed | fall)[:, None], 0.)
         j.terms["travel"] -= (
             (velocity - cmd).square().sum(1).clamp_max(1) * (~posture) * (speed > 0)
         )

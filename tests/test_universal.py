@@ -962,7 +962,7 @@ def test_ground_motion_balance_by_profile(profile, monkeypatch):
     z = torch.zeros(9)
     j = SimpleNamespace(cfg=cfg, age=z, ticks=z.long(), xyz=torch.zeros(9, 3),
                         task=torch.arange(9), w=cfg["weights"], manual=True, xy_speed=z, rising=z.bool(),
-                        slot_age=z+1, terms={}, skills=SimpleNamespace(rates=[1.]*4, reach_mastery=1.),
+                        slot_age=z+1, terms={"apex": z+1}, skills=SimpleNamespace(rates=[1.]*4, reach_mastery=1.),
                         roll_cost=z, pitch_cost=z)
     m = Exercises(j)
     j.xyz[3, 0] = j.xyz[8, 0] = .5
@@ -998,9 +998,11 @@ def test_ground_motion_balance_by_profile(profile, monkeypatch):
         contact = score(0.)[0, 5]
         j.touchdown[5] = False
         j.stable_landing[5] = True
+        env.sim.data.subtree_com[5, 0, 0] = .15
         paid = score(0.)[0, 5]
+        assert j.terms["apex"][5].item() == pytest.approx(.5)
         j.stable_landing[5] = False
-        assert (paid - contact).item() == pytest.approx(2. / env.step_dt)
+        assert (paid - contact).item() == pytest.approx(3.75 / env.step_dt)
         assert score(0.)[0, 5] == contact
         j.xyz[5, 0] = 0.
     normal = score(0.)
@@ -1473,7 +1475,7 @@ def test_moving_jump_routes_and_flight():
     assert not env.ascent[groups != MOVING].any()
     fraction = env.ascent[groups == MOVING].float().mean().item()
     print("Moving jump uphill fraction", fraction)
-    assert fraction == pytest.approx(.2, abs=.035)
+    assert fraction == pytest.approx(.4, abs=.035)
     yaw = 2 * torch.atan2(quat[env.ascent, 3], quat[env.ascent, 0])
     offset = torch.stack((yaw.cos(), yaw.sin()), 1)
     xy = xyz[env.ascent, :2]
@@ -1485,4 +1487,4 @@ def test_moving_jump_routes_and_flight():
     delta = torch.tensor([[.2, 0], [.2, 0], [-.2, 0], [0, .2]])
     gain = flight_credit(delta, torch.tensor([[1., 0.]]), torch.tensor([0., .05, .05, .05]),
                          u["moving_jump_reward"])
-    torch.testing.assert_close(gain, torch.tensor([2., 4., 0., 0.]))
+    torch.testing.assert_close(gain, torch.tensor([5., 11., 0., 0.]))

@@ -34,6 +34,8 @@ class WheelGuide:
         self.policy = torch.zeros_like(self.teacher)
         self.final = torch.zeros_like(self.teacher)
         self.jump_strength = torch.zeros_like(self.strength)
+        self.prelaunch = u.get("moving_jump_reward", {}).get("prelaunch")
+        self.launch_scale = j.xyz.new_zeros(())
         phases = u.get("jump_wheel_gains")
         self.jump_gains = None if not phases else j.xyz.new_tensor([
             phases[name] for name in ("balance", "preload", "thrust", "flight", "touch", "recover")
@@ -57,6 +59,8 @@ class WheelGuide:
             self.legs.schedule(update)
         if self.boost:
             self.boost_scale.fill_(ramp(dict(self.cfg, full=self.boost["full"], peak=1.), update))
+        if self.prelaunch:
+            self.launch_scale.fill_(ramp(self.prelaunch, update))
         self.update = update
         self.peak = ramp(self.cfg, update)
         for i, key in enumerate(("turn", "drive", "brake")):
@@ -103,7 +107,7 @@ class WheelGuide:
         self.extra.copy_(corrected - self.final)
         self.final.copy_(corrected)
 
-    def stabilize_jump(self, j, action, solo, factor, robot):
+    def stabilize_jump(self, j, action, solo, factor, robot, *, allow_launch=False):
         """Blend only common wheel torque. Keep steering and the PPO sample intact."""
         active = ((j.task == JUMP) | (j.task == MOVING)) & ~solo & (j.xyz[:, 2] > .5)
         strength = active.float() * factor
@@ -113,6 +117,19 @@ class WheelGuide:
         pair = action[:, 2::4]
         common = pair.mean(1)
         room = 1 - .5 * (pair[:, 0] - pair[:, 1]).abs()
+        if allow_launch and self.prelaunch:
+            # Add common torque only on a loaded, forward-facing uphill approach.
+            speed = j.xyz[:, :2].norm(dim=1)
+            ready = (active & (j.task == MOVING) & ((j.phase == 1) | (j.phase == 2))
+                     & j.support.all(1) & (j.xyz[:, 0] > .7 * speed)
+                     & (j.mix.terrain.along < speed) & (j.mix.terrain.slip_time.amax(1) < .15))
+            boost = self.launch_scale * j.mix.uphill_grade * ready
+            # Avoid pulling back an already stronger policy command.
+            base = torch.lerp(common, reference, strength)
+            desired = torch.maximum(base, reference + self.prelaunch["torque_fraction"])
+            strength = torch.maximum(strength, boost)
+            combined = torch.lerp(base, desired, boost)
+            reference = common + (combined - common) / strength.clamp_min(1e-6)
         target = reference.clamp(-room, room)
         delta = (target - common)[:, None]
         enabled = (strength > 0)[:, None]

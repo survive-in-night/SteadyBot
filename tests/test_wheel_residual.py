@@ -352,3 +352,28 @@ def test_jump_wheel_phases_solo_and_common_torque_loss():
     action = raw.clone()
     w.stabilize_jump(j, action, solo, 0., robot)
     assert torch.equal(action, raw) and not w.jump_strength.any()
+
+
+def test_uphill_jump_assist_solo_slip_and_fade():
+    j = fixture()
+    j.cfg = load_scenario_program(Path("modes/universal_c/jump_mix.json")).document["jump"]
+    j.task = torch.tensor([5, 5, 5, 4])
+    j.xyz[:] = torch.tensor([.5, 0., .8])
+    j.support = torch.ones(4, 2, dtype=torch.bool)
+    j.phase = torch.ones(4)
+    j.mix = NS(uphill_grade=torch.ones(4), terrain=NS(
+        along=torch.zeros(4), slip_time=torch.tensor([[0., 0.], [0., 0.], [.2, 0.], [0., 0.]])))
+    wheels = WheelGuide(j)
+    robot = NS(projected_gravity_b=torch.zeros(4, 3), root_link_ang_vel_b=torch.zeros(4, 3))
+    solo = torch.tensor([False, True, False, False])
+    for step, expected in [(10250, .072), (10700, .036), (10900, 0.)]:
+        wheels.schedule(step)
+        action = torch.zeros(4, 8)
+        wheels.stabilize_jump(j, action, solo, 0., robot, allow_launch=True)
+        torch.testing.assert_close(action[0, 2::4], torch.full((2,), expected))
+        assert not action[1:].any()
+    wheels.schedule(10250)
+    for phase in (0, 3, 4, 5):
+        j.phase.fill_(phase)
+        wheels.stabilize_jump(j, action, solo, 0., robot, allow_launch=True)
+        assert not action.any()
