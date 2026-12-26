@@ -131,6 +131,10 @@ class Imitation:
         )
         u = env.jump.cfg.get("universal", {})
         self.hip_direction_loss = (u.get("get_up") or {}).get("hip_direction_loss", 0.)
+        self.mopd = None
+        if "mopd" in u:
+            from .mopd import Teachers
+            self.mopd = Teachers(algo.actor, env.jump.ditch.count)
         self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
             (*algo.storage.actions.shape[:2], 26 if self.combined else 16)
@@ -141,10 +145,14 @@ class Imitation:
     def start(self, actor, saved):
         if self.teacher is None:
             self.guide=self.env.jump.guide
+            if self.mopd is not None or hasattr(self.env.jump, "ditch"):
+                self.guide.off = True
             if self.combined:
                 self.gate = (saved or {}).get("jump_gate", {})
                 self.guide.jump_factor = self.gate.get("level", 4) / 5
                 self.guide.rise_factor = self.gate.get("rise_level", 4) / 5
+                if hasattr(self.env.jump, "ditch"):
+                    self.guide.jump_factor = self.guide.rise_factor = 0.
             self.updates=max(0,self.env.jump.skills.updates)
             self.base_weights=self.weights.clone()
             self.guide.fade=assistance(self.cfg,self.updates)
@@ -190,6 +198,9 @@ class Imitation:
 
     def after_step(self, step, done, valid):
         target = self.targets[step]
+        if self.mopd is not None:
+            self.mopd.reset(done.reshape(-1).bool() | ~valid)
+            return
         # The guide captures the current action before auto-reset clears phase.
         target[:, :4].copy_(self.guide.demo[:, :4])
         target[:, 5:9].copy_(self.guide.demo[:, 4:])

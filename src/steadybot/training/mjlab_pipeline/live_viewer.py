@@ -539,11 +539,14 @@ class ViserLiveViewer:
             from .terrain_view import TerrainView
             self.land = TerrainView(self.model)
             # Render local terrain patches separately from the robot meshes.
+            banks = [g for g in self.task_geom_ids if self.model.geom(g).name.endswith(("dsl_near_floor", "dsl_far_floor"))]
             for geom in self.task_geom_ids:
+                if geom in banks:
+                    continue
                 self.model.geom_type[geom] = mujoco.mjtGeom.mjGEOM_BOX
                 self.model.geom_dataid[geom] = -1
                 self.model.geom_size[geom] = .0001
-            self.task_geom_ids = []
+            self.task_geom_ids = banks
         self.server = viser.ViserServer(
             port=int(os.getenv("STEADYBOT_LIVE_PORT", "0")) or 8080, label="STEADYBOT LIVE TRAINING"
         )
@@ -826,7 +829,7 @@ class ViserLiveViewer:
         self._visible_worlds = visible_worlds
         for slot in sorted(visible_worlds):
             local = 0 if count == 1 else slot
-            if self.land:
+            if self.land and (not self.task_geom_ids or frame["geom_pos"][local, self.task_geom_ids[0], 2] < -5):
                 self.land.show(self.server, slot, body_xpos[local, self.base_id, :2] - offsets[local,:2],
                                offsets[local], overview)
             def surface(xy):
@@ -919,6 +922,10 @@ class ViserLiveViewer:
                     ):
                         dimensions = dimensions.copy()
                         dimensions[:2] = np.minimum(dimensions[:2], 2.4)
+                        if geom_name in ("dsl_near_floor", "dsl_far_floor"):
+                            shift = size[0] - dimensions[0] / 2
+                            box.position = geom_position + np.array([
+                                shift if geom_name == "dsl_near_floor" else -shift, 0., 0.])
                     box.dimensions = tuple(dimensions.tolist())
         # Score panel and labels must display the same replay sample.
         sid = scenario_ids[selected]
@@ -1013,6 +1020,13 @@ class ViserLiveViewer:
             state_notice += f"Last observed fall · {self._last_falls[world_id]}<br>"
         state_notice += f"Episode step {int(frame['episode_step'][selected])}<br>"
         training_label = _reach_label(frame) or ("Jump mix" if "jump_mix" in frame else session["task_id"])
+        if "ditch" in frame:
+            active, width, cue, rate, mixed = frame["ditch"][selected]
+            training_label = "MOPD" if mixed else "Ditch"
+            if active:
+                state_notice += f"Ditch {width*100:.0f} cm · Jump cue {bool(cue)}<br>"
+                if rate >= 0:
+                    state_notice += f"Solo crossings {rate:.1%}<br>"
         self.stats.content = (
             state_notice
             +

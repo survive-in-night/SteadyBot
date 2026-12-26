@@ -50,6 +50,8 @@ def _reset_topology(env, asset_cfg, program_document):
         # The recovery plane is a physical substitute for the same DSL floor.
         plane = env.sim.mj_model.geom("task_objects/dsl_recovery_floor").id
         geom_ids = geom_ids[geom_ids != plane]
+    if "ditch" in program_document.get("jump", {}).get("universal", {}):
+        geom_ids = geom_ids[geom_ids == env.sim.mj_model.geom("task_objects/dsl_jump_floor").id]
     geom_names_list: list[str] = []
     for scenario in _runtime_scenarios(program_document):
         for obj in scenario.get("topology", []):
@@ -580,6 +582,8 @@ def reset_scenario_spawn(env, env_ids, program_document: dict[str, Any], asset_c
     if map_start:
         from .map_spawn import spawn_map
         spawn_map(env, ids, positions, orientations, universal)
+        if "ditch" in universal:
+            env.jump.ditch.spawn(env, ids, positions, orientations)
     elif floors:
         from .grounded_spawn import WheelKinematics
         if not hasattr(env, "steadybot_wheel_kinematics"):

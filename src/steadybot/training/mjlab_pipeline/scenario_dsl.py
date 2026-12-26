@@ -894,6 +894,9 @@ def compile_scene_spec(program: ScenarioProgram) -> mujoco.MjSpec:
     if "universal" in program.document.get("jump",{}):
         from .terrain import terrain_spec
         profile = program.document["jump"]["universal"]
+        if "ditch" in profile:
+            from .ditch import add_banks
+            return add_banks(terrain_spec(profile["terrain_seed"], universal=True, flat="mopd" not in profile, recovery=True))
         return terrain_spec(profile["terrain_seed"], universal=True,
                             flat=profile.get("focus") == "reach_flat", recovery=bool(profile.get("get_up")))
     if "terrain_seed" in program.document:

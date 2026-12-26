@@ -353,6 +353,10 @@ def jump_height_bonus(peak, goal, summit, landed, max_height, weights):
 class Jump:
     def __init__(self, env, cfg):
         self.cfg = cfg
+        if "ditch" in cfg.get("universal", {}):
+            from .ditch import Ditch
+            u = cfg["universal"]
+            self.ditch = Ditch(env, dict(u["ditch"], fraction=u.get("mopd", {}).get("ditch_fraction", 1.)))
         self.skills = Skills()
         # Older saved scenarios have no tilt gate. Compare cosines on the GPU.
         self.tilt_cos = tuple(
@@ -594,6 +598,13 @@ class Jump:
                     self.rising[ids] = selected
                     self.task[ids] = torch.where(selected, 0, self.task[ids])
                     self.commanded[ids] = torch.where(selected[:, None], self.xyz.new_tensor([0., 0., .2]), self.commanded[ids])
+            if hasattr(self, "ditch"):
+                mask = self.ditch.active[ids]
+                self.task[ids] = torch.where(mask, 5, self.task[ids])
+                self.rising[ids] &= ~mask
+                self.solo[ids] = True
+                self.commanded[ids] = torch.where(mask[:, None],
+                    self.xyz.new_tensor([self.ditch.cfg["speed"], 0., .2]), self.commanded[ids])
             self.mix.reset(self, env, ids, orientations)
             if getattr(self,"evaluation",False):
                 self.mix.period[ids]=3.
@@ -687,6 +698,8 @@ class Jump:
             )
             if self.mix is not None:
                 self.mix.commands(self, env, d, changed)
+        if hasattr(self, "ditch"):
+            self.ditch.command(self, d.root_link_pos_w[:, 0] - env.scene.env_origins[:, 0])
         self.slot_age += dt
         self.trial_age += dt
         z = self.xyz[:, 2]
@@ -1187,6 +1200,9 @@ class Jump:
                 self.probe_stood = stood
             fall &= ~stood
             self.success = torch.where(self.rising, stood, self.success)
+        if hasattr(self, "ditch"):
+            end = self.ditch.step(self, env, fall, gap, landed)
+            return torch.where(self.ditch.active, end, fall | self.mix.finished | stood)
         for key in self.keys[:-1]:
             self.terms[key] = self.terms[key].masked_fill(fall, 0.0)
         resolved = want & (landed | miss | skipped | fall)

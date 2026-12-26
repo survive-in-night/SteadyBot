@@ -601,6 +601,13 @@ class LiveTrainingBridge:
                     fields["pose_stats"]=jump.age.new_tensor([*jump.skills.pose_levels,*jump.skills.pose_rates])
                     fields["pose_hold"]=torch.cat((pose.kind[:,None],pose.probe[:,None],
                         jump.held[:,None],pose.checks,pose.level[:,None]+1),1)[ids]
+            if hasattr(jump, "ditch"):
+                course = jump.ditch
+                fields["ditch"] = torch.stack((
+                    course.active[ids].float(), course.width[ids], course.triggered[ids].float(),
+                    torch.full_like(course.width[ids], course.rate),
+                    torch.full_like(course.width[ids], float(course.count < self.env.num_envs)),
+                ), 1)
             if jump.mix is not None:
                 m=jump.mix
                 if m.turn_cfg:

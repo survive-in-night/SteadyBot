@@ -168,6 +168,8 @@ class SteadyBotPPO(PPO):
             self.imitation.before_step(self.storage.step,obs)
         actions = self._compact_act(obs) if compact else super().act(obs)
         tr = self.transition
+        if getattr(self.imitation, "mopd", None) is not None:
+            self.imitation.mopd.score(obs, actions, self.imitation.targets[self.storage.step, :, 0])
         self.input_valid &= finite_rows(actions, tr.values, tr.actions_log_prob, *tr.distribution_params)
         if self.velocity is not None:
             self.velocity.prediction(self.storage.step,self.actor)
@@ -289,7 +291,12 @@ class SteadyBotPPO(PPO):
             error = torch.maximum(error, (clipped - targets).square())
         value_loss = error.mean()
         loss = surrogate + self.value_loss_coef * value_loss - self.entropy_coef * entropy
-        if self.imitation is not None:
+        if getattr(self.imitation, "mopd", None) is not None:
+            from .mopd import objective
+            surrogate = objective(log_prob, b.old_actions_log_prob[..., 0][keep], b.demo[..., 0][keep])
+            loss = surrogate + self.value_loss_coef * value_loss
+            aux = self.imitation.weights.new_zeros(6)
+        elif self.imitation is not None:
             from .jump_imitation import losses
             aux = losses(self.actor.output_mean[keep], b.demo[keep],
                          self.imitation.guide.bounds, self.imitation.env.jump.cfg["link_m"],
@@ -297,7 +304,7 @@ class SteadyBotPPO(PPO):
                          legs_cfg=self.imitation.legs_cfg,
                          hip_direction_loss=self.imitation.hip_direction_loss)
             loss = loss + (aux * self.imitation.weights).sum()
-        if self.velocity is not None and self.velocity.enabled:
+        if self.velocity is not None and self.velocity.enabled and getattr(self.imitation, "mopd", None) is None:
             from .velocity import velocity_loss
             loss = loss + self.velocity.cfg["loss_coef"] * velocity_loss(
                 self.actor.velocity_prediction[keep],b.body_velocity[keep],self.velocity.scale)

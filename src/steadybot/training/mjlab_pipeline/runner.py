@@ -181,6 +181,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
             if self.jump:
                 jump = self._steadybot_training_env.unwrapped.jump
+                if hasattr(jump, "ditch"):
+                    if "mopd" not in self.jump["universal"]:
+                        jump.ditch.advance()
+                    result["ditch_width_m"] = jump.ditch.cfg["widths_m"][jump.ditch.level]
+                    result["ditch_success"] = jump.ditch.rate
                 if "universal" in self.jump:
                     steps = (self.current_learning_iteration + 1) * self.cfg["num_steps_per_env"]
                     if (self.logger.log_dir and jump.skills.probe_due(steps)
@@ -279,7 +284,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             training_env.ppo_updates = self.current_learning_iteration
             # The wrapper initially spawned Stand before the checkpoint was loaded.
             warm = self.jump["universal"].get("map_spawn", {}).get("stand_updates")
-            if warm and self.current_learning_iteration >= warm:
+            if (warm and self.current_learning_iteration >= warm) or hasattr(getattr(training_env, "jump", None), "ditch"):
                 self._steadybot_training_env.reset()
         if self.live_bridge is not None:
             self.live_bridge.update_training(
@@ -404,6 +409,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if self.jump:
             if getattr(self.alg,"imitation",None) is not None:
                 checkpoint_infos["jump_imitation"]=self.alg.imitation.state()
+            ditch = getattr(self._steadybot_training_env.unwrapped.jump, "ditch", None)
+            if ditch is not None:
+                checkpoint_infos["ditch_state"] = (ditch.level, ditch.streak)
             checkpoint_infos.update(jump=self.jump, jump_initial=Path(path).name == "initial.pt", geometry=self.jump_geometry, jump_level=self._steadybot_training_env.unwrapped.jump.level,
                                     jump_skills=vars(self._steadybot_training_env.unwrapped.jump.skills))
         checkpoint_infos.update({
@@ -431,6 +439,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
 
     def save(self, path: str, infos=None) -> None:
         self._save_snapshot(path, infos)
+        if hasattr(getattr(self._steadybot_training_env.unwrapped, "jump", None), "ditch"):
+            return
         stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
         if getattr(self,"_evaluated_path",None) == path:
             return
@@ -616,6 +626,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     or meta.get("actor_observation_terms") != terms):
                 raise ValueError("Incompatible Jump MIT actuator, joint or observation layout")
             jump = self._steadybot_training_env.unwrapped.jump
+            if hasattr(jump, "ditch") and "ditch_state" in meta:
+                jump.ditch.restore(*meta["ditch_state"])
             if physical_transfer:
                 from .velocity import migrate as migrate_physical
                 if not meta["jump"].get("residual"):

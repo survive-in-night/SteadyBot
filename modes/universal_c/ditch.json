@@ -1,0 +1,35 @@
+{
+  "extends": "jump_mix.json",
+  "jump": {
+    "universal": {
+      "ditch": {
+        "widths_m": [
+          0.05,
+          0.1,
+          0.15,
+          0.2,
+          0.25,
+          0.3
+        ],
+        "approach_m": [
+          0.8,
+          1.1,
+          1.4,
+          1.7,
+          2.0,
+          2.3
+        ],
+        "threshold": 0.8,
+        "windows": 3,
+        "speed": 1.2,
+        "cue_m": 0.35
+      },
+      "lr_start_step": 11000,
+      "lr_decay_start": 11000,
+      "lr_steps": 2000,
+      "map_spawn": {
+        "uphill_fraction": 0.0
+      }
+    }
+  }
+}

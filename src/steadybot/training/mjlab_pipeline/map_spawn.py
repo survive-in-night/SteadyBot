@@ -128,7 +128,7 @@ def spawn_map(env, ids, positions, orientations, cfg):
     scheduled = "stand_updates" in cfg["map_spawn"]
     env.ascent[ids] = False
     flat = flat_reach(env, cfg)
-    if stand or flat:
+    if stand or flat or ("ditch" in cfg and "mopd" not in cfg):
         # The entire 15 m route fits in the central +/-28 m plateau.
         xy *= 8 / EDGE
         if flat:
@@ -166,6 +166,11 @@ def spawn_map(env, ids, positions, orientations, cfg):
         else:
             candidates = uniform_batch(env, ids[pick], counters[pick], 1983, -112., 112., (512, 2))
             xy[pick] = approach(grid, candidates, unit[pick])
+    if "ditch" in cfg:
+        on_bank = env.jump.ditch.active[ids]
+        xy = torch.where(on_bank[:, None], 0., xy)
+        yaw = torch.where(on_bank, 0., yaw)
+        env.ascent[ids] &= ~on_bank
     from .robot import HALF_TRACKS
     half_track = HALF_TRACKS[cfg.get("geometry", "legacy")]
     # The Stand curriculum samples only the central 8 m square. Validate

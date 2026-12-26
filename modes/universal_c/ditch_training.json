@@ -1,0 +1,6 @@
+{
+  "extends": "jump_mix_training.json",
+  "ppo": {
+    "learning_rate": 8e-06
+  }
+}

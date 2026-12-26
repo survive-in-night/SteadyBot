@@ -14,6 +14,11 @@ def cosine_lr(initial, cfg, iteration):
     decay = cfg.get("lr_decay_start", start)
     if not start <= decay <= end:
         raise ValueError("LR decay must start within the stage")
+    if "mopd" in cfg:
+        warmup = cfg["mopd"]["warmup"]
+        decay = start + warmup - 1
+        if iteration <= decay:
+            return initial * (.1 + .9 * max(0, iteration - start) / max(1, warmup - 1))
     local = iteration - decay
     last = max(1, end - decay)
     if local <= 0:
@@ -267,6 +272,15 @@ def sensors(env):
 
 
 def ground(env, xy):
+    if hasattr(getattr(env, "jump", None), "ditch"):
+        # Reference clearance to bank height throughout flight across the gap.
+        from .ditch import DECK
+        mask = env.jump.ditch.active.view(-1, *([1] * (xy.ndim - 2)))
+        return torch.where(mask, DECK, _ground(env, xy))
+    return _ground(env, xy)
+
+
+def _ground(env, xy):
     from .terrain import HALF, N, STEP
 
     if not hasattr(env, "ground_grid"):
