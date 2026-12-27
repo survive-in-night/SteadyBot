@@ -453,6 +453,8 @@ class SteadyBotPPO(PPO):
                 if self.desired_kl is not None and not float(recent) <= self.desired_kl * mopd.config["kl_limit_factor"]:
                     stopped = True
                     break
+                if mopd.replay is not None and count == 0:
+                    steps_by_head["bc_replay_mse"] = float(window.rehearse(self.actor, mopd.replay))
                 window.apply()
             else:
                 self.optimizer.step()

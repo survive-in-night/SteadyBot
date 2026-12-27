@@ -76,21 +76,32 @@ def test_exact_mopd_kl_and_frozen_reference():
 
 def test_handoff(monkeypatch, tmp_path):
     calls = []
+    experiment = tmp_path / "runs"
+    experiment.mkdir()
+    mix = experiment / "mix" / "model_10999.pt"
+    (tmp_path / "training.json").write_text("{}")
+    (tmp_path / "model_12999.pt").write_bytes(b"cloned")
     def train(folder, profile, config, count, source):
+        if profile == "mopd":
+            assert source.parent.parent == experiment
+            assert source.read_bytes() == b"cloned"
+            assert source != Path(os.environ["STEADYBOT_TEACHER_DITCH"])
         calls.append((profile,count,source.name))
         return folder / profile
     q = ditch_queue.queue
+    monkeypatch.setattr(ditch_queue, "prepare_student", lambda *args: None)
+    monkeypatch.setenv("STEADYBOT_BC_DATA", "")
     monkeypatch.setattr(q, "train", train)
     monkeypatch.setattr(q, "release_viewer", lambda path: None)
     monkeypatch.setattr(q, "check_checkpoint", lambda path, step: None)
     for name in ("MIX","DITCH"):
         monkeypatch.setenv("STEADYBOT_TEACHER_" + name, "")
-    ditch_queue.continue_training(Path("model_10999.pt"), tmp_path)
+    ditch_queue.continue_training(mix, tmp_path)
     assert calls == [("ditch",2000,"model_10999.pt"),("mopd",1000,"model_12999.pt")]
     assert Path(os.environ["STEADYBOT_TEACHER_MIX"]).name == "model_10999.pt"
     assert Path(os.environ["STEADYBOT_TEACHER_DITCH"]).name == "model_12999.pt"
     calls.clear()
-    ditch_queue.continue_training(Path("model_10999.pt"), tmp_path, Path("model_11150.pt"))
+    ditch_queue.continue_training(mix, tmp_path, Path("model_11150.pt"))
     assert calls == [("ditch",1849,"model_11150.pt"),("mopd",1000,"model_12999.pt")]
     assert Path(os.environ["STEADYBOT_TEACHER_MIX"]).name == "model_10999.pt"
 
@@ -315,3 +326,29 @@ def test_mopd_averages_reused_grad_buffers_and_clears_window():
     window.add()
     window.apply()
     torch.testing.assert_close(param, torch.full_like(param, .9))
+
+def test_bc_only_keeps_successful_prefix(tmp_path):
+    from steadybot.training.mjlab_pipeline.demonstrations import Recorder
+    recorder = Recorder("actor", tmp_path / "demo.pt")
+    for t in range(3):
+        recorder.record({"actor": torch.full((2, 60), float(t))}, torch.ones(2, 8),
+                        torch.tensor([2, 1]), torch.tensor([t < 2, True]))
+    recorder.save(torch.tensor([9, 0]), torch.tensor([True, False]))
+    [(skill, frames)] = torch.load(recorder.path, weights_only=True)
+    assert skill == 9 and frames.shape == (2, 69)
+    assert frames[:, 0].tolist() == [0, 1]
+    assert (frames[:, 68] == 2).all()
+
+
+def test_bc_disjoint_trajectories_and_balanced_batches(tmp_path):
+    from steadybot.training.mjlab_pipeline.sequence_bc import Sequences
+    for name, skill in (("mix", 0), ("ditch", 9)):
+        torch.save([(skill, torch.full((120, 69), float(10 * skill + i)))
+                    for i in range(8)], tmp_path / f"{name}.pt")
+    for validation in (True, False):
+        batch, past = Sequences(tmp_path, validation=validation).batch("cpu", worlds=8)
+        row = batch[past:, :, 0]
+        assert row.shape == (96, 8)
+        assert ((row >= 90).sum(1) == 2).all()
+        assert ((row % 10 == 0) == validation).all()
+        assert (batch[past:, :, -1] == 1).all()

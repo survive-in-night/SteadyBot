@@ -1488,3 +1488,34 @@ def test_moving_jump_routes_and_flight():
     gain = flight_credit(delta, torch.tensor([[1., 0.]]), torch.tensor([0., .05, .05, .05]),
                          u["moving_jump_reward"])
     torch.testing.assert_close(gain, torch.tensor([5., 11., 0., 0.]))
+
+
+def test_cloning_replays_history_and_preserves_ppo_buffers():
+    from steadybot.training.mjlab_pipeline.sequence_bc import loss
+    from steadybot.training.mjlab_pipeline.mopd import GradientWindow
+    from types import SimpleNamespace
+    actor = model()
+    frames = torch.randn(126, 2, 70)
+    frames[..., 69] = 1
+    frames[:102, 1, 69] = 0
+    with torch.no_grad():
+        for i, start in enumerate((0, 102)):
+            x = frames[start:, i:i+1, :60]
+            state = actor.empty_state(x, 1)
+            z, _, _ = actor.sequence(x, state[:-1], state[-1, :, 0],
+                                     torch.zeros(len(x), 1, dtype=torch.bool))
+            frames[start:, i:i+1, 60:68] = actor.mlp(actor.actor_features(z))
+    assert loss(actor, (frames, 110)).item() < 1e-10
+    frames[110:, :, 60:68] += .2
+    optimizer = torch.optim.SGD(actor.parameters(), lr=.01)
+    window = GradientWindow(optimizer)
+    for p in actor.parameters():
+        p.grad = torch.zeros_like(p)
+    window.add()
+    weight = actor.mlp[-1].weight
+    before = weight.detach().clone()
+    replay = SimpleNamespace(batch=lambda device, worlds: (frames, 110))
+    assert float(window.rehearse(actor, replay)) == pytest.approx(.04, abs=1e-6)
+    assert weight.grad.count_nonzero() == 0
+    window.apply()
+    assert not torch.equal(before, weight)

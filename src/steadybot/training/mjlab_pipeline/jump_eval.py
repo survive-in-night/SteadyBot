@@ -10,7 +10,7 @@ import torch
 
 
 @torch.no_grad()
-def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, jump_probe=False, teacher_probe=False, wheel_limits=None, mit_trials=None, terrain_trials=False):
+def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False, stand_probe=False, jump_probe=False, teacher_probe=False, wheel_limits=None, mit_trials=None, terrain_trials=False, scenario=None, callback=None, seed=742):
     import mjlab.tasks  # noqa: F401 - register the task before loading it
     from mjlab.envs import ManagerBasedRlEnv
     from mjlab.rl import RslRlVecEnvWrapper
@@ -24,7 +24,7 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
     task = "Mjlab-FollowPoint-Flat-SteadyBot"
     cfg, agent = load_env_cfg(task, play=True), load_rl_cfg(task)
     apply_scenario_program(
-        cfg, load_scenario_program(Path('modes/universal_c/jump_mix.json') if teacher_probe else checkpoint.parent / 'scenario.json')
+        cfg, load_scenario_program(scenario or (Path('modes/universal_c/jump_mix.json') if teacher_probe else checkpoint.parent / 'scenario.json'))
     )
     apply_overlay(cfg, agent, load_overlay(checkpoint.parent / "training.json"))
     universal="universal" in cfg.commands["motion"].scenario_program["jump"]
@@ -38,7 +38,7 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
         cfg.scene.num_envs = 6 * 128
     if teacher_probe:
         cfg.scene.num_envs = 256
-    cfg.seed = 742
+    cfg.seed = seed
     cfg.auto_reset = True
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
     try:
@@ -57,6 +57,8 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
                 "pose_levels", [1, 1]
             )
         policy = runner.get_inference_policy(device=env.device)
+        if callback is not None:
+            return callback(wrapper, policy, env, runner.alg.actor)
         if terrain_trials:
             from .hill_eval import trial
             return trial(wrapper, policy, env)

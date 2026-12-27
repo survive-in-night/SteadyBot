@@ -322,6 +322,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 self._wheel_first_update = self.current_learning_iteration
             if (self.jump or {}).get("universal"):
                 self._jump_evaluations=(0,100,250,*range(500,10001,500))
+                if "mopd" in self.jump["universal"] and os.getenv("STEADYBOT_BC_DATA"):
+                    self._jump_evaluations = range(13050, self._final_iteration + 2, 50)
             if self.jump and self.current_learning_iteration == 0 and self.logger.log_dir and (Path(self.logger.log_dir)/"provenance.json").is_file():
                 self.save(str(Path(self.logger.log_dir) / "initial.pt"))
             super().learn(num_learning_iterations, init_at_random_ep_len and not course)
@@ -337,6 +339,25 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             # before a Windows preflight removes its temporary run directory.
             if getattr(self.logger, "logger_type", None) == "tensorboard" and self.logger.writer:
                 self.logger.writer.close()
+
+    def _check_transfer(self, checkpoint, updates):
+        output = checkpoint.parent / "evaluations" / str(updates)
+        output.mkdir(parents=True, exist_ok=True)
+        if self.live_bridge:
+            self.live_bridge.set_evaluating(True)
+        try:
+            torch.cuda.empty_cache()
+            for domain in ("ditch", "mix", "probe"):
+                with (output / f"{domain}.log").open("w") as stream:
+                    result = subprocess.run(
+                        [sys.executable, "-u", "-m", "steadybot.training.mjlab_pipeline.demonstrations",
+                         domain, str(checkpoint), str(output), "--validation"],
+                        stdout=stream, stderr=subprocess.STDOUT,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                print(f"[Solo] {domain} updates={updates} exit={result.returncode}", flush=True)
+        finally:
+            if self.live_bridge:
+                self.live_bridge.set_evaluating(False)
 
     def log_checkpoint_for_comparison(self, iteration):
         self.save(str(Path(self.logger.log_dir) / f"model_{iteration}.pt"))
@@ -454,6 +475,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
     def save(self, path: str, infos=None) -> None:
         self._save_snapshot(path, infos)
         if hasattr(getattr(self._steadybot_training_env.unwrapped, "jump", None), "ditch"):
+            updates = self.current_learning_iteration + 1
+            if ("mopd" in self.jump["universal"] and os.getenv("STEADYBOT_BC_DATA")
+                    and updates % 50 == 0 and getattr(self, "_solo_checked", None) != updates):
+                self._solo_checked = updates
+                self._check_transfer(Path(path), updates)
             return
         stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
         if getattr(self,"_evaluated_path",None) == path:

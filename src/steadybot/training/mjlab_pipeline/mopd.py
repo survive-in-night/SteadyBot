@@ -1,6 +1,7 @@
 """On-policy distillation for independent Gaussian motor commands."""
 from copy import deepcopy
 import os
+from pathlib import Path
 import torch
 
 
@@ -31,6 +32,10 @@ def objective(current, old, demo, clipped, *, trust, ppo_weight):
 class Teachers:
     def __init__(self, actor, split, config):
         self.config = config
+        self.replay = None
+        if folder := os.getenv("STEADYBOT_BC_DATA"):
+            from .sequence_bc import Sequences
+            self.replay = Sequences(Path(folder))
         self.policies = []
         for domain, rows in (("DITCH", slice(None, split)), ("MIX", slice(split, None))):
             checkpoint = os.environ["STEADYBOT_TEACHER_" + domain]
@@ -83,3 +88,16 @@ class GradientWindow:
         self.optimizer.step()
         self.sums.clear()
         self.count = 0
+
+    def rehearse(self, actor, replay):
+        """Add a bounded BC gradient without writing into captured PPO buffers."""
+        from .sequence_bc import loss
+        params = [p for p in actor.parameters() if p in self.sums and p.requires_grad]
+        with torch.enable_grad():
+            value = loss(actor, replay.batch(params[0].device, worlds=8))
+            grads = torch.autograd.grad(value, params, allow_unused=True)
+        pairs = [(p, g) for p, g in zip(params, grads, strict=True) if g is not None]
+        scale = torch.stack([g.norm() for _, g in pairs]).norm().clamp_min(1.)
+        for p, g in pairs:
+            self.sums[p].add_(g / scale, alpha=.2 * self.count)
+        return value.detach()

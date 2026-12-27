@@ -361,7 +361,7 @@ def evaluation_updates(checkpoint, updates):
 
 
 @torch.inference_mode()
-def evaluate(wrapper, policy, env, checkpoint, updates):
+def evaluate(wrapper, policy, env, checkpoint, updates, *, recorder=None, seed=742, output=None):
     """First trial only. Keep all nine cohorts in one GPU batch."""
     import json
 
@@ -373,7 +373,7 @@ def evaluate(wrapper, policy, env, checkpoint, updates):
     j.guide.off = True
     j.guide.fade = 0.0
     j.evaluation = True
-    wrapper.seed(742)
+    wrapper.seed(seed)
     env.steadybot_episode_counters.zero_()
     obs, _ = wrapper.reset()
     alive = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
@@ -384,7 +384,10 @@ def evaluate(wrapper, policy, env, checkpoint, updates):
     ]
     time, error, drift, peak, tilt = torch.zeros(5, env.num_envs, device=env.device)
     for t in range(2252):
-        obs, _, done, _ = wrapper.step(policy(obs))
+        action = policy(obs)
+        if recorder is not None:
+            recorder.record(obs, action, j.phase, alive)
+        obs, _, done, _ = wrapper.step(action)
         ended = done.flatten().bool()
         policy.reset(ended)
         won |= alive & j.mix.last_success
@@ -426,10 +429,12 @@ def evaluate(wrapper, policy, env, checkpoint, updates):
         k: dict(zip(names, v.float().reshape(9, 128).mean(1).tolist()))
         for k, v in metrics.items()
     }
-    out = checkpoint.parent / "evaluations"
+    if recorder is not None:
+        recorder.save(skill, won)
+    out = output or checkpoint.parent / "evaluations"
     out.mkdir(exist_ok=True)
     course = j.cfg["universal"].get("reach_course", {})
-    report["evaluation"] = dict(seed=742, updates=updates, trials_per_task=128,
+    report["evaluation"] = dict(seed=seed, updates=updates, trials_per_task=128,
                                 front_only=updates < course.get("front_only_updates", 0))
     (out / f"universal_{updates}.json").write_text(json.dumps(report, indent=2))
     print(report)
