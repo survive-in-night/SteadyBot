@@ -142,6 +142,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 self.alg.learning_rate = cosine_lr(
                     requested_lr, self.jump["universal"], self._steadybot_training_env.unwrapped.ppo_updates
                 )
+                mopd = getattr(self.alg.imitation, "mopd", None)
+                if mopd is not None:
+                    self.alg.learning_rate *= mopd.lr_scale
                 for group in self.alg.optimizer.param_groups:
                     group["lr"]=self.alg.learning_rate
             result = original_update()
@@ -347,7 +350,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             self.live_bridge.set_evaluating(True)
         try:
             torch.cuda.empty_cache()
-            for domain in ("ditch", "mix", "probe"):
+            for domain in ("ditch", "stop", "mix", "probe"):
                 with (output / f"{domain}.log").open("w") as stream:
                     result = subprocess.run(
                         [sys.executable, "-u", "-m", "steadybot.training.mjlab_pipeline.demonstrations",
@@ -355,6 +358,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                         stdout=stream, stderr=subprocess.STDOUT,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 print(f"[Solo] {domain} updates={updates} exit={result.returncode}", flush=True)
+                if result.returncode:
+                    return
+            from .mopd import save_best
+            save_best(checkpoint, output, updates)
         finally:
             if self.live_bridge:
                 self.live_bridge.set_evaluating(False)
@@ -447,6 +454,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             ditch = getattr(self._steadybot_training_env.unwrapped.jump, "ditch", None)
             if ditch is not None:
                 checkpoint_infos["ditch_state"] = (ditch.level, ditch.streak)
+                mopd = getattr(self.alg.imitation, "mopd", None)
+                if mopd is not None:
+                    checkpoint_infos["mopd_lr_scale"] = mopd.lr_scale
             checkpoint_infos.update(jump=self.jump, jump_initial=Path(path).name == "initial.pt", geometry=self.jump_geometry, jump_level=self._steadybot_training_env.unwrapped.jump.level,
                                     jump_skills=vars(self._steadybot_training_env.unwrapped.jump.skills))
         checkpoint_infos.update({
@@ -607,6 +617,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         saved = torch.load(path, map_location="cpu", weights_only=False)
         check_mode(saved, self.mit_mode)
         meta = saved.get("infos", {})
+        mopd = getattr(getattr(self.alg, "imitation", None), "mopd", None)
+        if load_cfg is None and mopd is not None:
+            mopd.lr_scale = meta.get("mopd_lr_scale", 1.)
         if (self.jump or {}).get("universal") and meta.get("geometry")!=self.jump_geometry:
             raise ValueError("Universal C requires a matching dual-roll checkpoint")
         physical_transfer=bool(self.velocity_cfg and not meta.get("sensor_profile") and load_cfg=={"actor":True})

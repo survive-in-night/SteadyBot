@@ -352,3 +352,54 @@ def test_bc_disjoint_trajectories_and_balanced_batches(tmp_path):
         assert ((row >= 90).sum(1) == 2).all()
         assert ((row % 10 == 0) == validation).all()
         assert (batch[past:, :, -1] == 1).all()
+
+
+def test_mopd_domain_guard_and_adaptive_lr():
+    from steadybot.training.mjlab_pipeline.mopd import adapt_scale, domain_stats, domain_means
+    cfg = json.loads(Path("modes/universal_c/mopd.json").read_text())["jump"]["universal"]["mopd"]
+    rows = domain_stats(torch.tensor([.002, .004, .016]), torch.tensor([0, 0, 1]))
+    rows += domain_stats(torch.tensor([.006]), torch.tensor([0]))
+    assert domain_means(rows).tolist() == pytest.approx([.004, .016])
+    assert adapt_scale(cfg, 1., .016, .008, True) == .8
+    assert adapt_scale(cfg, 1., .008, .008, False) == 1.
+    assert adapt_scale(cfg, 1., .003, .008, False) == 1.1
+    assert adapt_scale(cfg, .125, float("nan"), .008, True) == .125
+    assert adapt_scale(cfg, 1.25, 0., .008, False) == 1.25
+
+
+def test_mopd_priority_and_best(tmp_path):
+    from steadybot.training.mjlab_pipeline.sequence_bc import Sequences
+    from steadybot.training.mjlab_pipeline.mopd import save_best
+    for name, ids in (("mix", [0, 1, 7]), ("ditch", [9])):
+        torch.save([(skill, torch.ones(3, 69)) for skill in ids], tmp_path / f"{name}.pt")
+    assert Sequences(tmp_path, priority={"1": 2, "7": 3}).mix == [0, 1, 1, 7, 7, 7]
+    output = tmp_path / "eval"
+    output.mkdir()
+    for name in ("ditch", "stop"):
+        (output / f"{name}.json").write_text(json.dumps(dict(successes=64, trials=128)))
+    (output / "probe.json").write_text(json.dumps({
+        side: dict(stood=64, trials=128) for side in ("supine", "prone")
+    }))
+    for i, success in enumerate((.1, .6, .3)):
+        path = tmp_path / f"model_{i}.pt"
+        path.write_text(str(i))
+        (output / f"universal_{i}.json").write_text(json.dumps(dict(success=dict(stand=success))))
+        save_best(path, output, i)
+    assert (tmp_path / "best_mopd.pt").read_text() == "1"
+    assert json.loads((tmp_path / "best_mopd.json").read_text())["updates"] == 1
+
+
+def test_rehearsal_refreshes_int8_rollout_cache_after_optimizer_step():
+    from steadybot.training.mjlab_pipeline.precision import PolicyLinear
+    layer = PolicyLinear(16, 8)
+    layer.cached_version = None
+    layer.pad_out = 0
+    with torch.inference_mode():
+        layer.refresh_int8()
+        buffers = (layer.cached_weight.data_ptr(), layer.cached_scale.data_ptr())
+        old = layer.cached_scale.clone()
+    with torch.no_grad():
+        layer.weight.mul_(2)
+        layer.refresh_int8()
+    assert buffers == (layer.cached_weight.data_ptr(), layer.cached_scale.data_ptr())
+    torch.testing.assert_close(layer.cached_scale, 2 * old)

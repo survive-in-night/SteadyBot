@@ -276,11 +276,13 @@ class SteadyBotPPO(PPO):
         if self.normalize_advantage_per_mini_batch:
             advantage = standardize(advantage)
         kl = entropy.new_zeros(())
-        if self.desired_kl is not None:
+        mopd = getattr(self.imitation, "mopd", None)
+        if self.desired_kl is not None or mopd is not None:
             with torch.no_grad():
-                kl = self.actor.get_kl_divergence(
+                kl_rows = self.actor.get_kl_divergence(
                     tuple(p[keep] for p in b.old_distribution_params),
-                    tuple(p[keep] for p in self.actor.output_distribution_params)).mean()
+                    tuple(p[keep] for p in self.actor.output_distribution_params))
+                kl = kl_rows.mean()
         ratio = (log_prob - b.old_actions_log_prob[..., 0][keep]).exp()
         clip = ((ratio.detach() - 1).abs() > self.clip_param).float().mean()
         policy_terms = torch.maximum(-advantage * ratio, -advantage * ratio.clamp(
@@ -321,6 +323,9 @@ class SteadyBotPPO(PPO):
         for model in (self.actor, self.critic):
             torch.nn.utils.clip_grad_norm_(model.parameters(), self.max_grad_norm)
         metrics = torch.stack((kl, clip, value_loss.detach(), surrogate.detach(), entropy.detach()))
+        if mopd is not None:
+            from .mopd import domain_stats
+            return torch.cat((metrics, aux.detach(), domain_stats(kl_rows, b.demo[..., 0][keep])))
         return torch.cat((metrics,aux.detach())) if self.imitation is not None else metrics
 
     def _update_filtered(self):
@@ -377,7 +382,7 @@ class SteadyBotPPO(PPO):
             nonlocal completed_batches, clip_sum, kl_sum, kl_batches
             epoch_kl = 0.
             # Preserve Python accumulation order and the original KL threshold.
-            for kl, clip, *losses in pending[:completed_batches].tolist():
+            for kl, clip, *losses in pending[:completed_batches, :2 + len(totals)].tolist():
                 clip_sum += clip
                 if self.desired_kl is not None:
                     epoch_kl += kl
@@ -390,8 +395,11 @@ class SteadyBotPPO(PPO):
 
         mopd = getattr(self.imitation, "mopd", None)
         if mopd is not None:
-            from .mopd import GradientWindow
+            from .mopd import GradientWindow, adapt_scale, domain_means
             window = GradientWindow(self.optimizer)
+            stats = st.actions.new_zeros(4, dtype=torch.float32)
+            peak = 0.
+            rehearsals = []
         scored = 0
         first_kl = None
         stopped = False
@@ -434,7 +442,7 @@ class SteadyBotPPO(PPO):
             pending[completed_batches].copy_(metrics)
             completed_batches += 1
             if self.desired_kl is not None:
-                if self.schedule == "adaptive":
+                if self.schedule == "adaptive" and mopd is None:
                     kl = metrics[0].item()
                     if kl > self.desired_kl * 2:
                         self.learning_rate = max(5e-6 if staged else 1e-5, self.learning_rate / 1.5)
@@ -449,12 +457,17 @@ class SteadyBotPPO(PPO):
                 window.add()
                 if window.count < mopd.config["check_batches"] and completed_batches < self.num_mini_batches:
                     continue
-                recent = pending[completed_batches-window.count:completed_batches, 0].mean()
-                if self.desired_kl is not None and not float(recent) <= self.desired_kl * mopd.config["kl_limit_factor"]:
+                recent = pending[completed_batches-window.count:completed_batches, -4:].sum(0)
+                stats.add_(recent)
+                worst = float(domain_means(recent).max())
+                peak = max(peak, worst)
+                if self.desired_kl is not None and not worst <= self.desired_kl * mopd.config["kl_limit_factor"]:
                     stopped = True
                     break
-                if mopd.replay is not None and count == 0:
-                    steps_by_head["bc_replay_mse"] = float(window.rehearse(self.actor, mopd.replay))
+                if mopd.replay is not None and count % mopd.config.get("replay_every", 1024) == 0:
+                    rehearsals.append(window.rehearse(
+                        self.actor, mopd.replay, worlds=mopd.config.get("replay_worlds", 8),
+                        weight=mopd.config.get("replay_weight", .2)))
                 window.apply()
             else:
                 self.optimizer.step()
@@ -474,6 +487,14 @@ class SteadyBotPPO(PPO):
             self.actor.distribution.update(self.replay_graph.mean)
         st.clear()
         if first_kl is not None:
+            mix_kl, ditch_kl = domain_means(stats).tolist()
+            steps_by_head.update(mix_kl=mix_kl, ditch_kl=ditch_kl, peak_domain_kl=peak,
+                                 bc_rehearsals=len(rehearsals), lr_scale=mopd.lr_scale,
+                                 applied_lr=self.learning_rate)
+            if rehearsals:
+                steps_by_head["bc_replay_mse"] = float(torch.stack(rehearsals).mean())
+            if self.desired_kl is not None and "lr_down" in mopd.config:
+                mopd.lr_scale = adapt_scale(mopd.config, mopd.lr_scale, peak, self.desired_kl, stopped)
             steps_by_head.update(mopd_batches=scored, replay_initial_kl=first_kl, mopd_kl_stop=float(stopped))
         return {**{key: value / max(1, scored) for key, value in totals.items()},
                 "optimizer_steps":count, "policy_kl": kl_sum / max(1, kl_batches),

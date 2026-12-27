@@ -61,8 +61,11 @@ class PolicyLinear(nn.Linear):
             self.cached_weight = packed
         else:
             # CUDA graph replay reads the original buffer addresses after each PPO update.
-            self.cached_scale.copy_(scale)
-            self.cached_weight.copy_(packed)
+            # Rollout can allocate these graph-bound buffers in inference mode.
+            # BC burn-in refreshes them again between optimizer windows.
+            with torch.inference_mode():
+                self.cached_scale.copy_(scale)
+                self.cached_weight.copy_(packed)
         self.cached_version = self.weight._version
 
     def forward(self, inputs):

@@ -8,7 +8,7 @@ import torch
 
 
 class Sequences:
-    def __init__(self, folder, seed=42, validation=False):
+    def __init__(self, folder, seed=42, validation=False, priority=None):
         self.rng = random.Random(seed)
         self.groups = {}
         for domain in ("mix", "ditch"):
@@ -26,6 +26,8 @@ class Sequences:
         self.mix = sorted(self.groups.keys() - {9})
         if not self.mix or 9 not in self.groups:
             raise ValueError("Need both Jump Mix and ditch successes")
+        if priority:
+            self.mix = [skill for skill in self.mix for _ in range(priority.get(str(skill), 1))]
 
     def batch(self, device, worlds=32, steps=96):
         samples = []

@@ -33,9 +33,13 @@ def collect(domain, checkpoint, folder, validation=False):
     import mjlab.tasks  # noqa: F401 - register before universal imports mdp
     from . import universal
     seed = 742 if validation else 1742
-    ditch = domain == "ditch"
+    ditch = domain in ("ditch", "stop")
     scenario = checkpoint.parent / "scenario.json" if ditch else Path("modes/universal_c/jump_mix.json")
-    if validation and ditch:
+    if domain == "stop":
+        if not validation:
+            raise ValueError("The stop-required trial is validation only")
+        scenario = Path("modes/universal_c/ditch.json")
+    elif validation and ditch:
         scenario = Path(os.environ["STEADYBOT_TEACHER_DITCH"]).parent / "scenario.json"
     folder.mkdir(exist_ok=True, parents=True)
 
@@ -82,7 +86,7 @@ def collect(domain, checkpoint, folder, validation=False):
                       cue=int(cue.sum()), push=int(push.sum()), flight=int(flight.sum()),
                       crossed=int((bank | won).sum()),
                       median_cue_speed=float(speed[cue].median()) if cue.any() else None)
-        (folder / "ditch.json").write_text(json.dumps(report))
+        (folder / f"{domain}.json").write_text(json.dumps(report))
         print(report, flush=True)
 
     jump_eval.evaluate(checkpoint, scenario=scenario, terrain_trials=ditch, callback=trial, seed=seed)
@@ -90,7 +94,7 @@ def collect(domain, checkpoint, folder, validation=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("domain", choices=["mix", "ditch", "probe"])
+    parser.add_argument("domain", choices=["mix", "ditch", "stop", "probe"])
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--validation", action="store_true")

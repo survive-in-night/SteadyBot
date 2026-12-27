@@ -32,13 +32,21 @@
       "lr_start_step": 13000,
       "lr_decay_start": 13000,
       "lr_steps": 1000,
-      "lr_floor": 8e-8,
+      "lr_floor": 2e-8,
       "mopd": {
         "ditch_fraction": 0.25,
         "warmup": 1,
         "trust": 1.0,
         "ppo_weight": 0.1,
         "check_batches": 32,
+        "lr_scale_min": 0.125,
+        "lr_scale_max": 1.25,
+        "lr_down": 0.8,
+        "lr_up": 1.1,
+        "replay_weight": 0.5,
+        "replay_worlds": 16,
+        "replay_every": 4,
+        "replay_priority": {"1": 2, "7": 3},
         "kl_limit_factor": 1.5
       }
     }

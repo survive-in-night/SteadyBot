@@ -2,6 +2,6 @@
   "extends": "jump_mix_training.json",
   "adaptive": {"headroom_fraction": 0.12},
   "ppo": {
-    "learning_rate": 2e-07
+    "learning_rate": 6e-08
   }
 }
