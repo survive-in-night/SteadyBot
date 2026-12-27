@@ -185,3 +185,84 @@ def test_replay_and_accelerating_cue(mode):
     j.speed_avg.zero_()
     d.command(j, torch.full_like(d.width, -.73))
     assert d.triggered[0] and d.cue[0].item() == pytest.approx(.75)
+
+
+def test_edge_grace_and_stop():
+    d = course()
+    d.cfg.update(json.loads(Path("modes/universal_c/mopd.json").read_text())["jump"]["universal"]["ditch"])
+    d.width.fill_(.45)
+    d.launched.fill_(True)
+    z = torch.zeros(128)
+    pos = torch.zeros(128, 2, 3)
+    pos[:, :, 0] = .422
+    class Scene(dict):
+        env_origins = torch.zeros(128, 3)
+    env = NS(step_dt=.02, sim=NS(data=NS(geom_xpos=pos)), scene=Scene(robot=NS(data=NS(heading_w=z))))
+    j = NS(wheels=[0,1], age=z+2, departing=z.bool(), touchdown=~z.bool(), left=~z.bool(), right=~z.bool(),
+           success=z.bool(), terms=dict(travel=z.clone(), failure=z.clone()), xyz=torch.zeros(128,3),
+           vz=z, speed_avg=z, tilt_cosine=z+1, yaw_rate=z.clone(), xy_speed=z+2)
+    gap = pos[:,:,2] - .005
+    fall = z.bool()
+    fall[1] = True
+    gap[2] = -.041
+    d.launched[3] = False
+    end = d.step(j, env, fall, gap, z.bool())
+    assert end[:4].tolist() == [False, True, True, True]
+    j.touchdown.zero_()
+    j.age += .02
+    pos[0,:,0] = .46
+    assert not d.step(j, env, fall, gap, z.bool())[0] and d.crossed[0]
+    j.age += .30
+    end = d.step(j, env, fall, gap, ~z.bool())
+    assert not end[0] and end[4] and not j.success.any()
+    d.command(j, z+.5, z+torch.pi/2)
+    assert j.xyz[0].tolist() == pytest.approx([0.,0.,.2])
+    assert j.xyz[4].tolist() == pytest.approx([0.,-2.,1.], abs=1e-6)
+    j.xy_speed.zero_()
+    for _ in range(24):
+        assert not d.step(j, env, fall, gap, z.bool())[0]
+    assert d.step(j, env, fall, gap, z.bool())[0] and j.success[0]
+
+
+def test_mopd_uses_rewards_only_in_ditch_and_releases_teacher():
+    logp = torch.zeros(3, requires_grad=True)
+    clipped = torch.ones(3, requires_grad=True)
+    objective(logp, logp.detach(), torch.ones(3), clipped,
+              torch.tensor([0.,1.,1.]), torch.tensor([0.,0.,1.])).backward()
+    torch.testing.assert_close(logp.grad, torch.tensor([-1.,-1.,0.])/3)
+    torch.testing.assert_close(clipped.grad, torch.tensor([0.,1.,1.])/3)
+
+
+def test_random_heading_reset_is_local_to_ditch_worlds():
+    d = course()
+    d.cfg.update(yaw_range_deg=180, speed=2.)
+    d.active[-1] = False
+    ids = torch.arange(128)
+    env = NS(device="cpu", cfg=NS(seed=742), steadybot_episode_counters=ids * 0,
+             sim=NS(model=NS(geom_pos=torch.zeros(128, 1, 3))),
+             scene=NS(env_origins=torch.zeros(128, 3)), push_schedule=torch.zeros(128, 3))
+    pos, quat = torch.ones(128, 3), torch.ones(128, 4)
+    d.hold.fill_(.25)
+    d.edge_until.fill_(2.)
+    d.spawn(env, ids, pos, quat)
+    assert not d.hold.any() and not d.edge_until.any()
+    assert d.heading.min() < -2.9 and d.heading.max() > 2.9
+    torch.testing.assert_close(2 * torch.atan2(quat[:-1,3], quat[:-1,0]), d.heading[:-1])
+    j = NS(xyz=torch.ones(128,3))
+    d.drive(j, ids, d.heading)
+    x,y = j.xyz[:-1,:2].unbind(1)
+    yaw = d.heading[:-1]
+    torch.testing.assert_close(x*yaw.cos() - y*yaw.sin(), torch.full_like(x, 2.))
+    assert (j.xyz[-1] == 1).all() and (quat[-1] == 1).all() and (pos[-1] == 1).all()
+
+
+def test_mopd_minibatch_pairs_both_domains_with_their_own_memory():
+    from steadybot.training.mjlab_pipeline.ppo_replay import world_batches
+    ids = torch.arange(16).expand(3, -1)
+    storage = NS(num_envs=16, observations=ids, actions=ids, values=ids, advantages=ids,
+                 returns=ids, actions_log_prob=ids, distribution_params=(ids,), dones=ids)
+    for i, batch in enumerate(world_batches(storage, ids, 4, 2, interleave=True)):
+        expected = ids[:, i % 4::4]
+        assert (batch.actions[0] < 4).sum() == 1
+        assert torch.equal(batch.actions, expected) and torch.equal(batch.context, expected)
+        assert torch.equal(batch.old_distribution_params[0], expected)

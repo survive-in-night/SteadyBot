@@ -4,12 +4,15 @@ import os
 import torch
 
 
-def objective(logp, old_logp, teacher_logp):
+def objective(logp, old_logp, teacher_logp, clipped=None, ditch=None, independent=None):
     with torch.no_grad():
         ratio = (logp - old_logp).exp()
         valid = (ratio >= .5) & (ratio <= 2.) & torch.isfinite(teacher_logp)
         weight = torch.where(valid, ratio * (teacher_logp - logp), 0.)
-    return -(weight * logp).mean()
+    distill = -weight * logp
+    if clipped is None:
+        return distill.mean()
+    return (distill * (1 - independent) + clipped * ditch).mean()
 
 
 class Teachers:

@@ -611,6 +611,8 @@ class Jump:
         else:
             self.task[ids], self.commanded[ids] = self.draw(sample)
         self.xyz[ids] = self.commanded[ids]
+        if hasattr(self, "ditch"):
+            self.ditch.drive(self, ids, self.ditch.heading[ids])
 
     def refresh_z(self):
         slot = (self.ticks // self.interval).clamp_max(self.samples.size(1) - 1)
@@ -699,7 +701,7 @@ class Jump:
             if self.mix is not None:
                 self.mix.commands(self, env, d, changed)
         if hasattr(self, "ditch"):
-            self.ditch.command(self, d.root_link_pos_w[:, 0] - env.scene.env_origins[:, 0])
+            self.ditch.command(self, d.root_link_pos_w[:, 0] - env.scene.env_origins[:, 0], d.heading_w)
         self.slot_age += dt
         self.trial_age += dt
         z = self.xyz[:, 2]

@@ -1024,7 +1024,14 @@ class ViserLiveViewer:
             active, width, cue, rate, mixed, *flight = frame["ditch"][selected]
             training_label = "MOPD" if mixed else "Ditch"
             if active:
-                state_notice += f"Ditch {width*100:.0f} cm · Jump cue {bool(cue)}<br>"
+                state_notice += f"Ditch {width*100:.0f} cm · Jump cue issued {bool(cue)}<br>"
+                if "ditch_stop" in frame:
+                    crossed, edge, held, required, speed, yaw = frame["ditch_stop"][selected]
+                    ditch_phase = "Brake" if crossed else ("Edge recovery" if edge > 0 else "Cross")
+                    state_notice += (
+                        f"{ditch_phase} · Edge time left {0 if crossed else edge:.2f} s · Hold {held:.2f}/{required:.2f} s<br>"
+                        f"XY {speed:.2f} m/s · Yaw {yaw:+.2f} rad/s<br>"
+                    )
                 if flight and not mixed:
                     lead, help_used, vx, vz, clearance, rise = flight
                     state_notice += (
@@ -1033,7 +1040,7 @@ class ViserLiveViewer:
                         f"Wheel clearance {clearance*100:.1f} cm · COM rise after lift {rise*100:.1f} cm<br>"
                     )
                 if rate >= 0:
-                    state_notice += f"Solo crossings {rate:.1%}<br>"
+                    state_notice += f"Solo success {rate:.1%}<br>"
         self.stats.content = (
             state_notice
             +
@@ -1241,7 +1248,7 @@ class ViserLiveViewer:
                                   f"{', '.join(blockers) or 'Held'}</p>")
                 if guide[17]>=0 and "ditch" not in frame:
                     signals+=f"<p>Lift {guide[17]:.1%} | Stable {guide[18]:.1%} | Accurate {guide[19]:.1%}</p>"
-            outcome = (f"All ditch crossings {j[16]:.1%}" if "ditch" in frame
+            outcome = (f"Ditch success {j[16]:.1%}" if "ditch" in frame
                        else f"Successful jumps {j[16]:.1%} | Falls {j[17]:.1%}")
             signals += (f"<p>XYZ ({j[0]:+.2f}, {j[1]:+.2f}, {j[2]:.2f}) | XY {j[3]:.2f}<br>"
                         f"{phase} | Base {j[4]:.3f} / {j[5]:.3f} m<br>"

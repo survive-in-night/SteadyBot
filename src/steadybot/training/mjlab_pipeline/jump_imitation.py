@@ -187,6 +187,10 @@ class Imitation:
 
     @torch.no_grad()
     def before_step(self, step, obs):
+        if self.mopd is not None:
+            d = self.env.jump.ditch
+            self.targets[step, :, 1].copy_(d.active)
+            self.targets[step, :, 2].copy_(d.active & (d.crossed | (d.bearing > .35)))
         if self.teacher is None:
             self.targets[step,:,9:].zero_()
             if self.guide.wheels is not None:

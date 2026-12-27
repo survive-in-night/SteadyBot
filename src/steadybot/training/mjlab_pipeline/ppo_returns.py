@@ -283,8 +283,9 @@ class SteadyBotPPO(PPO):
                     tuple(p[keep] for p in self.actor.output_distribution_params)).mean()
         ratio = (log_prob - b.old_actions_log_prob[..., 0][keep]).exp()
         clip = ((ratio.detach() - 1).abs() > self.clip_param).float().mean()
-        surrogate = torch.maximum(-advantage * ratio, -advantage * ratio.clamp(
-            1 - self.clip_param, 1 + self.clip_param)).mean()
+        policy_terms = torch.maximum(-advantage * ratio, -advantage * ratio.clamp(
+            1 - self.clip_param, 1 + self.clip_param))
+        surrogate = policy_terms.mean()
         error = (values - targets).square()
         if self.use_clipped_value_loss:
             clipped = old_values + (values - old_values).clamp(-self.clip_param, self.clip_param)
@@ -293,7 +294,11 @@ class SteadyBotPPO(PPO):
         loss = surrogate + self.value_loss_coef * value_loss - self.entropy_coef * entropy
         if getattr(self.imitation, "mopd", None) is not None:
             from .mopd import objective
-            surrogate = objective(log_prob, b.old_actions_log_prob[..., 0][keep], b.demo[..., 0][keep])
+            # The frozen ditch teacher never had to turn or stop. On these
+            # steps train only from returns. Keep pure MOPD for legacy skills.
+            demo = b.demo[keep]
+            surrogate = objective(log_prob, b.old_actions_log_prob[..., 0][keep],
+                                  demo[..., 0], policy_terms, demo[..., 1], demo[..., 2])
             loss = surrogate + self.value_loss_coef * value_loss
             aux = self.imitation.weights.new_zeros(6)
         elif self.imitation is not None:
@@ -339,15 +344,16 @@ class SteadyBotPPO(PPO):
         kl_batches = 0
         initial_context = self.initial_context if getattr(self, "replay_initial_context", False) else None
         packed = getattr(self, "world_replay", False) and st.num_envs % self.num_mini_batches == 0
+        from .ppo_replay import world_batches, world_slice
+        interleave = packed and getattr(self.imitation, "mopd", None) is not None
         if packed:
-            from .ppo_replay import world_batches
             if self.replay_graph is not None:
                 self.replay_graph.refresh_buffers(self)
             if initial_context is None:
                 initial_context = (self.actor.empty_state(st.actions,st.num_envs) if hasattr(self.actor,"empty_state") else st.actions.new_zeros(32, st.num_envs, self.actor.width + 1))
             context_at_start = initial_context
             def generator(batches, epochs):
-                return world_batches(st, context_at_start, batches, epochs)
+                return world_batches(st, context_at_start, batches, epochs, interleave)
             initial_context = None
         if initial_context is not None:
             # rsl_rl packs trajectories in world-major, then time-major order.
@@ -358,7 +364,8 @@ class SteadyBotPPO(PPO):
         # small bitmap instead of synchronizing for every gradient call.
         finite = torch.isfinite(st.advantages)
         if packed:
-            flags = finite.view(finite.size(0), self.num_mini_batches, -1, finite.size(-1)).all((0, 2)).tolist()
+            layout = (-1, self.num_mini_batches) if interleave else (self.num_mini_batches, -1)
+            flags = finite.view(finite.size(0), *layout, finite.size(-1)).all((0, 1 if interleave else 2)).tolist()
         else:
             all_finite = bool(finite.all())
         def flush_metrics():
@@ -378,14 +385,12 @@ class SteadyBotPPO(PPO):
 
         used_graph = False
         for batch_index, b in enumerate(generator(self.num_mini_batches, self.num_learning_epochs)):
+            width = st.num_envs // self.num_mini_batches
+            rows = world_slice(batch_index % self.num_mini_batches, width, self.num_mini_batches, interleave)
             if self.imitation is not None:
-                width=st.num_envs // self.num_mini_batches
-                start=batch_index % self.num_mini_batches * width
-                b.demo=self.imitation.targets[:,start:start+width]
+                b.demo = self.imitation.targets[:, rows]
             if self.velocity is not None and self.velocity.enabled:
-                width=st.num_envs // self.num_mini_batches
-                start=batch_index % self.num_mini_batches * width
-                b.body_velocity=self.velocity.target[:,start:start+width]
+                b.body_velocity = self.velocity.target[:, rows]
             epoch = batch_index // self.num_mini_batches
             if initial_context is not None:
                 batch_worlds = st.num_envs // self.num_mini_batches

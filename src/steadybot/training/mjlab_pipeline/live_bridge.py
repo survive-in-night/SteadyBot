@@ -603,6 +603,12 @@ class LiveTrainingBridge:
                         jump.held[:,None],pose.checks,pose.level[:,None]+1),1)[ids]
             if hasattr(jump, "ditch"):
                 course = jump.ditch
+                if "stop" in course.cfg:
+                    fields["ditch_stop"] = torch.stack((
+                        course.crossed[ids].float(), (course.edge_until[ids] - jump.age[ids]).clamp_min(0),
+                        course.hold[ids], torch.full_like(course.width[ids], course.cfg["stop"]["hold_s"]),
+                        jump.xy_speed[ids], jump.yaw_rate[ids],
+                    ), 1)
                 fields["ditch"] = torch.stack((
                     course.active[ids].float(), course.width[ids], course.triggered[ids].float(),
                     torch.full_like(course.width[ids], course.rate),

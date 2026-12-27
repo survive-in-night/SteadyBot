@@ -5,11 +5,19 @@ from types import SimpleNamespace
 import torch
 
 
-def world_batches(storage, context, batches, epochs):
+def world_slice(index, width, batches, interleave):
+    # Both teachers and some Jump Mix tasks occupy contiguous world ranges.
+    # A strided view mixes them without breaking any time sequence.
+    if interleave:
+        return slice(index, None, batches)
+    return slice(index * width, (index + 1) * width)
+
+
+def world_batches(storage, context, batches, epochs, interleave=False):
     width = storage.num_envs // batches
     for _ in range(epochs):
-        for start in range(0, storage.num_envs, width):
-            worlds = slice(start, start + width)
+        for index in range(batches):
+            worlds = world_slice(index, width, batches, interleave)
             yield SimpleNamespace(
                 observations=storage.observations[:, worlds],
                 actions=storage.actions[:, worlds],

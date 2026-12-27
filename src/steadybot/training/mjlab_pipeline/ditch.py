@@ -1,4 +1,5 @@
 """Ditch crossing, with a training-only external jump cue and paired solo gates."""
+import math
 import torch
 from .world_rng import uniform_batch
 
@@ -44,6 +45,12 @@ class Ditch:
         self.launched = self.width.bool()
         self.crossed = self.width.bool()
         self.best = self.width.clone()
+        self.edge_until = self.width.clone()
+        self.settled = self.width.bool()
+        self.hold = self.width.clone()
+        self.heading = self.width.clone()
+        self.bearing = self.width.clone()
+        self.last_speed = self.width.clone()
         self.rate = -1.
         self.cue = self.width.clone()
         self.lift_com = self.width.clone()
@@ -82,7 +89,14 @@ class Ditch:
         positions[:, 0] -= distance
         positions[:, 2] += DECK
         orientations.zero_()
-        orientations[:, 0] = 1.
+        yaw = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 9764, -1., 1.)
+        yaw *= math.radians(self.cfg.get("yaw_range_deg", 0.))
+        orientations[:, 0] = (yaw / 2).cos()
+        orientations[:, 3] = (yaw / 2).sin()
+        self.heading[ids] = yaw
+        self.bearing[ids] = yaw.abs()
+        self.edge_until[ids] = self.hold[ids] = self.last_speed[ids] = 0.
+        self.settled[ids] = False
         positions.copy_(torch.where(active[:, None], positions, old))
         orientations.copy_(torch.where(active[:, None], orientations, rotation))
         env.push_schedule[ids, 0] = torch.where(active, -1., env.push_schedule[ids, 0])
@@ -109,7 +123,15 @@ class Ditch:
         guide.demo[:, :4].copy_(legs)
         guide.demo[:, 5].copy_(-self.help_used)
 
-    def command(self, j, x):
+    def drive(self, j, ids, heading):
+        # The far bank is always east. Rotate the command, not the course.
+        direction = torch.stack((heading.cos(), -heading.sin()), 1)
+        speed = self.cfg["speed"] * (~self.crossed[ids]).float()
+        j.xyz[ids, :2] = torch.where(self.active[ids, None], direction * speed[:, None], j.xyz[ids, :2])
+
+    def command(self, j, x, heading=None):
+        if heading is not None:
+            self.drive(j, slice(None), heading)
         cue = torch.full_like(self.cue, self.cfg["cue_m"])
         if "cue_lookahead_s" in self.cfg:
             # At 2 m/s a 320 ms preload uses 64 cm of approach.
@@ -125,7 +147,35 @@ class Ditch:
             cue += self.guided * self.help_scale * self.assist.get("extra_lead_m", 0.)
         self.cue.copy_(torch.where(self.triggered, self.cue, cue))
         self.triggered |= x >= -self.cue
-        j.xyz[:, 2] = torch.where(self.active, torch.where(self.triggered, 1., .2), j.xyz[:, 2])
+        j.xyz[:, 2] = torch.where(self.active, torch.where(self.triggered & ~self.crossed, 1., .2), j.xyz[:, 2])
+
+    def stop_reward(self, j, env, landed, safe):
+        cfg = self.cfg["stop"]
+        dt = env.step_dt
+        self.settled |= landed & self.crossed
+        # The moving-jump task pays for travel. Replace that component once
+        # both wheels have crossed so that running on cannot beat braking.
+        j.terms["travel"].masked_fill_(self.active & self.crossed, 0.)
+        contact = j.left & j.right
+        braking = self.active & self.crossed & safe & contact
+        quiet = (braking & self.settled & (j.xy_speed <= cfg["speed"])
+                 & (j.yaw_rate.abs() <= cfg["yaw_rate"]) & (j.vz.abs() < .18)
+                 & (j.tilt_cosine > .94))
+        old = self.hold.clone()
+        self.hold.copy_(torch.where(quiet, old + dt, 0.))
+        yaw = env.scene["robot"].data.heading_w
+        angle = torch.atan2(yaw.sin(), yaw.cos()).abs()
+        turning = self.active & ~self.triggered & contact
+        # Signed differences cancel repeated turning and braking cycles.
+        turn = turning * (self.bearing - angle) * cfg["turn_weight"]
+        self.bearing.copy_(angle)
+        speed = j.xy_speed + .2 * j.yaw_rate.abs()
+        brake = (self.last_speed - speed) * cfg["brake_weight"]
+        self.last_speed.copy_(speed)
+        hold = (self.hold - old) * cfg["hold_weight"]
+        cost = cfg["motion_cost"] * speed * dt
+        j.terms["travel"] += (turn + braking * (brake - cost) + hold) / dt
+        return quiet & (self.hold >= cfg["hold_s"] - 1e-5)
 
     def step(self, j, env, fall, gap, landed):
         dt = env.step_dt
@@ -134,11 +184,22 @@ class Ditch:
         # Both wheels must leave the near bank before crossing the lip.
         self.launched = torch.where(j.departing, front <= 0, self.launched)
         self.launched &= ~(j.left | j.right) | j.touchdown
-        self.crossed |= j.touchdown & self.launched & (rear >= self.width)
-        failed = (fall | (gap.amin(1) < -.012) | (j.age >= 8.)
-                  | ((front > 0) & ~self.launched & ~self.crossed)
-                  | (j.touchdown & ~self.crossed) | (landed & ~self.crossed))
-        won = landed & self.crossed & (rear >= self.width) & ~failed
+        low = gap.amin(1)
+        edge = self.cfg.get("edge")
+        grace = torch.zeros_like(fall)
+        if edge:
+            near = (rear >= self.width - edge["reach_m"]) & (low >= -edge["drop_m"])
+            start = (near & self.launched & ~self.crossed & ~fall & (self.edge_until == 0)
+                     & (j.touchdown | (low < -.012)))
+            self.edge_until.copy_(torch.where(start, j.age + edge["seconds"], self.edge_until))
+            grace = near & (self.edge_until > 0) & (j.age <= self.edge_until + 1e-5)
+        contact = (j.touchdown & self.launched) | (grace & (j.left | j.right))
+        self.crossed |= contact & (rear >= self.width) & (low >= -.012)
+        missed = ((front > 0) & ~self.launched) | j.touchdown | landed | (self.edge_until > 0)
+        failed = (fall | (j.age >= self.cfg.get("timeout_s", 8.))
+                  | ((low < -.012) & ~grace) | (~self.crossed & ~grace & missed))
+        safe = self.crossed & (rear >= self.width) & ~failed
+        won = self.stop_reward(j, env, landed, safe) if "stop" in self.cfg else landed & safe
         end = won | failed
         progress = torch.minimum(rear, self.width)
         gain = (progress - self.best).clamp(0, .06)
@@ -180,16 +241,16 @@ class Ditch:
                    + w["rise_weight"] * (self.rise / w["rise_m"]).clamp_max(1))
         j.terms["apex"] += (won & self.active) * quality / dt
 
-    def advance(self):
+    def advance(self, *, promote=True):
         window = self.result[:self.probes]
         if (window < 0).any().item():
             return
         self.rate = window.mean().item()
         self.streak = self.streak + 1 if self.rate >= self.cfg["threshold"] else 0
         self.result.fill_(-1.)
-        if self.streak >= self.cfg["windows"] and self.level + 1 < len(self.cfg["widths_m"]):
+        if promote and self.streak >= self.cfg["windows"] and self.level + 1 < len(self.cfg["widths_m"]):
             self.restore(self.level + 1, 0)
-        print(f"[Ditch] solo={self.rate:.1%} next width={self.cfg['widths_m'][self.level]} m", flush=True)
+        print(f"[Ditch] unassisted window={self.rate:.1%} next width={self.cfg['widths_m'][self.level]} m", flush=True)
 
     def restore(self, level, streak):
         self.level, self.streak = level, streak

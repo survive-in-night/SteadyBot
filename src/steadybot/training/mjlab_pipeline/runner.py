@@ -182,10 +182,15 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if self.jump:
                 jump = self._steadybot_training_env.unwrapped.jump
                 if hasattr(jump, "ditch"):
-                    if "mopd" not in self.jump["universal"]:
-                        jump.ditch.advance()
+                    # The saved Jump Mix gate predates distillation. It is not
+                    # an evaluation of the current student's retained skills.
+                    for name in tuple(result):
+                        if name.startswith("solo_"):
+                            del result[name]
+                    jump.ditch.advance(promote="mopd" not in self.jump["universal"])
                     result["ditch_width_m"] = jump.ditch.cfg["widths_m"][jump.ditch.level]
-                    result["ditch_success"] = jump.ditch.rate
+                    if jump.ditch.rate >= 0:
+                        result["ditch_success"] = jump.ditch.rate
                     result["ditch_push_help"] = jump.ditch.help_scale.item()
                     result["ditch_all_crossings"] = (jump.total[0] / jump.total[1].clamp_min(1)).item()
                     count, vx, vz = jump.ditch.takeoff_stats.tolist()
