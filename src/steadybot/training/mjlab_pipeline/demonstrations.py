@@ -29,6 +29,38 @@ class Recorder:
         print("Saved", self.path, ids.unique(return_counts=True), flush=True)
 
 
+@torch.inference_mode()
+def record_recovery(w, policy, env, actor, folder, seed):
+    """Keep only successful first attempts, separately for back and belly."""
+    j = env.jump
+    j.probe_z = .8
+    env.ppo_updates = 3801
+    j.skills.updates = 2000
+    j.guide.off, j.guide.fade = True, 0.
+    j.evaluation = j.get_up_probe = True
+    w.seed(seed)
+    env.steadybot_episode_counters.zero_()
+    obs, _ = w.reset()
+    policy.reset(torch.ones_like(j.task, dtype=torch.bool))
+    if not j.rising[:256].all():
+        raise RuntimeError("Get Up probe worlds missing")
+    rec = Recorder(actor.obs_groups[0], folder / "recovery.pt")
+    alive = torch.ones_like(j.task[:256], dtype=torch.bool)
+    won = torch.zeros_like(alive)
+    for _ in range(round(j.get_up["timeout_s"] / env.step_dt)):
+        action = policy(obs)
+        rec.record(obs[:256], action[:256], j.phase[:256], alive)
+        obs, _, done, _ = w.step(action)
+        ended = done.flatten().bool()
+        policy.reset(ended)
+        won |= alive & j.probe_stood[:256]
+        alive &= ~ended[:256] & ~won
+    if won.any():
+        rec.save(10 + torch.arange(256, device=alive.device) // 128, won)
+    else:
+        print("No successful Get Up demonstrations. Using on-policy teacher only.")
+
+
 def collect(domain, checkpoint, folder, validation=False):
     import mjlab.tasks  # noqa: F401 - register before universal imports mdp
     from . import universal
@@ -44,6 +76,10 @@ def collect(domain, checkpoint, folder, validation=False):
     folder.mkdir(exist_ok=True, parents=True)
 
     def trial(w, policy, env, actor):
+        if domain == "recovery":
+            if validation:
+                raise ValueError("Use probe for independent recovery evaluation")
+            return record_recovery(w, policy, env, actor, folder, seed)
         rec = None if validation else Recorder(actor.obs_groups[0], folder / f"{domain}.pt")
         if not ditch:
             return universal.evaluate(w, policy, env, checkpoint, None, recorder=rec,
@@ -89,12 +125,13 @@ def collect(domain, checkpoint, folder, validation=False):
         (folder / f"{domain}.json").write_text(json.dumps(report))
         print(report, flush=True)
 
-    jump_eval.evaluate(checkpoint, scenario=scenario, terrain_trials=ditch, callback=trial, seed=seed)
+    jump_eval.evaluate(checkpoint, scenario=scenario, terrain_trials=ditch,
+                       jump_probe=domain == "recovery", callback=trial, seed=seed)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("domain", choices=["mix", "ditch", "stop", "probe"])
+    parser.add_argument("domain", choices=["mix", "ditch", "stop", "probe", "recovery"])
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--validation", action="store_true")

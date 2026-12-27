@@ -8,10 +8,17 @@ import torch
 
 
 class Sequences:
-    def __init__(self, folder, seed=42, validation=False, priority=None):
+    def __init__(self, folder, seed=42, validation=False, priority=None, *,
+                 ditch_fraction=.25, focus_takeoff=False):
         self.rng = random.Random(seed)
+        if not 0 < ditch_fraction < 1:
+            raise ValueError("BC replay needs both domains")
+        self.ditch_fraction = ditch_fraction
+        self.focus_takeoff = focus_takeoff
         self.groups = {}
-        for domain in ("mix", "ditch"):
+        for domain in ("mix", "ditch", "recovery"):
+            if domain == "recovery" and not (folder / "recovery.pt").exists():
+                continue
             for skill, row in torch.load(folder / f"{domain}.pt", map_location="cpu", weights_only=True):
                 if row.ndim != 2 or row.shape[1] != 69 or not len(row):
                     raise ValueError("Expected 60 observations, eight actions and one phase")
@@ -26,15 +33,28 @@ class Sequences:
         self.mix = sorted(self.groups.keys() - {9})
         if not self.mix or 9 not in self.groups:
             raise ValueError("Need both Jump Mix and ditch successes")
+        self.coverage = self.mix.copy() if priority else []
         if priority:
             self.mix = [skill for skill in self.mix for _ in range(priority.get(str(skill), 1))]
 
     def batch(self, device, worlds=32, steps=96):
         samples = []
+        ditch = round(worlds * self.ditch_fraction)
+        coverage = self.coverage.copy()
+        self.rng.shuffle(coverage)
         for i in range(worlds):
-            skill = 9 if i % 4 == 0 else self.rng.choice(self.mix)
+            if i < ditch:
+                skill = 9
+            else:
+                skill = coverage.pop() if coverage else self.rng.choice(self.mix)
             row = self.rng.choice(self.groups[skill])
             start = self.rng.randint(0, max(0, len(row) - steps))
+            if self.focus_takeoff and i < ditch // 2:
+                # Retain uniform run-up examples too. Center the other
+                # sequences on the actual push, with context before the cue.
+                push = (row[:, 68] == 2).nonzero()
+                if len(push):
+                    start = min(max(0, int(push[0, 0]) - steps // 2), max(0, len(row) - steps))
             samples.append((row, start))
         # Last-block keys themselves depend on the 16-step local window.
         past = min(528, max(start for _, start in samples))

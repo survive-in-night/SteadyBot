@@ -137,7 +137,7 @@ class Imitation:
             self.mopd = Teachers(algo.actor, env.jump.ditch.count, u["mopd"])
         self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
-            (*algo.storage.actions.shape[:2], 18 if self.mopd is not None else 26 if self.combined else 16)
+            (*algo.storage.actions.shape[:2], 19 if self.mopd is not None else 26 if self.combined else 16)
         )
         self.updates = 0
         self.legs_cfg = env.jump.cfg.get("universal", {}).get("leg_assist")
@@ -191,6 +191,11 @@ class Imitation:
             d = self.env.jump.ditch
             self.targets[step, :, 0].copy_(d.active)
             self.targets[step, :, 1].copy_(d.active & (d.crossed | (d.bearing > .35)))
+            # Capture before auto-reset. Get Up shares task id 0 with Stand.
+            j, cfg = self.env.jump, self.mopd.config
+            weight = torch.where(j.rising, cfg.get("get_up_weight", 1.),
+                                 torch.where(j.task == 7, cfg.get("reach_weight", 1.), 1.))
+            self.targets[step, :, 18].copy_(weight)
             return
         if self.teacher is None:
             self.targets[step,:,9:].zero_()

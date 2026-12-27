@@ -28,6 +28,8 @@ def objective(current, old, demo, clipped, *, trust, ppo_weight):
                  for t, v in zip(teacher, current, strict=True))
     # Bound the influence of states where the teachers strongly disagree.
     distill = torch.log1p(gaussian_kl(current, safe) / current[0].shape[-1])
+    if demo.shape[-1] > 18:
+        distill = distill * demo[..., 18].detach()
     anchor = gaussian_kl(current, old)
     return (distill + trust * anchor + ppo_weight * demo[..., 0].detach() * clipped).mean()
 
@@ -89,7 +91,10 @@ class Teachers:
         self.replay = None
         if folder := os.getenv("STEADYBOT_BC_DATA"):
             from .sequence_bc import Sequences
-            self.replay = Sequences(Path(folder), priority=config.get("replay_priority"))
+            self.replay = Sequences(Path(folder), priority=config.get("replay_priority"),
+                                    ditch_fraction=config.get("replay_ditch_fraction", .25),
+                                    focus_takeoff=config.get("replay_takeoff", False))
+            print("[MOPD] BC training episodes:", {k: len(v) for k, v in self.replay.groups.items()}, flush=True)
         self.policies = []
         for domain, rows in (("DITCH", slice(None, split)), ("MIX", slice(split, None))):
             checkpoint = os.environ["STEADYBOT_TEACHER_" + domain]
@@ -114,6 +119,73 @@ class Teachers:
     def reset(self, done):
         for rows, model in self.policies:
             model.reset(done[rows])
+
+
+class StepGuard:
+    """Validate Adam's proposal on the same worlds, including the last step."""
+
+    def __init__(self, actor, limit, patience):
+        self.quantized = [m.weight for m in actor.modules() if getattr(m, "quantized", False)]
+        self.limit, self.patience = limit, patience
+        self.rejected = self.consecutive = self.projected = 0
+        self.raw_peak = self.accepted_peak = 0.
+
+    def reject(self):
+        self.rejected += 1
+        self.consecutive += 1
+        return False
+
+    @property
+    def stopped(self):
+        return self.consecutive >= self.patience
+
+    @torch.no_grad()
+    def apply(self, window, measure):
+        # Snapshot only affected parameters and their Adam state. Never replace
+        # parameter or gradient storage referenced by the CUDA graphs.
+        opt = window.optimizer
+        params = list(window.sums)
+        tensors = list(params)
+        fresh = []
+        for p in params:
+            if not opt.state.get(p):
+                fresh.append(p)
+            else:
+                tensors.extend(v for v in opt.state[p].values() if torch.is_tensor(v))
+        backup = [v.detach().clone() for v in tensors]
+        previous = dict(zip(params, backup[:len(params)], strict=True))
+        accepted = False
+        try:
+            window.apply()
+            peak = measure()
+            self.raw_peak = max(self.raw_peak, peak)
+            if math.isfinite(peak) and peak > self.limit and self.quantized:
+                # A tiny FP32 change can flip a code, including when a channel
+                # scale changes. Keep only the offending proposal's flipped
+                # entries inside their old bins, preserving all other deltas.
+                for weight in self.quantized:
+                    if weight not in previous:
+                        continue
+                    old = previous[weight]
+                    code = (old / (old.abs().amax(1, True).clamp_min(1e-7) / 127)).round()
+                    scale = weight.abs().amax(1, True).clamp_min(1e-7) / 127
+                    changed = (weight / scale).round() != code
+                    bounded = weight.clamp((code - .499) * scale, (code + .499) * scale)
+                    weight.copy_(torch.where(changed, bounded, weight))
+                peak = measure()
+                if peak <= self.limit:
+                    self.projected += 1
+            if not math.isfinite(peak) or peak > self.limit:
+                return self.reject()
+            self.accepted_peak = max(self.accepted_peak, peak)
+            self.consecutive = 0
+            accepted = True
+            return True
+        finally:
+            if not accepted:
+                torch._foreach_copy_(tensors, backup)
+                for p in fresh:
+                    opt.state.pop(p, None)
 
 
 class GradientWindow:

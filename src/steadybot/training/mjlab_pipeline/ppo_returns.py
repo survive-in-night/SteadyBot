@@ -395,8 +395,11 @@ class SteadyBotPPO(PPO):
 
         mopd = getattr(self.imitation, "mopd", None)
         if mopd is not None:
-            from .mopd import GradientWindow, adapt_scale, domain_means
+            from .mopd import GradientWindow, StepGuard, adapt_scale, domain_means
             window = GradientWindow(self.optimizer)
+            limit = (self.desired_kl * mopd.config["kl_limit_factor"]
+                     if self.desired_kl is not None else float("inf"))
+            guard = StepGuard(self.actor, limit, mopd.config.get("kl_patience", 2))
             stats = st.actions.new_zeros(4, dtype=torch.float32)
             peak = 0.
             rehearsals = []
@@ -431,10 +434,12 @@ class SteadyBotPPO(PPO):
                 if not keep[0].numel():
                     continue
             used_graph = packed and clean and self.replay_graph is not None
-            if packed and self.replay_graph is not None:
-                metrics = self.replay_graph.run(self, b, head, None if clean else keep)
-            else:
-                metrics = self._gradients(b, head, keep, packed)
+            def replay():
+                if packed and self.replay_graph is not None:
+                    return self.replay_graph.run(self, b, head, None if clean else keep)
+                return self._gradients(b, head, keep, packed)
+
+            metrics = replay()
             # MOPD checks KL within epochs as well. Graph replay
             # overwrites metrics in place, so save the row before replaying.
             if pending is None:
@@ -461,14 +466,29 @@ class SteadyBotPPO(PPO):
                 stats.add_(recent)
                 worst = float(domain_means(recent).max())
                 peak = max(peak, worst)
-                if self.desired_kl is not None and not worst <= self.desired_kl * mopd.config["kl_limit_factor"]:
-                    stopped = True
-                    break
-                if mopd.replay is not None and count % mopd.config.get("replay_every", 1024) == 0:
-                    rehearsals.append(window.rehearse(
-                        self.actor, mopd.replay, worlds=mopd.config.get("replay_worlds", 8),
-                        weight=mopd.config.get("replay_weight", .2)))
-                window.apply()
+                if not worst <= limit:
+                    window = GradientWindow(self.optimizer)
+                    accepted = guard.reject()
+                else:
+                    if mopd.replay is not None and count % mopd.config.get("replay_every", 1024) == 0:
+                        rehearsals.append(window.rehearse(
+                            self.actor, mopd.replay, worlds=mopd.config.get("replay_worlds", 8),
+                            weight=mopd.config.get("replay_weight", .2)))
+
+                    # Check the final strided mini-batch from both domains after
+                    # Adam. Replayed gradients are never added to the window.
+                    def check_candidate():
+                        with torch.enable_grad():
+                            return float(domain_means(replay()[-4:]).max())
+
+                    accepted = guard.apply(window, check_candidate)
+                if not accepted:
+                    if guard.stopped:
+                        stopped = True
+                        break
+                    if completed_batches == self.num_mini_batches:
+                        flush_metrics()
+                    continue
             else:
                 self.optimizer.step()
             count += 1
@@ -477,7 +497,7 @@ class SteadyBotPPO(PPO):
                 steps_by_head[key] = steps_by_head.get(key, 0) + 1
             if completed_batches == self.num_mini_batches:
                 epoch_kl = flush_metrics()
-                if staged and epoch_kl / self.num_mini_batches > .02:
+                if mopd is None and staged and epoch_kl / self.num_mini_batches > .02:
                     break
         if completed_batches:
             flush_metrics()
@@ -488,7 +508,10 @@ class SteadyBotPPO(PPO):
         st.clear()
         if first_kl is not None:
             mix_kl, ditch_kl = domain_means(stats).tolist()
+            peak = max(peak, guard.accepted_peak)
             steps_by_head.update(mix_kl=mix_kl, ditch_kl=ditch_kl, peak_domain_kl=peak,
+                                 proposal_kl=guard.raw_peak, accepted_kl=guard.accepted_peak,
+                                 projected_steps=guard.projected, rejected_steps=guard.rejected,
                                  bc_rehearsals=len(rehearsals), lr_scale=mopd.lr_scale,
                                  applied_lr=self.learning_rate)
             if rehearsals:

@@ -43,10 +43,15 @@
         "lr_scale_max": 1.25,
         "lr_down": 0.8,
         "lr_up": 1.1,
-        "replay_weight": 0.5,
-        "replay_worlds": 16,
-        "replay_every": 4,
-        "replay_priority": {"1": 2, "7": 3},
+        "replay_weight": 0.65,
+        "replay_worlds": 20,
+        "replay_every": 2,
+        "replay_ditch_fraction": 0.4,
+        "replay_takeoff": true,
+        "replay_priority": {"0": 2, "1": 2, "3": 2, "7": 5, "10": 2, "11": 2},
+        "get_up_weight": 2.0,
+        "reach_weight": 1.5,
+        "kl_patience": 2,
         "kl_limit_factor": 1.5
       }
     }

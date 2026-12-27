@@ -719,3 +719,42 @@ manual control bypass the correction. Wheel imitation includes a separate
 mean squared error on assisted jump samples after the motor dead band,
 weighted by jump assistance and the wheel loss coefficient. It does not
 train the steering difference. The uphill fade schedule remains independent.
+
+### MOPD after behavior cloning
+
+The student drives all worlds. The Jump Mix and ditch teachers label the
+student's observations. The ditch teacher is masked during turns and after
+crossing. Get Up and ReachPoint multiply the legacy teacher term by 2 and
+1.5 respectively. These weights do not change the PPO or trust terms.
+
+Every two optimizer steps the student rehearses 20 expert sequences.
+Eight come from successful crossings, four centered on push-off when
+available. The other twelve cover the available legacy skills before
+weighted sampling. Recovery demonstrations use separate back and belly
+groups and the training seed 1742. Independent evaluations use seed 742.
+
+Each optimizer window aggregates 32 mini-batches. The guard checks the
+window's KL for each domain and replays its last mixed mini-batch after
+Adam. Above 0.012, it retries with changed INT8 codes constrained to their
+previous bins. If the retry fails, it restores parameters and Adam state.
+Two consecutive rejected windows end the update. The post-step check is a
+sample and cannot guarantee a KL bound on every trajectory.
+
+Compare `proposal_kl` with `accepted_kl` and inspect `projected_steps`,
+`rejected_steps`, `optimizer_steps` and `mopd_kl_stop`. Use the separate
+solo reports to judge skill retention. The selected checkpoint is listed
+in `best_mopd.json`.
+
+To resume with existing `mix.pt` and `ditch.pt`, set the PowerShell
+variables below to the two expert paths, the demonstration directory and
+the numbered MOPD checkpoint in the experiment directory. Run the first
+command only if recovery examples have not been collected yet.
+
+```powershell
+python -m steadybot.training.mjlab_pipeline.demonstrations recovery $mix $demos
+python -m steadybot.entrypoints.ditch_queue --mix-teacher $mix --ditch-teacher $ditch --prepared $demos --resume-mopd $student
+```
+
+The queue writes a new log directory and keeps the original end of the
+schedule. Resuming from `model_13099.pt` leaves 900 updates through
+`model_13999.pt`.

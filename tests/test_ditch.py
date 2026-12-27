@@ -81,6 +81,8 @@ def test_handoff(monkeypatch, tmp_path):
     mix = experiment / "mix" / "model_10999.pt"
     (tmp_path / "training.json").write_text("{}")
     (tmp_path / "model_12999.pt").write_bytes(b"cloned")
+    for domain in ("mix", "ditch"):
+        (tmp_path / f"{domain}.pt").touch()
     def train(folder, profile, config, count, source):
         if profile == "mopd":
             assert source.parent.parent == experiment
@@ -103,6 +105,12 @@ def test_handoff(monkeypatch, tmp_path):
     calls.clear()
     ditch_queue.continue_training(mix, tmp_path, Path("model_11150.pt"))
     assert calls == [("ditch",1849,"model_11150.pt"),("mopd",1000,"model_12999.pt")]
+    student = experiment / "best" / "model_13099.pt"
+    student.parent.mkdir()
+    student.write_bytes(b"cloned")
+    ditch_queue.distill(mix, experiment / "ditch" / "model_12999.pt", tmp_path,
+                        prepared=True, resume=student)
+    assert calls[-1] == ("mopd", 900, "model_13099.pt")
     assert Path(os.environ["STEADYBOT_TEACHER_MIX"]).name == "model_10999.pt"
 
 
@@ -403,3 +411,72 @@ def test_rehearsal_refreshes_int8_rollout_cache_after_optimizer_step():
         layer.refresh_int8()
     assert buffers == (layer.cached_weight.data_ptr(), layer.cached_scale.data_ptr())
     torch.testing.assert_close(layer.cached_scale, 2 * old)
+
+def test_guard_projects_int8_flip_without_losing_other_updates():
+    from steadybot.training.mjlab_pipeline.mopd import GradientWindow, StepGuard
+    layer = torch.nn.Linear(3, 1, bias=False)
+    layer.quantized = True
+    p = layer.weight
+    p.data.copy_(torch.tensor([[127., .4999, .1]]))
+    opt = torch.optim.SGD(layer.parameters(), lr=.01)
+    guard = StepGuard(layer, .012, 2)
+    window = GradientWindow(opt)
+    p.grad = torch.tensor([[0., -1., -1.]])
+    window.add()
+    assert guard.apply(window, lambda: float(p[0, 1].round()) * .028)
+    assert guard.raw_peak == pytest.approx(.028)
+    assert guard.projected == 1 and not guard.rejected
+    assert p[0, 1].item() < .5
+    assert p[0, 2].item() == pytest.approx(.11)
+
+
+def test_guard_rolls_back_adam_and_recovers_after_one_bad_window():
+    from steadybot.training.mjlab_pipeline.mopd import GradientWindow, StepGuard
+    layer = torch.nn.Linear(1, 1, bias=False)
+    p = layer.weight
+    opt = torch.optim.Adam(layer.parameters(), lr=.01)
+    guard = StepGuard(layer, .012, 2)
+    window = GradientWindow(opt)
+    def step(kl):
+        p.grad = torch.ones_like(p)
+        window.add()
+        return guard.apply(window, lambda: kl)
+    before = p.detach().clone()
+    assert not step(float("nan")) and not guard.stopped
+    assert not opt.state and torch.equal(p, before)
+    assert step(.002)
+    before = p.detach().clone()
+    saved = {k: v.clone() for k, v in opt.state[p].items()}
+    assert not step(.013) and not guard.stopped
+    assert torch.equal(before, p)
+    assert all(torch.equal(value, opt.state[p][key]) for key, value in saved.items())
+    assert not step(.020) and guard.stopped
+
+
+def test_replay_preserves_all_skills_and_takeoff(tmp_path):
+    from steadybot.training.mjlab_pipeline.sequence_bc import Sequences
+    for name, ids in (("mix", [0, 1, 3, 4, 5, 7]), ("ditch", [9]), ("recovery", [10, 11])):
+        rows = []
+        for skill in ids:
+            row = torch.zeros(350, 69)
+            row[:, 0] = skill
+            row[202, 68] = 2
+            rows.append((skill, row))
+        torch.save(rows, tmp_path / f"{name}.pt")
+    replay = Sequences(tmp_path, priority={"7": 5}, ditch_fraction=.4, focus_takeoff=True)
+    data, past = replay.batch("cpu", worlds=20)
+    assert (data[past, :, 0] == 9).sum() == 8
+    assert (data[past+48, :4, 68] == 2).all()
+    assert set(data[past, 8:, 0].tolist()) == {0, 1, 3, 4, 5, 7, 10, 11}
+
+
+def test_mopd_priority_scales_only_valid_teacher_gradient():
+    means = torch.ones(3, 8, requires_grad=True)
+    demo = torch.zeros(3, 19)
+    demo[:, 10:18] = 1.
+    demo[:, 18] = torch.tensor([1., 2., 2.])
+    demo[2, 1] = 1
+    dist = (means, torch.ones_like(means))
+    objective(dist, dist, demo, torch.zeros(3), trust=1., ppo_weight=.1).backward()
+    torch.testing.assert_close(means.grad[1], 2 * means.grad[0])
+    assert not means.grad[2].any()

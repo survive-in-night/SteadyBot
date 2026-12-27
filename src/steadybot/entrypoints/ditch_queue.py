@@ -72,7 +72,7 @@ def prepare_student(source, ditch, folder):
     env = dict(os.environ, PYTHONUTF8="1", STEADYBOT_TRANSFORMER_CACHE="graph",
                STEADYBOT_PHYSICS_PROFILE="optimized", OMP_NUM_THREADS="2")
     prefix = [sys.executable, "-u", "-m"]
-    for domain, teacher in (("ditch", ditch), ("mix", source)):
+    for domain, teacher in (("ditch", ditch), ("mix", source), ("recovery", source)):
         with (folder / f"{domain}_expert.log").open("w") as out:
             subprocess.run([*prefix, "steadybot.training.mjlab_pipeline.demonstrations",
                             domain, str(teacher), str(folder)], env=env, check=True,
@@ -81,16 +81,20 @@ def prepare_student(source, ditch, folder):
                     str(folder)], env=env, check=True)
 
 
-def distill(source, ditch, folder, *, prepared=False):
+def distill(source, ditch, folder, *, prepared=False, resume=None):
     mopd, updates = stage("mopd")
-    if not prepared:
+    if not prepared and resume is None:
         prepare_student(source, ditch, folder)
-    student = folder / f"model_{mopd - 1}.pt"
+    student = resume or folder / f"model_{mopd - 1}.pt"
+    step = int(student.stem.removeprefix("model_"))
+    end = mopd + updates - 1
+    if resume is not None and not mopd <= step < end:
+        raise ValueError("Expected an unfinished MOPD checkpoint")
     if student.resolve() in (source.resolve(), ditch.resolve()):
         raise ValueError("Keep the student in a separate directory from the teachers")
-    if prepared and not all((folder / f"{domain}.pt").is_file() for domain in ("mix", "ditch")):
+    if not all((folder / f"{domain}.pt").is_file() for domain in ("mix", "ditch")):
         raise ValueError("Missing BC demonstrations")
-    queue.check_checkpoint(student, mopd - 1)
+    queue.check_checkpoint(student, step)
     # train --resume only accepts a direct child run of the experiment root.
     experiment = source.resolve().parent.parent
     if student.resolve().parent.parent != experiment:
@@ -100,8 +104,10 @@ def distill(source, ditch, folder, *, prepared=False):
     os.environ["STEADYBOT_BC_DATA"] = str(folder.resolve())
     os.environ["STEADYBOT_TEACHER_MIX"] = str(source.resolve())
     os.environ["STEADYBOT_TEACHER_DITCH"] = str(ditch.resolve())
-    final = queue.train(folder, "mopd", "mopd_training.json", updates, student)
-    queue.check_checkpoint(final / f"model_{mopd + updates - 1}.pt", mopd + updates - 1)
+    output = Path(tempfile.mkdtemp(prefix="resume_", dir=folder)) if resume else folder
+    print(f"MOPD logs: {output}", flush=True)
+    final = queue.train(output, "mopd", "mopd_training.json", end - step, student)
+    queue.check_checkpoint(final / f"model_{end}.pt", end)
 
 
 if __name__ == "__main__":
@@ -109,11 +115,14 @@ if __name__ == "__main__":
     parser.add_argument("queue", type=Path, nargs="?")
     parser.add_argument("pid", type=int, nargs="?")
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--resume-mopd", type=Path, help="Resume a numbered MOPD checkpoint with --prepared demos")
     parser.add_argument("--mix-teacher", type=Path)
     parser.add_argument("--ditch-teacher", type=Path)
     parser.add_argument("--prepared", type=Path, help="Reuse a finished BC directory")
     parser.add_argument("--wait-free-mib", type=int, default=0)
     args = parser.parse_args()
+    if args.resume_mopd and not args.prepared:
+        parser.error("--resume-mopd requires --prepared")
     if args.prepared and not args.ditch_teacher:
         parser.error("--prepared requires both teacher paths")
     if args.ditch_teacher:
@@ -123,7 +132,8 @@ if __name__ == "__main__":
         queue.check_checkpoint(args.ditch_teacher, stage("mopd")[0] - 1)
         folder = args.prepared or Path(tempfile.mkdtemp(prefix="two_stage_", dir="logs"))
         print(f"Output: {folder}", flush=True)
-        distill(args.mix_teacher, args.ditch_teacher, folder, prepared=bool(args.prepared))
+        distill(args.mix_teacher, args.ditch_teacher, folder, prepared=bool(args.prepared),
+                resume=args.resume_mopd)
         sys.exit(0)
     if args.resume is not None:
         if not args.mix_teacher or args.queue or args.pid:
