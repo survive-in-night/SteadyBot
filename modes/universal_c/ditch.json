@@ -9,14 +9,19 @@
           0.15,
           0.2,
           0.25,
-          0.3
+          0.3,
+          0.35,
+          0.4,
+          0.45
         ],
-        "approach_m": [1.65, 1.95, 2.25, 2.55, 2.85, 3.15],
+        "approach_m": [1.65, 1.95, 2.25, 2.55, 2.85, 3.15, 3.45, 3.75, 4.05],
+        "replay_fraction": 0.20,
         "threshold": 0.8,
         "windows": 3,
         "speed": 2.0,
         "cue_m": 0.38,
         "cue_speed_ref": 1.0,
+        "cue_accel_limit_m": 0.05,
         "cue_lookahead_s": 0.32,
         "assist": {"knee": 0.16, "hip": -0.256, "extra_lead_m": 0.005, "fade_from": 11450, "off": 12500},
         "flight": {

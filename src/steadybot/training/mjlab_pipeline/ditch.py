@@ -28,6 +28,17 @@ class Ditch:
         self.distance = self.width.new_tensor(cfg["approach_m"][0])
         self.result = torch.full_like(self.width, -1.)
         self.probes = min(128, self.count)
+        self.widths = self.width.new_tensor(cfg["widths_m"])
+        self.approaches = self.width.new_tensor(cfg["approach_m"])
+        if self.widths.shape != self.approaches.shape:
+            raise ValueError("Each ditch width needs a matching approach distance")
+        # Reserve the progression sample and compensate in the remaining worlds.
+        eligible = self.count - self.probes
+        self.replay_probability = min(1., cfg.get("replay_fraction", 0.) * self.count / eligible) if eligible else 0.
+        self.current_level = torch.zeros((), dtype=torch.long, device=env.device)
+        self.prev_speed = self.width.clone()
+        self.acceleration = self.width.clone()
+        self.dt = getattr(env, "step_dt", .02)
         self.far_id = env.sim.mj_model.geom("task_objects/dsl_far_floor").id
         self.triggered = self.width.bool()
         self.launched = self.width.bool()
@@ -49,16 +60,24 @@ class Ditch:
             self.guided = self.active & (ids >= self.probes) & (ids % 4 != 3)
             self.bias = self.width.new_tensor([self.assist["hip"], self.assist["knee"]] * 2)
 
+    def levels(self, ids, draw):
+        # A device scalar keeps the reset graph valid across promotions.
+        previous = (draw * self.current_level / max(self.replay_probability, 1e-8)).long()
+        replay = (ids >= self.probes) & self.active[ids] & (draw < self.replay_probability)
+        return torch.where(replay, previous.minimum((self.current_level - 1).clamp_min(0)), self.current_level)
+
     def spawn(self, env, ids, positions, orientations):
         rand = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 9762, 0., 1.)
         active = self.active[ids]
-        distance = self.distance + .2 * (rand - .5)
+        draw = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 9763, 0., 1.)
+        levels = self.levels(ids, draw)
+        distance = self.approaches[levels] + .2 * (rand - .5)
         for bank in (self.near_id, self.far_id):
             env.sim.model.geom_pos[ids, bank, 2] = torch.where(active, DECK / 2, -32.)
         old = positions.clone()
         rotation = orientations.clone()
-        self.width[ids] = self.target
-        env.sim.model.geom_pos[ids, self.far_id, 0] = 3. + self.target
+        self.width[ids] = self.widths[levels]
+        env.sim.model.geom_pos[ids, self.far_id, 0] = 3. + self.width[ids]
         positions[:, :2] = env.scene.env_origins[ids, :2]
         positions[:, 0] -= distance
         positions[:, 2] += DECK
@@ -68,6 +87,7 @@ class Ditch:
         orientations.copy_(torch.where(active[:, None], orientations, rotation))
         env.push_schedule[ids, 0] = torch.where(active, -1., env.push_schedule[ids, 0])
         self.triggered[ids] = self.launched[ids] = self.crossed[ids] = False
+        self.prev_speed[ids] = self.acceleration[ids] = 0.
         self.best[ids] = -distance
         for field in (self.rise, self.clearance, self.launch_speed, self.launch_vz, self.lift_com):
             field[ids] = 0.
@@ -90,13 +110,20 @@ class Ditch:
         guide.demo[:, 5].copy_(-self.help_used)
 
     def command(self, j, x):
-        self.cue.fill_(self.cfg["cue_m"])
+        cue = torch.full_like(self.cue, self.cfg["cue_m"])
         if "cue_lookahead_s" in self.cfg:
             # At 2 m/s a 320 ms preload uses 64 cm of approach.
             lead = (j.speed_avg - self.cfg["cue_speed_ref"]) * self.cfg["cue_lookahead_s"]
-            self.cue += lead.clamp(-.05, .42)
+            cue += lead.clamp(-.05, .42)
+            # Smooth changes in the approach speed. Only advance the cue during
+            # acceleration, never delay it because of a brief braking correction.
+            self.acceleration.lerp_((j.speed_avg - self.prev_speed) / self.dt, self.dt / (.1 + self.dt))
+            self.prev_speed.copy_(j.speed_avg)
+            extra = .5 * self.acceleration * self.cfg["cue_lookahead_s"] ** 2
+            cue += extra.clamp(0., self.cfg.get("cue_accel_limit_m", 0.))
         if self.assist:
-            self.cue += self.guided * self.help_scale * self.assist.get("extra_lead_m", 0.)
+            cue += self.guided * self.help_scale * self.assist.get("extra_lead_m", 0.)
+        self.cue.copy_(torch.where(self.triggered, self.cue, cue))
         self.triggered |= x >= -self.cue
         j.xyz[:, 2] = torch.where(self.active, torch.where(self.triggered, 1., .2), j.xyz[:, 2])
 
@@ -166,6 +193,7 @@ class Ditch:
 
     def restore(self, level, streak):
         self.level, self.streak = level, streak
+        self.current_level.fill_(level)
         self.distance.fill_(self.cfg["approach_m"][level])
         self.target.fill_(self.cfg["widths_m"][level])
         self.result.fill_(-1.)

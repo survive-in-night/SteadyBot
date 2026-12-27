@@ -143,6 +143,7 @@ def test_fast_approach_cue_and_latch(mode):
     d.cfg.update(json.loads((modes / f"{mode}.json").read_text())["jump"]["universal"]["ditch"])
     j = NS(xyz=torch.zeros(128,3), speed_avg=torch.ones(128))
     j.speed_avg[1] = 2.
+    d.prev_speed.copy_(j.speed_avg)
     d.command(j, torch.full((128,),-.71))
     assert not d.triggered.any()
     d.command(j, torch.full((128,),-.69))
@@ -152,3 +153,35 @@ def test_fast_approach_cue_and_latch(mode):
     j.speed_avg.zero_()
     d.command(j,torch.full((128,),-.5))
     assert j.xyz[1,2] == 1.
+
+
+@pytest.mark.parametrize("mode", ["ditch", "mopd"])
+def test_replay_and_accelerating_cue(mode):
+    path = Path(__file__).resolve().parents[1] / "modes" / "universal_c" / f"{mode}.json"
+    u = json.loads(path.read_text())["jump"]["universal"]
+    cfg = dict(u["ditch"], fraction=u.get("mopd", {}).get("ditch_fraction", 1.))
+    env = NS(sim=NS(mj_model=NS(geom=lambda name: NS(id=0))), device="cpu", num_envs=16384)
+    d = Ditch(env, cfg)
+    ids = torch.arange(env.num_envs)
+    draw = ((ids - d.probes + .5) / (d.count - d.probes)).clamp(0, 1)
+    assert not d.levels(ids, draw).any()
+    d.restore(5, 0)
+    for level in range(6, 9):
+        for _ in range(3):
+            d.result[:128] = 1.
+            d.advance()
+        assert d.level == level
+    levels = d.levels(ids, draw)
+    assert (levels[:128] == 8).all() and (levels[d.count:] == 8).all()
+    assert abs((levels < 8).sum().item() - .2 * d.count) < 1
+    assert (levels.bincount()[:8] > 0).all()
+    assert d.target.item() == pytest.approx(.45)
+    j = NS(xyz=torch.zeros(env.num_envs,3), speed_avg=torch.full_like(d.width,2.))
+    d.prev_speed.fill_(2.)
+    d.prev_speed[0] = 1.8
+    d.command(j, torch.full_like(d.width, -.73))
+    assert d.triggered[0] and not d.triggered[1]
+    assert d.cue[0].item() == pytest.approx(.75)
+    j.speed_avg.zero_()
+    d.command(j, torch.full_like(d.width, -.73))
+    assert d.triggered[0] and d.cue[0].item() == pytest.approx(.75)
