@@ -8,7 +8,7 @@ import torch
 
 from steadybot.entrypoints import ditch_queue
 from steadybot.training.mjlab_pipeline.ditch import Ditch
-from steadybot.training.mjlab_pipeline.mopd import objective
+from steadybot.training.mjlab_pipeline.mopd import gaussian_kl, objective
 
 
 def course():
@@ -61,12 +61,17 @@ def test_both_wheels_must_clear_and_land():
     assert not j.success[:2].any() and j.success[2:].all()
 
 
-def test_mopd_truncates_and_detaches():
-    logp = torch.tensor([0.,0.,0.,0.],requires_grad=True)
-    teacher = torch.tensor([1.,-1.,2.,3.],requires_grad=True)
-    objective(logp, torch.tensor([0.,0.,-1.,1.]), teacher).backward()
-    torch.testing.assert_close(logp.grad, torch.tensor([-.25,.25,0.,0.]))
-    assert teacher.grad is None
+def test_exact_mopd_kl_and_frozen_reference():
+    student = (torch.randn(7, 8, requires_grad=True), torch.rand(7, 8) + .1)
+    teacher = (torch.randn(7, 8, requires_grad=True), torch.rand(7, 8) + .1)
+    from torch.distributions import Normal, kl_divergence
+    expected = kl_divergence(Normal(*student), Normal(*teacher)).sum(-1)
+    actual = gaussian_kl(student, teacher)
+    torch.testing.assert_close(actual, expected)
+    actual.mean().backward()
+    assert teacher[0].grad is None
+    assert torch.isfinite(student[0].grad).all()
+    assert not gaussian_kl(student, student).any()
 
 
 def test_handoff(monkeypatch, tmp_path):
@@ -225,12 +230,26 @@ def test_edge_grace_and_stop():
 
 
 def test_mopd_uses_rewards_only_in_ditch_and_releases_teacher():
-    logp = torch.zeros(3, requires_grad=True)
-    clipped = torch.ones(3, requires_grad=True)
-    objective(logp, logp.detach(), torch.ones(3), clipped,
-              torch.tensor([0.,1.,1.]), torch.tensor([0.,0.,1.])).backward()
-    torch.testing.assert_close(logp.grad, torch.tensor([-1.,-1.,0.])/3)
-    torch.testing.assert_close(clipped.grad, torch.tensor([0.,1.,1.])/3)
+    mean = torch.zeros(4, 8, requires_grad=True)
+    clipped = torch.ones(4, requires_grad=True)
+    demo = torch.ones(4, 18)
+    demo[:, 0] = torch.tensor([0., 1., 1., 0.])
+    demo[:, 1] = torch.tensor([0., 0., 1., 0.])
+    demo[3, 10:] = float("nan")
+    current = (mean, torch.ones_like(mean))
+    objective(current, current, demo, clipped, trust=1., ppo_weight=.1).backward()
+    assert (mean.grad[:2] < 0).all() and not mean.grad[2:].any()
+    torch.testing.assert_close(clipped.grad, demo[:, 0] * .025)
+
+
+def test_mopd_trust_restores_previous_policy_even_without_teacher():
+    mean = torch.ones(2, 8, requires_grad=True)
+    std = torch.ones_like(mean)
+    demo = torch.ones(2,18)
+    loss = objective((mean, std), (torch.zeros_like(mean), std), demo,
+                     torch.zeros(2), trust=1., ppo_weight=.1)
+    loss.backward()
+    torch.testing.assert_close(mean.grad, torch.full_like(mean, .5))
 
 
 def test_random_heading_reset_is_local_to_ditch_worlds():
@@ -266,3 +285,33 @@ def test_mopd_minibatch_pairs_both_domains_with_their_own_memory():
         assert (batch.actions[0] < 4).sum() == 1
         assert torch.equal(batch.actions, expected) and torch.equal(batch.context, expected)
         assert torch.equal(batch.old_distribution_params[0], expected)
+
+
+def test_mopd_backward_with_inference_rollout_and_cuda_graph_inputs():
+    with torch.inference_mode():
+        old = (torch.zeros(2, 8), torch.full((2, 8), .07))
+        demo = torch.ones(2, 18)
+        demo[:, 1] = 0.
+    current = (torch.randn(2, 8, requires_grad=True), torch.full((2, 8), .08, requires_grad=True))
+    clipped = torch.ones(2, requires_grad=True)
+    objective(current, old, demo, clipped, trust=1., ppo_weight=.1).backward()
+    assert all(torch.isfinite(t.grad).all() for t in (*current, clipped))
+
+
+def test_mopd_averages_reused_grad_buffers_and_clears_window():
+    from steadybot.training.mjlab_pipeline.mopd import GradientWindow
+    param = torch.nn.Parameter(torch.ones(2))
+    opt = torch.optim.SGD([param], lr=.1)
+    window = GradientWindow(opt)
+    param.grad = buf = torch.zeros_like(param)
+    for value in (1., 3.):
+        buf.fill_(value)
+        window.add()
+    assert window.count == 2 and (param == 1).all()
+    window.apply()
+    torch.testing.assert_close(param, torch.full_like(param, .8))
+    assert param.grad is buf and window.count == 0
+    buf.fill_(-1.)
+    window.add()
+    window.apply()
+    torch.testing.assert_close(param, torch.full_like(param, .9))

@@ -32,9 +32,14 @@
       "lr_start_step": 13000,
       "lr_decay_start": 13000,
       "lr_steps": 1000,
+      "lr_floor": 8e-8,
       "mopd": {
         "ditch_fraction": 0.25,
-        "warmup": 30
+        "warmup": 1,
+        "trust": 1.0,
+        "ppo_weight": 0.1,
+        "check_batches": 32,
+        "kl_limit_factor": 1.5
       }
     }
   }

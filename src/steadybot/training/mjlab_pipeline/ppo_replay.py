@@ -13,10 +13,10 @@ def world_slice(index, width, batches, interleave):
     return slice(index * width, (index + 1) * width)
 
 
-def world_batches(storage, context, batches, epochs, interleave=False):
+def world_batches(storage, context, batches, epochs, interleave=False, order=None):
     width = storage.num_envs // batches
     for _ in range(epochs):
-        for index in range(batches):
+        for index in (range(batches) if order is None else order):
             worlds = world_slice(index, width, batches, interleave)
             yield SimpleNamespace(
                 observations=storage.observations[:, worlds],

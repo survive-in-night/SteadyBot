@@ -169,7 +169,7 @@ class SteadyBotPPO(PPO):
         actions = self._compact_act(obs) if compact else super().act(obs)
         tr = self.transition
         if getattr(self.imitation, "mopd", None) is not None:
-            self.imitation.mopd.score(obs, actions, self.imitation.targets[self.storage.step, :, 0])
+            self.imitation.mopd.score(obs, self.imitation.targets[self.storage.step])
         self.input_valid &= finite_rows(actions, tr.values, tr.actions_log_prob, *tr.distribution_params)
         if self.velocity is not None:
             self.velocity.prediction(self.storage.step,self.actor)
@@ -296,9 +296,12 @@ class SteadyBotPPO(PPO):
             from .mopd import objective
             # The frozen ditch teacher never had to turn or stop. On these
             # steps train only from returns. Keep pure MOPD for legacy skills.
-            demo = b.demo[keep]
-            surrogate = objective(log_prob, b.old_actions_log_prob[..., 0][keep],
-                                  demo[..., 0], policy_terms, demo[..., 1], demo[..., 2])
+            cfg = self.imitation.mopd.config
+            surrogate = objective(
+                tuple(p[keep] for p in self.actor.output_distribution_params),
+                tuple(p[keep] for p in b.old_distribution_params),
+                b.demo[keep], policy_terms, trust=cfg["trust"], ppo_weight=cfg["ppo_weight"],
+            )
             loss = surrogate + self.value_loss_coef * value_loss
             aux = self.imitation.weights.new_zeros(6)
         elif self.imitation is not None:
@@ -346,6 +349,8 @@ class SteadyBotPPO(PPO):
         packed = getattr(self, "world_replay", False) and st.num_envs % self.num_mini_batches == 0
         from .ppo_replay import world_batches, world_slice
         interleave = packed and getattr(self.imitation, "mopd", None) is not None
+        # Early stopping must not always favour the same world ranges.
+        order = torch.randperm(self.num_mini_batches, device="cpu").tolist() if interleave else range(self.num_mini_batches)
         if packed:
             if self.replay_graph is not None:
                 self.replay_graph.refresh_buffers(self)
@@ -353,7 +358,7 @@ class SteadyBotPPO(PPO):
                 initial_context = (self.actor.empty_state(st.actions,st.num_envs) if hasattr(self.actor,"empty_state") else st.actions.new_zeros(32, st.num_envs, self.actor.width + 1))
             context_at_start = initial_context
             def generator(batches, epochs):
-                return world_batches(st, context_at_start, batches, epochs, interleave)
+                return world_batches(st, context_at_start, batches, epochs, interleave, order)
             initial_context = None
         if initial_context is not None:
             # rsl_rl packs trajectories in world-major, then time-major order.
@@ -383,10 +388,18 @@ class SteadyBotPPO(PPO):
             completed_batches = 0
             return epoch_kl
 
+        mopd = getattr(self.imitation, "mopd", None)
+        if mopd is not None:
+            from .mopd import GradientWindow
+            window = GradientWindow(self.optimizer)
+        scored = 0
+        first_kl = None
+        stopped = False
         used_graph = False
         for batch_index, b in enumerate(generator(self.num_mini_batches, self.num_learning_epochs)):
             width = st.num_envs // self.num_mini_batches
-            rows = world_slice(batch_index % self.num_mini_batches, width, self.num_mini_batches, interleave)
+            index = order[batch_index % self.num_mini_batches]
+            rows = world_slice(index, width, self.num_mini_batches, interleave)
             if self.imitation is not None:
                 b.demo = self.imitation.targets[:, rows]
             if self.velocity is not None and self.velocity.enabled:
@@ -403,7 +416,7 @@ class SteadyBotPPO(PPO):
                 b.hidden_states = (context, None)
             head = self.pass_heads[epoch] if self.pass_heads is not None else 0
             keep = slice(None)
-            clean = flags[batch_index % self.num_mini_batches][head] if packed else all_finite
+            clean = flags[index][head] if packed else all_finite
             if not clean:
                 # Share the same time/world indices across all loss terms.
                 keep = torch.isfinite(b.advantages[..., head]).nonzero(as_tuple=True)
@@ -414,7 +427,7 @@ class SteadyBotPPO(PPO):
                 metrics = self.replay_graph.run(self, b, head, None if clean else keep)
             else:
                 metrics = self._gradients(b, head, keep, packed)
-            # Fixed LR needs KL only at the epoch boundary. Graph replay
+            # MOPD checks KL within epochs as well. Graph replay
             # overwrites metrics in place, so save the row before replaying.
             if pending is None:
                 pending = metrics.new_empty((self.num_mini_batches, metrics.numel()))
@@ -429,7 +442,20 @@ class SteadyBotPPO(PPO):
                         self.learning_rate = min(getattr(self, "adaptive_lr_ceiling", 5e-5) if staged else 1e-2, self.learning_rate * 1.5)
                 for group in self.optimizer.param_groups:
                     group["lr"] = self.learning_rate
-            self.optimizer.step()
+            scored += 1
+            if mopd is not None:
+                if first_kl is None:
+                    first_kl = float(metrics[0])
+                window.add()
+                if window.count < mopd.config["check_batches"] and completed_batches < self.num_mini_batches:
+                    continue
+                recent = pending[completed_batches-window.count:completed_batches, 0].mean()
+                if self.desired_kl is not None and not float(recent) <= self.desired_kl * mopd.config["kl_limit_factor"]:
+                    stopped = True
+                    break
+                window.apply()
+            else:
+                self.optimizer.step()
             count += 1
             if self.pass_heads is not None:
                 key = "optimizer_steps_" + self.objective_names[head]
@@ -445,9 +471,11 @@ class SteadyBotPPO(PPO):
             # Refresh its std view after Adam so logging sees the current weights.
             self.actor.distribution.update(self.replay_graph.mean)
         st.clear()
-        return {**{key: value / max(1, count) for key, value in totals.items()},
+        if first_kl is not None:
+            steps_by_head.update(mopd_batches=scored, replay_initial_kl=first_kl, mopd_kl_stop=float(stopped))
+        return {**{key: value / max(1, scored) for key, value in totals.items()},
                 "optimizer_steps":count, "policy_kl": kl_sum / max(1, kl_batches),
-                "policy_clip_fraction": clip_sum / max(1, count), **steps_by_head}
+                "policy_clip_fraction": clip_sum / max(1, scored), **steps_by_head}
 
     def compute_returns(self, obs):
         st = self.storage

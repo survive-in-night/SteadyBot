@@ -134,10 +134,10 @@ class Imitation:
         self.mopd = None
         if "mopd" in u:
             from .mopd import Teachers
-            self.mopd = Teachers(algo.actor, env.jump.ditch.count)
+            self.mopd = Teachers(algo.actor, env.jump.ditch.count, u["mopd"])
         self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
-            (*algo.storage.actions.shape[:2], 26 if self.combined else 16)
+            (*algo.storage.actions.shape[:2], 18 if self.mopd is not None else 26 if self.combined else 16)
         )
         self.updates = 0
         self.legs_cfg = env.jump.cfg.get("universal", {}).get("leg_assist")
@@ -189,8 +189,9 @@ class Imitation:
     def before_step(self, step, obs):
         if self.mopd is not None:
             d = self.env.jump.ditch
-            self.targets[step, :, 1].copy_(d.active)
-            self.targets[step, :, 2].copy_(d.active & (d.crossed | (d.bearing > .35)))
+            self.targets[step, :, 0].copy_(d.active)
+            self.targets[step, :, 1].copy_(d.active & (d.crossed | (d.bearing > .35)))
+            return
         if self.teacher is None:
             self.targets[step,:,9:].zero_()
             if self.guide.wheels is not None:
