@@ -1023,6 +1023,14 @@ class ViserLiveViewer:
         if "ditch" in frame:
             active, width, cue, rate, mixed, *flight = frame["ditch"][selected]
             training_label = "MOPD" if mixed else "Ditch"
+            if "joint_course" in frame:
+                count, total, target, yaw_limit, streak, windows = frame["joint_course"]
+                training_label = "Jump Mix + Ditch · PPO + MOPD"
+                state_notice += (
+                    f"Jump Mix {int(total-count):,} · Ditch {int(count):,}<br>"
+                    f"Course {target*100:.0f} cm · ±{yaw_limit:.0f}° · "
+                    f"Passed windows {int(streak)}/{int(windows)}<br>"
+                )
             if active:
                 state_notice += f"Ditch {width*100:.0f} cm · Jump cue issued {bool(cue)}<br>"
                 if "ditch_stop" in frame:
@@ -1032,7 +1040,7 @@ class ViserLiveViewer:
                         f"{ditch_phase} · Edge time left {0 if crossed else edge:.2f} s · Hold {held:.2f}/{required:.2f} s<br>"
                         f"XY {speed:.2f} m/s · Yaw {yaw:+.2f} rad/s<br>"
                     )
-                if flight and not mixed:
+                if flight:
                     lead, help_used, vx, vz, clearance, rise = flight
                     state_notice += (
                         f"Cue {lead*100:.1f} cm · Push help {help_used:.0%}<br>"

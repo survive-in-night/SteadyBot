@@ -18,7 +18,7 @@ def gaussian_kl(source, reference):
                  + torch.expm1(log_var_ratio) - log_var_ratio).sum(-1)
 
 
-def objective(current, old, demo, clipped, *, trust, ppo_weight):
+def objective(current, old, demo, clipped, *, trust, ppo_weight, legacy_ppo_weight=0.):
     """Use the exact action expectation on the states visited by the student."""
     teacher = (demo[..., 2:10], demo[..., 10:18])
     valid = (torch.isfinite(demo[..., 2:18]).all(-1)
@@ -31,7 +31,8 @@ def objective(current, old, demo, clipped, *, trust, ppo_weight):
     if demo.shape[-1] > 18:
         distill = distill * demo[..., 18].detach()
     anchor = gaussian_kl(current, old)
-    return (distill + trust * anchor + ppo_weight * demo[..., 0].detach() * clipped).mean()
+    weight = torch.where(demo[..., 0].bool(), ppo_weight, legacy_ppo_weight)
+    return (distill + trust * anchor + weight * clipped).mean()
 
 
 def domain_stats(kl, ditch):

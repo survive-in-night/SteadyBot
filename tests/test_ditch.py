@@ -480,3 +480,63 @@ def test_mopd_priority_scales_only_valid_teacher_gradient():
     objective(dist, dist, demo, torch.zeros(3), trust=1., ppo_weight=.1).backward()
     torch.testing.assert_close(means.grad[1], 2 * means.grad[0])
     assert not means.grad[2].any()
+
+
+def test_joint_ppo_keeps_both_reward_gradients():
+    dist = torch.zeros(2, 8), torch.ones(2, 8)
+    demo = torch.zeros(2, 19)
+    demo[:, 10:18] = 1
+    demo[1, 0:2] = 1  # Turning ditch world, teacher masked.
+    clipped = torch.tensor([.1, .2], requires_grad=True)
+    objective(dist, dist, demo, clipped, trust=1., ppo_weight=1.,
+              legacy_ppo_weight=.5).backward()
+    torch.testing.assert_close(clipped.grad, torch.tensor([.25, .5]))
+
+
+def test_joint_uses_mix_student_and_original_budget(tmp_path, monkeypatch):
+    source = tmp_path / "model_10999.pt"
+    ditch = tmp_path / "model_12999.pt"
+    for domain in ("mix", "ditch"):
+        (tmp_path / f"{domain}.pt").touch()
+    for key in ("TEACHER_DITCH", "TEACHER_MIX", "BC_DATA"):
+        monkeypatch.setenv("STEADYBOT_" + key, "")
+    calls = []
+    def train(folder, profile, config, count, student):
+        calls.append((profile, config, count, student))
+        return folder
+    monkeypatch.setattr(ditch_queue.queue, "train", train)
+    monkeypatch.setattr(ditch_queue.queue, "check_checkpoint", lambda *args: None)
+    ditch_queue.joint_training(source, ditch, tmp_path)
+    assert calls == [("joint", "joint_training.json", 3000, source)]
+    assert Path(os.environ["STEADYBOT_TEACHER_DITCH"]) == ditch
+    with pytest.raises(ValueError):
+        ditch_queue.joint_training(source, ditch, tmp_path, ditch)
+
+
+def test_joint_uses_progressive_heading_and_independent_worlds():
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    u = load_scenario_program(Path("modes/universal_c/joint.json")).document["jump"]["universal"]
+    assert u["mopd"]["joint_ppo"] and u["mopd"]["legacy_ppo_weight"] > 0
+    cfg = dict(u["ditch"], fraction=u["mopd"]["ditch_fraction"])
+    model = NS(geom=lambda name: NS(id=0))
+    d = Ditch(NS(sim=NS(mj_model=model), device="cpu", num_envs=16384), cfg)
+    assert d.active.sum() == 4096 and d.probes == 128
+    assert d.yaw_limits[0] == 0 and d.yaw_limits[-1] == 180
+    assert (d.yaw_limits.diff() >= 0).all()
+    assert d.cfg["stop"]["hold_s"] == .5 and d.cfg["edge"]["seconds"] == .3
+    assert d.cfg["widths_m"][0] == .05 and d.cfg["widths_m"][-1] == .45
+
+
+def test_joint_pays_landing_once_and_still_requires_stop():
+    d = course()
+    d.cfg.update(stop=dict(speed=.2, yaw_rate=.4, turn_weight=0., brake_weight=0.,
+                           hold_weight=0., motion_cost=0., hold_s=.5), landing_bonus=6.)
+    d.crossed.fill_(True)
+    z = torch.zeros(128)
+    env = NS(step_dt=.02, scene={"robot": NS(data=NS(heading_w=z))})
+    j = NS(left=~z.bool(), right=~z.bool(), xy_speed=z+1, yaw_rate=z,
+           vz=z, tilt_cosine=z+1, terms=dict(travel=z.clone()))
+    assert not d.stop_reward(j, env, ~z.bool(), ~z.bool()).any()
+    torch.testing.assert_close(j.terms["travel"]*.02, z+6)
+    assert not d.stop_reward(j, env, ~z.bool(), ~z.bool()).any()
+    assert not j.terms["travel"].any()

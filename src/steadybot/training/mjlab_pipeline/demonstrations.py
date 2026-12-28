@@ -65,9 +65,9 @@ def collect(domain, checkpoint, folder, validation=False):
     import mjlab.tasks  # noqa: F401 - register before universal imports mdp
     from . import universal
     seed = 742 if validation else 1742
-    ditch = domain in ("ditch", "stop")
+    ditch = domain in ("ditch", "stop", "course")
     scenario = checkpoint.parent / "scenario.json" if ditch else Path("modes/universal_c/jump_mix.json")
-    if domain == "stop":
+    if domain in ("stop", "course"):
         if not validation:
             raise ValueError("The stop-required trial is validation only")
         scenario = Path("modes/universal_c/ditch.json")
@@ -89,7 +89,15 @@ def collect(domain, checkpoint, folder, validation=False):
         w.seed(seed)
         env.steadybot_episode_counters.zero_()
         env.instruments.last.fill_(-1)
-        j.ditch.restore(8, 0)
+        level = 8
+        if domain == "course":
+            saved = torch.load(checkpoint, map_location="cpu", weights_only=False)["infos"]
+            level = saved["ditch_state"][0]
+            config = saved["jump"]["universal"]["ditch"]
+            if config["widths_m"] != j.ditch.cfg["widths_m"] or config["approach_m"] != j.ditch.cfg["approach_m"]:
+                raise ValueError("Validation course geometry differs from training")
+            j.ditch.cfg["yaw_range_deg"] = config["yaw_by_level_deg"][level]
+        j.ditch.restore(level, 0)
         j.ditch.schedule(13000)
         if hasattr(j.ditch, "guided"):
             j.ditch.guided.zero_()
@@ -118,7 +126,8 @@ def collect(domain, checkpoint, folder, validation=False):
                 break
         if rec:
             rec.save(torch.full_like(j.task, 9), won)
-        report = dict(seed=seed, successes=int(won.sum()), trials=len(won), width=.45,
+        report = dict(seed=seed, successes=int(won.sum()), trials=len(won), width=j.ditch.cfg["widths_m"][level],
+                      yaw_range_deg=j.ditch.cfg.get("yaw_range_deg", 0.),
                       cue=int(cue.sum()), push=int(push.sum()), flight=int(flight.sum()),
                       crossed=int((bank | won).sum()),
                       median_cue_speed=float(speed[cue].median()) if cue.any() else None)
@@ -131,7 +140,7 @@ def collect(domain, checkpoint, folder, validation=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("domain", choices=["mix", "ditch", "stop", "probe", "recovery"])
+    parser.add_argument("domain", choices=["mix", "ditch", "stop", "probe", "recovery", "course"])
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--validation", action="store_true")

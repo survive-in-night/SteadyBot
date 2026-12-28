@@ -603,6 +603,11 @@ class LiveTrainingBridge:
                         jump.held[:,None],pose.checks,pose.level[:,None]+1),1)[ids]
             if hasattr(jump, "ditch"):
                 course = jump.ditch
+                if jump.cfg["universal"].get("mopd", {}).get("joint_ppo"):
+                    fields["joint_course"] = course.width.new_tensor([
+                        course.count, self.env.num_envs, course.cfg["widths_m"][course.level],
+                        course.cfg["yaw_by_level_deg"][course.level], course.streak, course.cfg["windows"],
+                    ])
                 if "stop" in course.cfg:
                     fields["ditch_stop"] = torch.stack((
                         course.crossed[ids].float(), (course.edge_until[ids] - jump.age[ids]).clamp_min(0),

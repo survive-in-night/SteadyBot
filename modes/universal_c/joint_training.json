@@ -1,0 +1,4 @@
+{
+  "extends": "mopd_training.json",
+  "ppo": {"learning_rate": 2e-7}
+}

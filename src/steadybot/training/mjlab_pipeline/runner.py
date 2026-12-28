@@ -190,7 +190,14 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     for name in tuple(result):
                         if name.startswith("solo_"):
                             del result[name]
-                    jump.ditch.advance(promote="mopd" not in self.jump["universal"])
+                    transfer = self.jump["universal"].get("mopd")
+                    joint = transfer and transfer.get("joint_ppo")
+                    jump.ditch.advance(promote=transfer is None or joint)
+                    if joint:
+                        result["ditch_yaw_deg"] = jump.ditch.cfg["yaw_by_level_deg"][jump.ditch.level]
+                        for label, rate in zip(("stand", "reach"), jump.skills.retention):
+                            if rate is not None:
+                                result["legacy_" + label] = rate
                     result["ditch_width_m"] = jump.ditch.cfg["widths_m"][jump.ditch.level]
                     if jump.ditch.rate >= 0:
                         result["ditch_success"] = jump.ditch.rate
@@ -326,7 +333,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if (self.jump or {}).get("universal"):
                 self._jump_evaluations=(0,100,250,*range(500,10001,500))
                 if "mopd" in self.jump["universal"] and os.getenv("STEADYBOT_BC_DATA"):
-                    self._jump_evaluations = range(13050, self._final_iteration + 2, 50)
+                    u = self.jump["universal"]
+                    start = u["lr_start_step"]
+                    interval = 100 if u["mopd"].get("joint_ppo") else 50
+                    self._jump_evaluations = {start + 50, *range(start + interval, self._final_iteration + 2, interval)}
             if self.jump and self.current_learning_iteration == 0 and self.logger.log_dir and (Path(self.logger.log_dir)/"provenance.json").is_file():
                 self.save(str(Path(self.logger.log_dir) / "initial.pt"))
             super().learn(num_learning_iterations, init_at_random_ep_len and not course)
@@ -350,7 +360,10 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             self.live_bridge.set_evaluating(True)
         try:
             torch.cuda.empty_cache()
-            for domain in ("ditch", "stop", "mix", "probe"):
+            domains = ["ditch", "stop", "mix", "probe"]
+            if self.jump["universal"]["mopd"].get("joint_ppo"):
+                domains.insert(0, "course")
+            for domain in domains:
                 with (output / f"{domain}.log").open("w") as stream:
                     result = subprocess.run(
                         [sys.executable, "-u", "-m", "steadybot.training.mjlab_pipeline.demonstrations",
@@ -487,7 +500,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if hasattr(getattr(self._steadybot_training_env.unwrapped, "jump", None), "ditch"):
             updates = self.current_learning_iteration + 1
             if ("mopd" in self.jump["universal"] and os.getenv("STEADYBOT_BC_DATA")
-                    and updates % 50 == 0 and getattr(self, "_solo_checked", None) != updates):
+                    and updates in self._jump_evaluations and getattr(self, "_solo_checked", None) != updates):
                 self._solo_checked = updates
                 self._check_transfer(Path(path), updates)
             return

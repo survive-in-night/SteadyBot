@@ -31,6 +31,10 @@ class Ditch:
         self.probes = min(128, self.count)
         self.widths = self.width.new_tensor(cfg["widths_m"])
         self.approaches = self.width.new_tensor(cfg["approach_m"])
+        self.yaw_limits = self.width.new_tensor(cfg.get(
+            "yaw_by_level_deg", [cfg.get("yaw_range_deg", 0.)] * len(self.widths)))
+        if self.yaw_limits.shape != self.widths.shape:
+            raise ValueError("Each ditch level needs a heading range")
         if self.widths.shape != self.approaches.shape:
             raise ValueError("Each ditch width needs a matching approach distance")
         # Reserve the progression sample and compensate in the remaining worlds.
@@ -90,7 +94,10 @@ class Ditch:
         positions[:, 2] += DECK
         orientations.zero_()
         yaw = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 9764, -1., 1.)
-        yaw *= math.radians(self.cfg.get("yaw_range_deg", 0.))
+        if "yaw_by_level_deg" in self.cfg:
+            yaw *= self.yaw_limits[levels] * (math.pi / 180)
+        else:
+            yaw *= math.radians(self.cfg.get("yaw_range_deg", 0.))
         orientations[:, 0] = (yaw / 2).cos()
         orientations[:, 3] = (yaw / 2).sin()
         self.heading[ids] = yaw
@@ -152,6 +159,8 @@ class Ditch:
     def stop_reward(self, j, env, landed, safe):
         cfg = self.cfg["stop"]
         dt = env.step_dt
+        # A controlled landing pays once even when the subsequent stop fails.
+        first_landing = landed & safe & self.active & ~self.settled
         self.settled |= landed & self.crossed
         # The moving-jump task pays for travel. Replace that component once
         # both wheels have crossed so that running on cannot beat braking.
@@ -174,7 +183,8 @@ class Ditch:
         self.last_speed.copy_(speed)
         hold = (self.hold - old) * cfg["hold_weight"]
         cost = cfg["motion_cost"] * speed * dt
-        j.terms["travel"] += (turn + braking * (brake - cost) + hold) / dt
+        bonus = first_landing * self.cfg.get("landing_bonus", 0.)
+        j.terms["travel"] += (turn + braking * (brake - cost) + hold + bonus) / dt
         return quiet & (self.hold >= cfg["hold_s"] - 1e-5)
 
     def step(self, j, env, fall, gap, landed):

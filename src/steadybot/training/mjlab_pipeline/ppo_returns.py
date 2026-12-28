@@ -297,12 +297,14 @@ class SteadyBotPPO(PPO):
         if getattr(self.imitation, "mopd", None) is not None:
             from .mopd import objective
             # The frozen ditch teacher never had to turn or stop. On these
-            # steps train only from returns. Keep pure MOPD for legacy skills.
+            # steps train only from returns. Joint training also retains
+            # the PPO gradient for Jump Mix worlds.
             cfg = self.imitation.mopd.config
             surrogate = objective(
                 tuple(p[keep] for p in self.actor.output_distribution_params),
                 tuple(p[keep] for p in b.old_distribution_params),
                 b.demo[keep], policy_terms, trust=cfg["trust"], ppo_weight=cfg["ppo_weight"],
+                legacy_ppo_weight=cfg.get("legacy_ppo_weight", 0.),
             )
             loss = surrogate + self.value_loss_coef * value_loss
             aux = self.imitation.weights.new_zeros(6)
@@ -314,7 +316,8 @@ class SteadyBotPPO(PPO):
                          legs_cfg=self.imitation.legs_cfg,
                          hip_direction_loss=self.imitation.hip_direction_loss)
             loss = loss + (aux * self.imitation.weights).sum()
-        if self.velocity is not None and self.velocity.enabled and getattr(self.imitation, "mopd", None) is None:
+        if (self.velocity is not None and self.velocity.enabled
+                and (mopd is None or mopd.config.get("joint_ppo"))):
             from .velocity import velocity_loss
             loss = loss + self.velocity.cfg["loss_coef"] * velocity_loss(
                 self.actor.velocity_prediction[keep],b.body_velocity[keep],self.velocity.scale)

@@ -1,0 +1,29 @@
+{
+  "extends": "mopd.json",
+  "jump": {
+    "universal": {
+      "lr_start_step": 11000,
+      "lr_decay_start": 11000,
+      "lr_steps": 3000,
+      "lr_floor": 3e-8,
+      "ditch": {
+        "yaw_by_level_deg": [0, 10, 25, 45, 70, 90, 120, 150, 180],
+        "landing_bonus": 6.0,
+        "flight": {
+          "speed_weight": 9.0, "approach_weight": 5.0, "thrust_weight": 4.0,
+          "clearance_weight": 6.0, "rise_weight": 5.0, "clearance_m": 0.08,
+          "rise_m": 0.06, "vz_m_s": 1.1
+        }
+      },
+      "mopd": {
+        "joint_ppo": true,
+        "warmup": 50,
+        "ppo_weight": 1.0,
+        "legacy_ppo_weight": 0.5,
+        "replay_ditch_fraction": 0.25,
+        "replay_every": 4,
+        "replay_weight": 0.25
+      }
+    }
+  }
+}

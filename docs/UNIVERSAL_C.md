@@ -758,3 +758,28 @@ python -m steadybot.entrypoints.ditch_queue --mix-teacher $mix --ditch-teacher $
 The queue writes a new log directory and keeps the original end of the
 schedule. Resuming from `model_13099.pt` leaves 900 updates through
 `model_13999.pt`.
+
+### Joint PPO from Jump Mix
+
+Use the original Jump Mix student (`model_10999.pt`), the ditch expert
+(`model_12999.pt`) and their prepared demonstrations. The joint queue
+skips the separate cloning stage. Set `$mix`, `$ditch` and `$demos` as above.
+
+```powershell
+$env:STEADYBOT_LIVE_PORT = "8082"
+python -m steadybot.entrypoints.ditch_queue --joint --mix-teacher $mix --ditch-teacher $ditch --prepared $demos
+```
+
+Add `--resume <path-to-joint-checkpoint>` to continue a joint run. The
+3,000 updates span iterations 11000 through 13999. Jump Mix keeps 12,288
+worlds and the ditch uses 4,096. Both groups receive PPO gradients and
+teacher supervision. Every fourth optimizer step rehearses expert sequences.
+
+The course starts with a straight 5 cm gap and progresses to 45 cm with
+up to 180 degrees of initial heading error. Each promotion requires three
+consecutive windows of at least 80% success in 128 training worlds without
+assistance. A controlled landing earns a one-time bonus. Success also
+requires a 0.5 s stop. Evaluate retention separately using the independent
+128-start reports at update 11050, then every 100 updates from 11100.
+`course.json` measures the current level. `ditch.json` and `stop.json`
+keep their fixed 45 cm benchmarks.

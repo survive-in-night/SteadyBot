@@ -81,6 +81,30 @@ def prepare_student(source, ditch, folder):
                     str(folder)], env=env, check=True)
 
 
+def joint_training(source, ditch, folder, resume=None):
+    """Keep the original Jump Mix student and train both domains throughout."""
+    start, count = stage("joint")
+    student = resume or source
+    step = int(student.stem.removeprefix("model_"))
+    end = start + count - 1
+    if not start - 1 <= step < end or student.resolve() == ditch.resolve():
+        raise ValueError("Expected Jump Mix or an unfinished joint run")
+    if resume and step >= start:
+        scenario = json.loads((resume.parent / "scenario.json").read_text())
+        if not scenario["jump"]["universal"].get("mopd", {}).get("joint_ppo"):
+            raise ValueError("Resume must come from joint training")
+    if not all((folder / f"{domain}.pt").is_file() for domain in ("mix", "ditch")):
+        raise ValueError("Missing expert demonstrations")
+    queue.check_checkpoint(student, step)
+    os.environ["STEADYBOT_BC_DATA"] = str(folder.resolve())
+    os.environ["STEADYBOT_TEACHER_MIX"] = str(source.resolve())
+    os.environ["STEADYBOT_TEACHER_DITCH"] = str(ditch.resolve())
+    output = Path(tempfile.mkdtemp(prefix="joint_", dir=folder))
+    print(f"Joint training logs: {output}", flush=True)
+    final = queue.train(output, "joint", "joint_training.json", end - step, student)
+    queue.check_checkpoint(final / f"model_{end}.pt", end)
+
+
 def distill(source, ditch, folder, *, prepared=False, resume=None):
     mopd, updates = stage("mopd")
     if not prepared and resume is None:
@@ -116,11 +140,19 @@ if __name__ == "__main__":
     parser.add_argument("pid", type=int, nargs="?")
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--resume-mopd", type=Path, help="Resume a numbered MOPD checkpoint with --prepared demos")
+    parser.add_argument("--joint", action="store_true", help="Joint PPO directly from Jump Mix with --prepared demos")
     parser.add_argument("--mix-teacher", type=Path)
     parser.add_argument("--ditch-teacher", type=Path)
     parser.add_argument("--prepared", type=Path, help="Reuse a finished BC directory")
     parser.add_argument("--wait-free-mib", type=int, default=0)
     args = parser.parse_args()
+    if args.joint:
+        if not (args.mix_teacher and args.ditch_teacher and args.prepared) or args.resume_mopd or args.queue or args.pid:
+            parser.error("--joint needs both teachers and --prepared, optionally --resume")
+        queue.check_checkpoint(args.mix_teacher, stage("joint")[0] - 1)
+        queue.check_checkpoint(args.ditch_teacher, stage("mopd")[0] - 1)
+        joint_training(args.mix_teacher, args.ditch_teacher, args.prepared, args.resume)
+        sys.exit(0)
     if args.resume_mopd and not args.prepared:
         parser.error("--resume-mopd requires --prepared")
     if args.prepared and not args.ditch_teacher:

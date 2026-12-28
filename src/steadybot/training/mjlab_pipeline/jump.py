@@ -1213,6 +1213,13 @@ class Jump:
         if hasattr(self, "ditch"):
             self.ditch.confirmed = launch
             end = self.ditch.step(self, env, fall, gap, landed)
+            if self.cfg["universal"].get("mopd", {}).get("joint_ppo") and not self.manual:
+                # The ditch branch returns before the usual 480-step skill
+                # counters. Exclude crossings from legacy jump statistics.
+                attempts = want & (landed | miss | skipped | fall)
+                if g is not None:
+                    attempts |= landed | miss | (fall & (old_phase > 0))
+                self.record(fall, attempts & ~self.ditch.active, landed, good, tracking, settled)
             resolved = self.ditch.active & end
             self.total += torch.stack(((resolved & self.success).sum(), resolved.sum(),
                                        (resolved & fall).sum()))
