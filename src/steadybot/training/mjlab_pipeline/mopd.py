@@ -105,8 +105,21 @@ def save_best(checkpoint, output, updates):
     print(f"[MOPD] New best at {updates} score={score:.4f}", flush=True)
 
 
+def teacher_input(inputs, course, rows):
+    """Restore the old speed cue for the frozen ditch teacher only."""
+    if course is None or rows.start is not None or not course.cfg.get("range_command"):
+        return inputs
+    legacy = inputs.clone()
+    xy = legacy[:, -3:-1]
+    speed = (course.speed[rows] / course.command_scale[rows]).clamp_max(1.)
+    enabled = course.triggered[rows] & ~course.crossed[rows]
+    xy.copy_(torch.where(enabled[:, None], xy * speed[:, None] / xy.norm(dim=1, keepdim=True).clamp_min(1e-6), xy))
+    return legacy
+
+
 class Teachers:
-    def __init__(self, actor, split, config):
+    def __init__(self, actor, split, config, *, course=None):
+        self.course = course
         self.config = config
         self.lr_scale = 1.
         self.reach_rate = None
@@ -160,7 +173,7 @@ class Teachers:
         # worlds in chronological order with an independent KV cache.
         for rows, model in self.policies:
             key = model.obs_groups[0]
-            mean = model({key: obs[key][rows]})
+            mean = model({key: teacher_input(obs[key][rows], self.course, rows)})
             model.distribution.update(mean)
             dest[rows, 2:10].copy_(mean)
             dest[rows, 10:18].copy_(model.distribution.std)

@@ -772,8 +772,10 @@ python -m steadybot.entrypoints.ditch_queue --joint --mix-teacher $mix --ditch-t
 
 Add `--resume <path-to-joint-checkpoint>` to continue a joint run. The
 3,000 updates span iterations 11000 through 13999. Jump Mix keeps 12,288
-worlds and the ditch uses 4,096. Both groups receive PPO gradients and
-teacher supervision. Every fourth optimizer step rehearses expert sequences.
+worlds. The other 4,096 worlds include 3,584 ditches and 512 staircases.
+All worlds train with PPO. The two frozen teachers supervise their original
+domains. The stair worlds train without a ditch imitation target.
+Every fourth optimizer step rehearses expert sequences.
 
 The course starts with a straight 5 cm gap and progresses to 45 cm with
 up to 180 degrees of initial heading error. Each promotion requires three
@@ -782,16 +784,49 @@ assistance. A controlled landing earns a one-time bonus. Success also
 requires a 0.5 s stop. Evaluate retention separately using the independent
 128-start reports at update 11050, then every 100 updates from 11100.
 `course.json` measures the current level. `ditch.json` and `stop.json`
-keep their fixed 45 cm benchmarks.
+keep their fixed 45 cm benchmarks. The separate `stairs.json` report
+counts arrivals and successful stops on top of two 2 cm steps.
 
 The joint profile pairs each width with a physical speed and an actor
 command in `modes/universal_c/joint.json`. The 5 cm course targets 1.50 m/s
 and the 45 cm course targets 2.00 m/s. Replayed easier levels retain their
 own speeds. The policy consumes a unit-disk XY command. For ditch approaches,
 use the corresponding `actor_xy_by_level` magnitude (0.96 through 1.00)
-along the heading to the far bank, then zero after crossing. Raw speeds
-above 1 would all clip to the same magnitude. The critic, speed rewards
-and Viser use m/s. Jump Mix commands and the fixed 45 cm tests are unchanged.
+along the heading to the far bank until the jump cue, then use the range
+signal below. After crossing, command zero XY. The critic, speed rewards
+and Viser retain physical speed in m/s.
+
+#### Obstacle commands and stairs
+
+The joint and stair profiles use the existing 60 inputs and radar/XYZ
+projection. During an obstacle jump cue, Z stays at 1 and XY retains
+the approach direction. Its length carries the distance to the first
+edge, measured from the leading wheel center along the course axis.
+
+```text
+|XY| = 0.92 + 0.08 * clamp(distance_m / 0.90, 0, 1)
+```
+
+The policy must remember the approach speed from before the cue.
+The same signal works at a gap lip and a first riser. It does not encode
+the obstacle type, width or height. Normal Jump Mix commands are unchanged.
+The frozen ditch teacher keeps the original magnitude throughout the cue.
+At deployment a planner or forward sensor must provide this range.
+The simulation supplies it from scene geometry. The downward velocity
+radar alone cannot provide it.
+
+In the joint run, worlds 3584–4095 face two physical steps with a 32 cm
+tread. Riser heights vary from 2–3 cm at the first level to 2–4 cm at
+the last. Rolling up is allowed. Flight bonuses require actual liftoff.
+Both wheels must reach the top and the robot must stop there for 0.5 s.
+In Viser select world 3840 in the standard 16-world sample.
+The standalone profile `modes/universal_c/stairs.json` has 2, 3 and 4 cm
+levels. To check the first level on 128 straight starts without assistance,
+run the following from the project root.
+
+```powershell
+python -m steadybot.training.mjlab_pipeline.demonstrations stairs $checkpoint $output --validation
+```
 
 The joint reward discounts positive travel credit during the run-up.
 While both wheels are grounded before push-off, forward speed more than
@@ -802,13 +837,28 @@ the push, flight and braking unchanged.
 
 A confirmed flight after the cue can earn a single 20-point timing bonus.
 Measure the leading wheel's horizontal distance to the edge when both
-wheels lift off. Full timing credit applies 2–6 cm before the edge.
-It tapers to 75% at the lip and to zero 14 cm early. Departures beyond
-the edge are ineligible. During leg extension the body slows down, so
+wheels lift off. Full timing credit applies from 6 cm before the edge
+up to the lip, tapering to zero 14 cm early. Departures beyond the edge
+are ineligible. Award 25% at confirmed liftoff and the remaining 75%
+only once both wheels clear the gap and the robot stabilizes on the far
+bank. A fall, timeout or failed crossing forfeits the unpaid portion.
+During leg extension the body slows down, so
 70–100% of the requested forward speed at departure earns full speed
 credit. Landing and the 0.5 s stop are scored separately. The independent
 `course.json` report records the number of on-time flights, median departure
-distance and median forward speed at departure for this profile.
+distance and median forward speed at departure for this profile. Compare
+`timely_2_6cm` across versions of the timing window. `timely_landed` and
+`timely_stopped` track completion after an on-time takeoff.
+
+The joint profile reserves 10% of the 12,288 Jump Mix worlds for extra
+ReachPoint practice (1,229 at the default batch size). These slots come
+proportionally from stationary and moving jumps. The random pool still
+selects ReachPoint as well.
+`reach_world_fraction` reports its current share across all worlds.
+The promotion gate counts completed stops in 128 unassisted PPO worlds
+with action sampling enabled. It requires at least 103 successes in each
+of three consecutive windows. Independent deterministic evaluations
+measure progress separately.
 
 ReachPoint protection uses independent 128-start checks with seed 742.
 Below 76% success, the Jump Mix teacher weight for ReachPoint increases

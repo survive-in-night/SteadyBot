@@ -191,6 +191,14 @@ class LiveTrainingBridge:
         self.sample_ids = torch.linspace(
             0, self.env.num_envs - 1, count, device=self.env.device
         ).round().to(torch.long)
+        course = getattr(getattr(self.env, "jump", None), "ditch", None)
+        if course is not None and course.step_id is not None and count > 1:
+            # Keep env 0 in the gate and expose at least one stair world.
+            stair_ids = course.stairs.nonzero().flatten()
+            if len(stair_ids) and not course.stairs[self.sample_ids].any():
+                middle = stair_ids[len(stair_ids) // 2]
+                slot = 1 + (self.sample_ids[1:] - middle).abs().argmin()
+                self.sample_ids[slot] = middle
         self.env.live_sample_ids = self.sample_ids
         self.reward_names = tuple(self.env.reward_manager.active_terms)
         device = torch.device(self.env.device)
@@ -603,8 +611,20 @@ class LiveTrainingBridge:
                         jump.held[:,None],pose.checks,pose.level[:,None]+1),1)[ids]
             if hasattr(jump, "ditch"):
                 course = jump.ditch
-                if jump.cfg["universal"].get("mopd", {}).get("joint_ppo"):
+                if course.step_id is not None:
+                    fields["step_height"] = course.step_height[ids]
+                    fields["stairs_count"] = course.stairs.sum().reshape(1)
+                joint = jump.cfg["universal"].get("mopd", {}).get("joint_ppo")
+                if joint or course.step_id is not None:
+                    from .jump import policy_command
+                    fields["command_radius"] = policy_command(jump)[ids, :2].norm(dim=1)
+                    fields["ditch_command"] = torch.stack((
+                        course.edge_distance[ids], jump.xyz[ids, 2],
+                        course.pending_timing[ids],
+                    ), 1)
+                    fields["ditch_gate"] = course.width.new_tensor([course.probes, course.cfg["threshold"]])
                     fields["ditch_target_speed"] = course.speed[ids]
+                if joint:
                     fields["joint_course"] = course.width.new_tensor([
                         course.count, self.env.num_envs, course.cfg["widths_m"][course.level],
                         course.cfg["yaw_by_level_deg"][course.level], course.streak, course.cfg["windows"],

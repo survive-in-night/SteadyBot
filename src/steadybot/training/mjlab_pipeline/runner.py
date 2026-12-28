@@ -194,6 +194,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     joint = transfer and transfer.get("joint_ppo")
                     jump.ditch.advance(promote=transfer is None or joint)
                     if joint:
+                        result["reach_world_fraction"] = (jump.task == 7).float().mean().item()
                         result["ditch_yaw_deg"] = jump.ditch.cfg["yaw_by_level_deg"][jump.ditch.level]
                         course_cfg = jump.ditch.cfg
                         if "speed_by_level" in course_cfg:
@@ -371,6 +372,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             domains = ["ditch", "stop", "mix", "probe"]
             if self.jump["universal"]["mopd"].get("joint_ppo"):
                 domains.insert(0, "course")
+                if self.jump["universal"]["ditch"].get("stairs"):
+                    domains.append("stairs")
             for domain in domains:
                 with (output / f"{domain}.log").open("w") as stream:
                     result = subprocess.run(
@@ -706,7 +709,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 raise ValueError("Incompatible Jump MIT actuator, joint or observation layout")
             jump = self._steadybot_training_env.unwrapped.jump
             if hasattr(jump, "ditch") and "ditch_state" in meta:
-                jump.ditch.restore(*meta["ditch_state"])
+                # The standalone staircase uses rise levels, not gap widths.
+                prior = meta["jump"]["universal"].get("ditch", {})
+                prior_stairs = prior.get("stairs", {}).get("fraction") == 1.0
+                if jump.ditch.stairs_only == prior_stairs:
+                    jump.ditch.restore(*meta["ditch_state"])
             if physical_transfer:
                 from .velocity import migrate as migrate_physical
                 if not meta["jump"].get("residual"):

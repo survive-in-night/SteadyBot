@@ -134,7 +134,7 @@ class Imitation:
         self.mopd = None
         if "mopd" in u:
             from .mopd import Teachers
-            self.mopd = Teachers(algo.actor, env.jump.ditch.count, u["mopd"])
+            self.mopd = Teachers(algo.actor, env.jump.ditch.count, u["mopd"], course=env.jump.ditch)
         self.combined = u.get("focus") == "jump_mix" and "leg_assist" in u
         self.targets = algo.storage.actions.new_empty(
             (*algo.storage.actions.shape[:2], 19 if self.mopd is not None else 26 if self.combined else 16)
@@ -190,7 +190,8 @@ class Imitation:
         if self.mopd is not None:
             d = self.env.jump.ditch
             self.targets[step, :, 0].copy_(d.active)
-            self.targets[step, :, 1].copy_(d.active & (d.crossed | (d.bearing > .35)))
+            # The ditch teacher never trained on solid steps. Keep PPO there.
+            self.targets[step, :, 1].copy_(d.active & (d.stairs | d.crossed | (d.bearing > .35)))
             # Capture before auto-reset. Get Up shares task id 0 with Stand.
             j, cfg = self.env.jump, self.mopd.config
             weight = torch.where(j.rising, cfg.get("get_up_weight", 1.),

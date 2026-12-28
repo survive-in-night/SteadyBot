@@ -266,6 +266,7 @@ def test_repeated_partial_rises_cannot_profit_on_timeout():
 def test_single_knee_pad_support_and_material():
     import mujoco as mj
     import numpy as np
+    from steadybot.training.mjlab_pipeline.hardware import BASE, LEGS, WHEELS
     from steadybot.training.mjlab_pipeline.jump import centered_spec
 
     spec = centered_spec(.14, .2, True, "planar_v4", 100)
@@ -284,7 +285,9 @@ def test_single_knee_pad_support_and_material():
         contact, = [c for c in contacts if pad.id in c.geom]
         assert np.isclose(contact.friction[0], .4)
         assert np.allclose(data.geom(pad.name).xpos, data.joint(side + "_knee_joint").xanchor)
-    assert np.isclose(model.body_mass.sum(), 3.04, atol=1e-5)
+    # Knee pads add contact geometry without changing the configured masses.
+    expected = BASE["mass_kg"] + 2 * (LEGS["upper_mass_kg"] + LEGS["lower_mass_kg"] + WHEELS["mass_kg"])
+    assert np.isclose(model.body_mass.sum(), expected, atol=1e-5)
 
 
 def test_retry_reclassifies_pose_and_never_balances_on_timeout_alone():

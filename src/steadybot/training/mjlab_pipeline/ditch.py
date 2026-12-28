@@ -1,4 +1,4 @@
-"""Ditch crossing, with a training-only external jump cue and paired solo gates."""
+"""Ditch and two-step courses with a shared jump cue and paired solo gates."""
 import math
 import torch
 from .world_rng import uniform_batch
@@ -6,12 +6,26 @@ from .world_rng import uniform_batch
 DECK = .4
 
 
-def add_banks(spec):
+def stair_dimensions(cfg):
+    tread = cfg["tread_m"]
+    low, high = cfg["rise_m"]
+    if not (0 < cfg["fraction"] <= 1 and 0 < tread < 6 and 0 < low <= high < DECK):
+        raise ValueError("Invalid stair fraction, tread length or step height")
+    return tread, low, high
+
+
+def add_banks(spec, stairs=None):
     import mujoco
-    for side, x in (("near", -3.), ("far", 3.05)):
+    floors = [("near", -3., 3., DECK / 2), ("far", 3.05, 3., DECK / 2)]
+    if stairs:
+        tread, low, _ = stair_dimensions(stairs)
+        floors.append(("step", tread / 2, tread / 2, DECK / 2 + low if stairs["fraction"] == 1 else -32.))
+        if stairs["fraction"] == 1:
+            floors[1] = ("far", 3. + tread, 3., DECK / 2 + 2 * low)
+    for side, x, half_length, z in floors:
         spec.body("task_objects").add_geom(
             name=f"dsl_{side}_floor", type=mujoco.mjtGeom.mjGEOM_BOX,
-            size=[3., 2., DECK / 2], pos=[x, 0., DECK / 2], priority=2,
+            size=[half_length, 2., DECK / 2], pos=[x, 0., z], priority=2,
             solref=[.008, 1], solimp=[.92, .98, .002, .5, 2],
             friction=[1., .004, .0001])
     return spec
@@ -20,6 +34,9 @@ def add_banks(spec):
 class Ditch:
     def __init__(self, env, cfg):
         self.cfg = cfg
+        if codec := cfg.get("range_command"):
+            if not (math.isfinite(codec["span_m"]) and codec["span_m"] > 0 and 0 < codec["edge_norm"] < 1):
+                raise ValueError("Invalid obstacle range command")
         self.level = self.streak = 0
         self.count = round(env.num_envs * cfg.get("fraction", 1.))
         self.active = torch.arange(env.num_envs, device=env.device) < self.count
@@ -29,8 +46,23 @@ class Ditch:
         self.distance = self.width.new_tensor(cfg["approach_m"][0])
         self.result = torch.full_like(self.width, -1.)
         self.probes = min(128, self.count)
+        self.stairs = torch.zeros_like(self.active)
+        self.step_id = None
+        self.step_height = self.width.clone()
+        self.stairs_only = False
+        if stairs := cfg.get("stairs"):
+            self.tread, self.low_step, self.high_step = stair_dimensions(stairs)
+            if "stop" not in cfg:
+                raise ValueError("A staircase requires a controlled stop on top")
+            self.step_id = env.sim.mj_model.geom("task_objects/dsl_step_floor").id
+            self.stairs_only = stairs["fraction"] == 1
+            first = 0 if self.stairs_only else max(
+                self.probes, self.count - round(self.count * stairs["fraction"]))
+            self.stairs[first:self.count] = True
         self.widths = self.width.new_tensor(cfg["widths_m"])
         self.approaches = self.width.new_tensor(cfg["approach_m"])
+        if self.stairs_only and not all(self.low_step <= v <= self.high_step for v in cfg["widths_m"]):
+            raise ValueError("Standalone stair levels must be within rise_m")
         self.speeds = None
         if "speed_by_level" in cfg:
             speeds = cfg["speed_by_level"]
@@ -49,8 +81,13 @@ class Ditch:
         flight = cfg.get("flight", {})
         if "ideal_departure_m" in flight:
             near, far = flight["ideal_departure_m"]
-            if not (0 < near < far < flight["edge_window_m"] and 0 < flight["full_credit_speed_ratio"] <= 1):
+            if not (0 <= near < far < flight["edge_window_m"] and 0 < flight["full_credit_speed_ratio"] <= 1):
                 raise ValueError("Invalid ditch departure window or speed ratio")
+        self.landing_fraction = flight.get("timing_landing_fraction", 0.)
+        if not 0 <= self.landing_fraction <= 1 or (
+            self.landing_fraction and ("stop" not in cfg or "timely_bonus" not in flight)
+        ):
+            raise ValueError("Deferred timing credit requires a timing bonus and landing checks")
         self.command_scale = torch.ones_like(self.width)
         self.speed = torch.full_like(self.width, cfg.get("speed", 0.))
         self.yaw_limits = self.width.new_tensor(cfg.get(
@@ -69,6 +106,7 @@ class Ditch:
         self.far_id = env.sim.mj_model.geom("task_objects/dsl_far_floor").id
         self.triggered = self.width.bool()
         self.launched = self.width.bool()
+        self.confirmed = self.width.bool()
         self.crossed = self.width.bool()
         self.best = self.width.clone()
         self.edge_until = self.width.clone()
@@ -85,6 +123,8 @@ class Ditch:
         self.launch_speed = self.width.clone()
         self.launch_vz = self.width.clone()
         self.launch_distance = self.width.clone()
+        self.edge_distance = self.width.clone()
+        self.pending_timing = self.width.clone()
         self.paid = self.width.bool()
         self.takeoff_stats = self.width.new_zeros(3)
         self.help_scale = self.width.new_zeros(())
@@ -112,11 +152,28 @@ class Ditch:
         old = positions.clone()
         rotation = orientations.clone()
         self.width[ids] = self.widths[levels]
+        if self.step_id is not None:
+            steps = self.stairs[ids]
+            if self.stairs_only:
+                height = self.width[ids]
+            else:
+                # Shorter risers on early and replay levels, sampled independently
+                # of the distance and heading. The gate worlds stay over a gap.
+                u = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 9765, 0., 1.)
+                difficulty = levels / max(1, len(self.widths) - 1)
+                height = self.low_step + (self.high_step - self.low_step) * u * (.5 + .5 * difficulty)
+            self.step_height[ids] = torch.where(steps, height, 0.)
+            self.width[ids] = torch.where(steps, self.tread, self.width[ids])
+            geom_pos = env.sim.model.geom_pos
+            geom_pos[ids, self.step_id, 2] = torch.where(steps, DECK / 2 + height, -32.)
+            geom_pos[ids, self.far_id, 2] = torch.where(active, DECK / 2 + 2 * self.step_height[ids], -32.)
         self.speed[ids] = self.speeds[levels] if self.speeds is not None else self.cfg["speed"]
         if self.speeds is not None:
             self.command_scale[ids] = self.command_scales[levels]
         self.paid[ids] = False
+        self.pending_timing[ids] = 0.
         self.launch_distance[ids] = 0.
+        self.edge_distance[ids] = distance
         env.sim.model.geom_pos[ids, self.far_id, 0] = 3. + self.width[ids]
         positions[:, :2] = env.scene.env_origins[ids, :2]
         positions[:, 0] -= distance
@@ -136,7 +193,7 @@ class Ditch:
         positions.copy_(torch.where(active[:, None], positions, old))
         orientations.copy_(torch.where(active[:, None], orientations, rotation))
         env.push_schedule[ids, 0] = torch.where(active, -1., env.push_schedule[ids, 0])
-        self.triggered[ids] = self.launched[ids] = self.crossed[ids] = False
+        self.triggered[ids] = self.launched[ids] = self.confirmed[ids] = self.crossed[ids] = False
         self.prev_speed[ids] = self.acceleration[ids] = 0.
         self.best[ids] = -distance
         for field in (self.rise, self.clearance, self.launch_speed, self.launch_vz, self.lift_com):
@@ -191,12 +248,22 @@ class Ditch:
         dt = env.step_dt
         # A controlled landing pays once even when the subsequent stop fails.
         first_landing = landed & safe & self.active & ~self.settled
-        self.settled |= landed & self.crossed
+        if self.step_id is not None:
+            first_landing &= ~self.stairs | self.paid
+        if self.landing_fraction:
+            # A wheel touching the lip only starts the recovery window. Wait
+            # for a controlled landing with both wheels on the far bank.
+            j.terms["landing"] += first_landing * self.pending_timing / dt
+            self.pending_timing.masked_fill_(first_landing, 0.)
+        self.settled |= first_landing
         # The moving-jump task pays for travel. Replace that component once
         # both wheels have crossed so that running on cannot beat braking.
         j.terms["travel"].masked_fill_(self.active & self.crossed, 0.)
         contact = j.left & j.right
         braking = self.active & self.crossed & safe & contact
+        if self.step_id is not None:
+            # Rolling up is a valid ascent but never a landing event.
+            self.settled |= self.stairs & braking & (j.phase == 0) & (j.tilt_cosine > .94) & (j.vz.abs() < .18)
         quiet = (braking & self.settled & (j.xy_speed <= cfg["speed"])
                  & (j.yaw_rate.abs() <= cfg["yaw_rate"]) & (j.vz.abs() < .18)
                  & (j.tilt_cosine > .94))
@@ -221,6 +288,7 @@ class Ditch:
         dt = env.step_dt
         x = env.sim.data.geom_xpos[:, j.wheels, 0] - env.scene.env_origins[:, :1]
         front, rear = x.amax(1), x.amin(1)
+        self.edge_distance.copy_((-front).clamp_min(0))
         self.launch_distance.copy_(torch.where(j.departing, -front, self.launch_distance))
         if "runup_travel_scale" in self.cfg:
             # Keep braking, turn credit and negative costs at full strength.
@@ -235,16 +303,33 @@ class Ditch:
         grace = torch.zeros_like(fall)
         if edge:
             near = (rear >= self.width - edge["reach_m"]) & (low >= -edge["drop_m"])
-            start = (near & self.launched & ~self.crossed & ~fall & (self.edge_until == 0)
+            start = (near & ~self.stairs & self.launched & ~self.crossed & ~fall & (self.edge_until == 0)
                      & (j.touchdown | (low < -.012)))
             self.edge_until.copy_(torch.where(start, j.age + edge["seconds"], self.edge_until))
             grace = near & (self.edge_until > 0) & (j.age <= self.edge_until + 1e-5)
         contact = (j.touchdown & self.launched) | (grace & (j.left | j.right))
-        self.crossed |= contact & (rear >= self.width) & (low >= -.012)
+        self.crossed |= ~self.stairs & contact & (rear >= self.width) & (low >= -.012)
         missed = ((front > 0) & ~self.launched) | j.touchdown | landed | (self.edge_until > 0)
-        failed = (fall | (j.age >= self.cfg.get("timeout_s", 8.))
-                  | ((low < -.012) & ~grace) | (~self.crossed & ~grace & missed))
+        failed = fall | (j.age >= self.cfg.get("timeout_s", 8.))
+        failed |= ~self.stairs & (((low < -.012) & ~grace) | (~self.crossed & ~grace & missed))
+        if self.step_id is not None:
+            # The first tread is solid ground. A rolling robot can touch it,
+            # or land there and keep moving, without falling into a gap.
+            y = env.sim.data.geom_xpos[:, j.wheels, 1] - env.scene.env_origins[:, 1:2]
+            outside = (front > self.tread + 6.) | (rear < -6.) | (y.abs().amax(1) > 2.)
+            failed |= self.stairs & outside
+            on_top = (rear >= self.tread) & (gap.abs().amax(1) <= .012) & j.left & j.right
+            self.crossed |= self.stairs & on_top & ~failed
+            self.crossed &= ~self.stairs | (rear >= self.tread)
+            # Rising onto a tread increases vertical speed even without
+            # liftoff. Suppress the generic push reward until a real launch.
+            push = j.terms["takeoff"]
+            push.masked_fill_(self.stairs & ~self.confirmed & (push > 0), 0.)
+        if self.landing_fraction:
+            self.pending_timing.masked_fill_(failed | j.departing, 0.)
         safe = self.crossed & (rear >= self.width) & ~failed
+        if self.step_id is not None:
+            safe &= ~self.stairs | on_top
         won = self.stop_reward(j, env, landed, safe) if "stop" in self.cfg else landed & safe
         end = won | failed
         progress = torch.minimum(rear, self.width)
@@ -255,7 +340,8 @@ class Ditch:
         if "flight" in self.cfg:
             self.flight_reward(j, env, gap, failed, won, gain)
         j.success = torch.where(self.active, won, j.success)
-        first = end & (self.width == self.target) & (self.result < 0)
+        current = self.step_height == self.target if self.stairs_only else (self.width == self.target) & ~self.stairs
+        first = end & current & (self.result < 0)
         self.result.copy_(torch.where(first, won.float(), self.result))
         return end
 
@@ -300,19 +386,25 @@ class Ditch:
                 # the wheel is on the lip. The base slows during leg extension.
                 near, far = w["ideal_departure_m"]
                 early = ((distance - far) / (w["edge_window_m"] - far)).clamp(0, 1)
-                late = (1 - distance / near).clamp(0, 1)
+                late = (1 - distance / near).clamp(0, 1) if near else 0.
                 proximity = 1 - early - .25 * late
                 ratio = self.launch_speed / target
                 speed = torch.minimum(ratio / w["full_credit_speed_ratio"], 2 - ratio).clamp(0, 1)
             else:
                 proximity = (1 - distance / w["edge_window_m"]).clamp(0, 1)
             timing = w["timely_bonus"] * proximity * speed * (distance >= 0)
+            if self.landing_fraction:
+                self.pending_timing.copy_(torch.where(confirmed, timing * self.landing_fraction, self.pending_timing))
+                timing = timing * (1 - self.landing_fraction)
+        elif self.step_id is not None:
+            confirmed &= ~self.paid
+            self.paid |= self.stairs & confirmed
         self.takeoff_stats += torch.stack((confirmed.sum(), (self.launch_speed * confirmed).sum(),
                                            (self.launch_vz * confirmed).sum()))
         j.terms["takeoff"] += confirmed * (timing + w["speed_weight"] * speed + w["thrust_weight"] * thrust) / dt
         quality = (w["clearance_weight"] * (self.clearance / w["clearance_m"]).clamp_max(1)
                    + w["rise_weight"] * (self.rise / w["rise_m"]).clamp_max(1))
-        j.terms["apex"] += (won & self.active) * quality / dt
+        j.terms["apex"] += (won & self.active & (~self.stairs | self.paid)) * quality / dt
 
     def advance(self, *, promote=True):
         window = self.result[:self.probes]
@@ -323,7 +415,8 @@ class Ditch:
         self.result.fill_(-1.)
         if promote and self.streak >= self.cfg["windows"] and self.level + 1 < len(self.cfg["widths_m"]):
             self.restore(self.level + 1, 0)
-        print(f"[Ditch] unassisted window={self.rate:.1%} next width={self.cfg['widths_m'][self.level]} m", flush=True)
+        course, dimension = ("Stairs", "rise") if self.stairs_only else ("Ditch", "width")
+        print(f"[{course}] unassisted window={self.rate:.1%} next {dimension}={self.cfg['widths_m'][self.level]} m", flush=True)
 
     def restore(self, level, streak):
         self.level, self.streak = level, streak

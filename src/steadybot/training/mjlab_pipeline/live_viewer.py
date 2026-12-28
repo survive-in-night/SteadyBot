@@ -539,7 +539,8 @@ class ViserLiveViewer:
             from .terrain_view import TerrainView
             self.land = TerrainView(self.model)
             # Render local terrain patches separately from the robot meshes.
-            banks = [g for g in self.task_geom_ids if self.model.geom(g).name.endswith(("dsl_near_floor", "dsl_far_floor"))]
+            banks = [g for g in self.task_geom_ids if self.model.geom(g).name.endswith(
+                ("dsl_near_floor", "dsl_far_floor", "dsl_step_floor"))]
             for geom in self.task_geom_ids:
                 if geom in banks:
                     continue
@@ -850,6 +851,8 @@ class ViserLiveViewer:
                 if "exercise_data" in frame:
                     from .jump_skills import TASKS
                     scenario = TASKS[int(frame["jump_data"][local,18])]
+                if "ditch" in frame and frame["ditch"][local, 0]:
+                    scenario = "Stairs" if "step_height" in frame and frame["step_height"][local] else "Ditch"
                 label.text = (f"env {int(frame['env_ids'][local])} · {scenario}\n"
                               f"episode {int(frame['episode'][local])} · score {frame['episode_reward'][local]:.1f}")
                 if overview and "goal_phase" in frame:
@@ -1023,16 +1026,30 @@ class ViserLiveViewer:
         if "ditch" in frame:
             active, width, cue, rate, mixed, *flight = frame["ditch"][selected]
             training_label = "MOPD" if mixed else "Ditch"
+            step = frame["step_height"][selected] if "step_height" in frame else 0
+            if step and not mixed:
+                training_label = "Stairs"
             if "joint_course" in frame:
                 count, total, target, yaw_limit, streak, windows = frame["joint_course"]
                 training_label = "Jump Mix + Ditch · PPO + MOPD"
+                stairs = int(frame["stairs_count"][0]) if "stairs_count" in frame else 0
+                if stairs:
+                    training_label = "Jump Mix + Ditch + Stairs · PPO + MOPD"
                 state_notice += (
-                    f"Jump Mix {int(total-count):,} · Ditch {int(count):,}<br>"
-                    f"Course {target*100:.0f} cm · ±{yaw_limit:.0f}° · "
+                    f"Jump Mix {int(total-count):,} · Ditch {int(count)-stairs:,} · Stairs {stairs:,}<br>"
+                    f"Ditch gate {target*100:.0f} cm · ±{yaw_limit:.0f}° · "
                     f"Passed windows {int(streak)}/{int(windows)}<br>"
                 )
             if active:
-                state_notice += f"Ditch {width*100:.0f} cm · Jump cue issued {bool(cue)}<br>"
+                obstacle = (f"2 steps · Rise {step*100:.1f} cm · Tread {width*100:.0f} cm"
+                            if step else f"Ditch {width*100:.0f} cm")
+                state_notice += f"{obstacle} · Jump cue issued {bool(cue)}<br>"
+                if "ditch_command" in frame:
+                    distance, actor_z, pending = frame["ditch_command"][selected]
+                    state_notice += (
+                        f"Near edge {distance*100:.1f} cm · Actor |XY| {frame['command_radius'][selected]:.3f} · Z {actor_z:.3f}<br>"
+                        f"Timing bonus pending landing {pending:.2f}<br>"
+                    )
                 if "ditch_target_speed" in frame:
                     state_notice += f"Run-up target {frame['ditch_target_speed'][selected]:.2f} m/s<br>"
                 if "ditch_stop" in frame:
@@ -1049,7 +1066,12 @@ class ViserLiveViewer:
                         f"Takeoff X {vx:.2f} · COM Z {vz:.2f} m/s<br>"
                         f"Wheel clearance {clearance*100:.1f} cm · COM rise after lift {rise*100:.1f} cm<br>"
                     )
-                if rate >= 0:
+                if "ditch_gate" in frame and not (step and mixed):
+                    trials, threshold = frame["ditch_gate"]
+                    required = int(np.ceil(float(threshold) * int(trials)))
+                    result = str(round(rate * trials)) if rate >= 0 else "–"
+                    state_notice += f"PPO window {result}/{int(trials)} · Need {required} stops<br>"
+                elif rate >= 0 and not (step and mixed):
                     state_notice += f"Solo success {rate:.1%}<br>"
         self.stats.content = (
             state_notice

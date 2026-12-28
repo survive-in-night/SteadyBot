@@ -536,6 +536,27 @@ def test_joint_uses_progressive_heading_and_independent_worlds():
     assert d.cfg["widths_m"][0] == .05 and d.cfg["widths_m"][-1] == .45
 
 
+def test_joint_adds_reach_worlds_without_touching_ditch_recovery_or_random_pool():
+    from steadybot.training.mjlab_pipeline.jump_mix import jump_groups, reserve_joint_reach, sample_task
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    cfg = load_scenario_program(Path("modes/universal_c/joint.json")).document["jump"]
+    u, weights = cfg["universal"], cfg["mix"]["percent"]
+    up = u["get_up"]
+    ids = torch.arange(16384)
+    groups = jump_groups(ids, len(ids), weights, up["jump_fraction"], True, up["world_fraction"])
+    original = groups.clone()
+    reserve_joint_reach(groups, 4096, u["mopd"]["reserve_reach_fraction_of_mix"])
+    fixed = groups == 7
+    assert fixed.sum() == 1229 and not fixed[:4096].any()
+    assert torch.equal(groups[~fixed], original[~fixed])
+    assert ((original[fixed] == 4) | (original[fixed] == 5)).all()
+    for ordinary in (False, True):
+        task, xyz = sample_task(torch.rand(len(ids), 4), weights, 3, ordinary, groups=groups)
+        assert (task[fixed] == 7).all() and (xyz[fixed, 2] == .2).all()
+    with pytest.raises(ValueError):
+        reserve_joint_reach(groups, 4096, 1.)
+
+
 def test_joint_pays_landing_once_and_still_requires_stop():
     d = course()
     d.cfg.update(stop=dict(speed=.2, yaw_rate=.4, turn_weight=0., brake_weight=0.,
@@ -569,7 +590,7 @@ def test_joint_speed_changes_with_width_and_actor_sees_replay_speed():
         d.restore(level, 0)
         d.spawn(env, ids, torch.zeros(1024, 3), torch.zeros(1024, 4))
         d.drive(j, ids, d.heading)
-        active = d.active
+        active = d.active & ~d.stairs
         expected = d.speeds[(d.width[active] / .05).round().long() - 1]
         assert d.speed[0] == (1.5 if level == 0 else 2.)
         if level:
@@ -578,10 +599,41 @@ def test_joint_speed_changes_with_width_and_actor_sees_replay_speed():
         actor = policy_command(j)
         levels = (d.width[active] / .05).round().long() - 1
         torch.testing.assert_close(actor[active, :2].norm(dim=1), .96 + .005 * levels)
-        torch.testing.assert_close(actor[~active, :2].norm(dim=1), torch.ones(256))
+        torch.testing.assert_close(actor[~d.active, :2].norm(dim=1), torch.ones(256))
         d.crossed[0] = True
         d.drive(j, ids, d.heading)
         assert not policy_command(j)[0, :2].any()
+
+
+def test_obstacle_signal_only_modulates_radius_during_cue_and_teacher_keeps_legacy_speed():
+    from steadybot.training.mjlab_pipeline.jump import policy_command
+    from steadybot.training.mjlab_pipeline.mopd import teacher_input
+    env, d = joint_course()
+    ids = torch.arange(env.num_envs)
+    d.spawn(env, ids, torch.zeros(1024, 3), torch.zeros(1024, 4))
+    j = NS(ditch=d, cfg={"universal": {}}, xyz=torch.ones(env.num_envs, 3))
+    d.drive(j, ids, torch.full_like(d.width, .6))
+    before = policy_command(j)
+    physical = j.xyz.clone()
+    d.triggered[1:] = True
+    d.crossed[4] = True
+    d.edge_distance[1:4] = torch.tensor([.9, .45, 0.])
+    d.edge_distance[d.stairs] = .45
+    cmd = policy_command(j)
+    torch.testing.assert_close(cmd[[0, 4]], before[[0, 4]])
+    torch.testing.assert_close(cmd[~d.active], before[~d.active])
+    torch.testing.assert_close(cmd[:, 2], before[:, 2])
+    torch.testing.assert_close(cmd[1:4, :2].norm(dim=1), torch.tensor([1., .96, .92]))
+    torch.testing.assert_close(cmd[d.stairs, :2].norm(dim=1), torch.full_like(d.width[d.stairs], .96))
+    torch.testing.assert_close(j.xyz, physical)
+    inputs = torch.cat((torch.randn(len(cmd), 57), cmd), dim=1)
+    rows = slice(None, d.count)
+    restored = teacher_input(inputs[rows], d, rows)
+    torch.testing.assert_close(restored[:, -3:], before[rows])
+    torch.testing.assert_close(restored[:, :-3], inputs[rows, :-3])
+    torch.testing.assert_close(inputs[:, -3:], cmd)
+    d.cfg.pop("range_command")
+    torch.testing.assert_close(policy_command(j), before)
 
 
 def test_joint_takeoff_needs_confirmed_flight_and_rewards_correct_timing_once():
@@ -611,9 +663,41 @@ def test_joint_takeoff_needs_confirmed_flight_and_rewards_correct_timing_once():
     first = j.terms["takeoff"].clone()
     assert first[0] > first[1] > 0 and first[0] > first[2] and first[-1] == 0
     assert first[8] == 0
-    assert ((first[[0,3,4,5,6,7]] - first[1]) * env.step_dt).tolist() == pytest.approx([20,15,20,10,0,20])
+    assert ((first[[0,3,4,5,6,7]] - first[1]) * env.step_dt).tolist() == pytest.approx([5,5,5,2.5,0,5])
+    assert d.pending_timing[[0,1,3,4,5,6,7,8,-1]].tolist() == pytest.approx([15,0,15,15,7.5,0,15,0,0])
     reward()
     torch.testing.assert_close(j.terms["takeoff"], first)
+
+
+def test_joint_timing_credit_requires_stable_far_bank_and_clears_on_reset():
+    env, d = joint_course()
+    z = torch.zeros(1024)
+    env.step_dt = .02
+    d.spawn(env, torch.arange(1024), torch.zeros(1024, 3), torch.zeros(1024, 4))
+    d.pending_timing.fill_(15.)
+    d.spawn(env, torch.tensor([2]), torch.zeros(1, 3), torch.zeros(1, 4))
+    class Scene(dict):
+        env_origins = torch.zeros(1024, 3)
+    env.scene = Scene(robot=NS(data=NS(heading_w=z, root_link_lin_vel_w=torch.zeros(1024, 3))))
+    env.sim.data = NS(geom_xpos=torch.ones(1024, 2, 3), subtree_com=torch.zeros(1024, 1, 3))
+    d.crossed.fill_(True)
+    d.confirmed = z.bool()
+    j = NS(base=0, phase=z, wheels=[0, 1], departing=z.bool(), touchdown=z.bool(), age=z,
+           left=~z.bool(), right=~z.bool(), vz=z, xy_speed=z, yaw_rate=z, tilt_cosine=z+1,
+           success=z.bool(), terms={k:z.clone() for k in ("travel","takeoff","landing","apex","failure")})
+    no = z.bool()
+    fall = no.clone()
+    fall[1] = True
+    gap = torch.zeros(1024, 2)
+    d.step(j, env, fall, gap, no)
+    assert not j.terms["landing"].any() and not d.pending_timing[1:3].any()
+    env.sim.data.geom_xpos[3, 0, 0] = .01
+    d.step(j, env, fall, gap, ~no)
+    assert (j.terms["landing"][[0,1,2,3,-1]] * env.step_dt).tolist() == pytest.approx([15,0,0,0,0])
+    assert not j.success.any()
+    j.terms["landing"].zero_()
+    d.step(j, env, fall, gap, ~no)
+    assert not j.terms["landing"].any()
 
 
 def test_joint_discounts_only_positive_ditch_runup():
@@ -628,7 +712,7 @@ def test_joint_discounts_only_positive_ditch_runup():
     d.confirmed = z.bool()
     j = NS(base=0, phase=z, wheels=[0, 1], departing=z.bool(), touchdown=z.bool(), age=z,
            left=~z.bool(), right=~z.bool(), vz=z, xy_speed=z, yaw_rate=z, tilt_cosine=z+1,
-           success=z.bool(), terms=dict(travel=z+5, takeoff=z.clone(), apex=z.clone(), failure=z.clone()))
+           success=z.bool(), terms=dict(travel=z+5, takeoff=z.clone(), apex=z.clone(), failure=z.clone(), landing=z.clone()))
     j.terms["travel"][1] = -5
     d.step(j, env, z.bool(), torch.zeros(1024, 2), z.bool())
     assert j.terms["travel"][[0, 1, -1]].tolist() == pytest.approx([1., -5., 5.])

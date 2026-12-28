@@ -7,6 +7,8 @@
       "lr_steps": 3000,
       "lr_floor": 3e-8,
       "ditch": {
+        "stairs": {"fraction": 0.125, "tread_m": 0.32, "rise_m": [0.02, 0.04]},
+        "range_command": {"span_m": 0.90, "edge_norm": 0.92},
         "yaw_by_level_deg": [0, 10, 25, 45, 70, 90, 120, 150, 180],
         "speed_by_level": [1.50, 1.55, 1.60, 1.65, 1.70, 1.78, 1.86, 1.93, 2.00],
         "actor_xy_by_level": [0.960, 0.965, 0.970, 0.975, 0.980, 0.985, 0.990, 0.995, 1.000],
@@ -17,13 +19,15 @@
         "flight": {
           "speed_weight": 4.0, "approach_weight": 1.0, "thrust_weight": 6.0,
           "timely_bonus": 20.0, "edge_window_m": 0.14,
-          "ideal_departure_m": [0.02, 0.06], "full_credit_speed_ratio": 0.70,
+          "ideal_departure_m": [0.0, 0.06], "full_credit_speed_ratio": 0.70,
+          "timing_landing_fraction": 0.75,
           "clearance_weight": 6.0, "rise_weight": 5.0, "clearance_m": 0.08,
           "rise_m": 0.06, "vz_m_s": 1.1
         }
       },
       "mopd": {
         "joint_ppo": true,
+        "reserve_reach_fraction_of_mix": 0.10,
         "warmup": 50,
         "ppo_weight": 1.0,
         "legacy_ppo_weight": 0.5,

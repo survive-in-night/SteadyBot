@@ -1,0 +1,17 @@
+{
+  "extends": "ditch.json",
+  "jump": {
+    "universal": {
+      "ditch": {
+        "stairs": {"fraction": 1.0, "tread_m": 0.32, "rise_m": [0.02, 0.04]},
+        "range_command": {"span_m": 0.90, "edge_norm": 0.92},
+        "speed_by_level": [1.50, 1.50, 1.50],
+        "actor_xy_by_level": [0.96, 0.965, 0.97],
+        "widths_m": [0.02, 0.03, 0.04],
+        "approach_m": [1.65, 1.95, 2.25],
+        "speed": 1.50,
+        "yaw_range_deg": 0
+      }
+    }
+  }
+}

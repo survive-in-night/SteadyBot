@@ -275,8 +275,14 @@ def ground(env, xy):
     if hasattr(getattr(env, "jump", None), "ditch"):
         # Reference clearance to bank height throughout flight across the gap.
         from .ditch import DECK
-        mask = env.jump.ditch.active.view(-1, *([1] * (xy.ndim - 2)))
-        return torch.where(mask, DECK, _ground(env, xy))
+        course = env.jump.ditch
+        mask = course.active.view(-1, *([1] * (xy.ndim - 2)))
+        deck = DECK
+        if getattr(course, "step_id", None) is not None:
+            x = xy[..., 0] - env.scene.env_origins[:, 0].view_as(mask)
+            h = course.step_height.view_as(mask)
+            deck = DECK + h * (x >= 0) + h * (x >= course.tread)
+        return torch.where(mask, deck, _ground(env, xy))
     return _ground(env, xy)
 
 

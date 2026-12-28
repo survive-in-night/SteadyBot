@@ -101,6 +101,14 @@ def actor_command(env):
     return policy_command(env.jump)
 
 
+def obstacle_xy(xy, distance, enabled, config):
+    """Encode planner range in the existing command radius during a jump cue."""
+    far = (distance / config["span_m"]).clamp(0, 1)
+    magnitude = 1. - (1. - config["edge_norm"]) * (1. - far)
+    signal = xy * magnitude[:, None] / xy.norm(dim=1, keepdim=True).clamp_min(1e-6)
+    return torch.where(enabled[:, None], signal, xy)
+
+
 def policy_command(j):
     """Hide the requested jump height until push-off, including the idle history."""
     if "universal" in j.cfg:
@@ -108,7 +116,10 @@ def policy_command(j):
             # Physical speed stays in the critic and rewards. Map the entire
             # ditch run-up range to the actor's unit disk before clipping.
             xy = j.xyz[:, :2]
-            scaled = torch.where(j.ditch.active[:, None], xy / j.ditch.command_scale[:, None], xy)
+            d = j.ditch
+            scaled = torch.where(d.active[:, None], xy / d.command_scale[:, None], xy)
+            if codec := d.cfg.get("range_command"):
+                scaled = obstacle_xy(scaled, d.edge_distance, d.active & d.triggered & ~d.crossed, codec)
             return bound_xyz(torch.cat((scaled, j.xyz[:, 2:]), 1))
         return bound_xyz(j.xyz)
     common = j.cfg.get("common_preload_z")
@@ -432,10 +443,13 @@ class Jump:
         self.reserve_get_up = cfg.get("universal", {}).get("reserve_get_up_worlds", False)
         self.jump_groups = None
         if cfg.get("universal", {}).get("reserve_jump_worlds") and not hasattr(env, "paired_trials"):
-            from .jump_mix import jump_groups
+            from .jump_mix import jump_groups, reserve_joint_reach
             self.jump_groups = jump_groups(torch.arange(len(zero), device=zero.device), len(zero),
                                            cfg["mix"]["percent"], self.get_up["jump_fraction"], self.reserve_get_up,
                                            world_fraction=self.get_up.get("world_fraction"))
+            mopd = cfg["universal"].get("mopd", {})
+            if mopd.get("joint_ppo"):
+                reserve_joint_reach(self.jump_groups, self.ditch.count, mopd.get("reserve_reach_fraction_of_mix", 0.))
         self.rising = torch.zeros_like(self.ticks, dtype=torch.bool)
         self.rise_hold = zero.clone()
         self.rise_best = zero.clone()

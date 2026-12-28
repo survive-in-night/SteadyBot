@@ -65,12 +65,12 @@ def collect(domain, checkpoint, folder, validation=False):
     import mjlab.tasks  # noqa: F401 - register before universal imports mdp
     from . import universal
     seed = 742 if validation else 1742
-    ditch = domain in ("ditch", "stop", "course")
+    ditch = domain in ("ditch", "stop", "course", "stairs")
     scenario = checkpoint.parent / "scenario.json" if ditch else Path("modes/universal_c/jump_mix.json")
-    if domain in ("stop", "course"):
+    if domain in ("stop", "course", "stairs"):
         if not validation:
             raise ValueError("The stop-required trial is validation only")
-        scenario = Path("modes/universal_c/ditch.json")
+        scenario = Path("modes/universal_c") / ("stairs.json" if domain == "stairs" else "ditch.json")
     elif validation and ditch:
         scenario = Path(os.environ["STEADYBOT_TEACHER_DITCH"]).parent / "scenario.json"
     folder.mkdir(exist_ok=True, parents=True)
@@ -89,11 +89,14 @@ def collect(domain, checkpoint, folder, validation=False):
         w.seed(seed)
         env.steadybot_episode_counters.zero_()
         env.instruments.last.fill_(-1)
-        level = 8
-        if domain == "course":
+        level = 0 if domain == "stairs" else 8
+        if validation:
             saved = torch.load(checkpoint, map_location="cpu", weights_only=False)["infos"]
+            config = saved["jump"]["universal"].get("ditch", {})
+            if codec := config.get("range_command"):
+                j.ditch.cfg["range_command"] = codec
+        if domain == "course":
             level = saved["ditch_state"][0]
-            config = saved["jump"]["universal"]["ditch"]
             if config["widths_m"] != j.ditch.cfg["widths_m"] or config["approach_m"] != j.ditch.cfg["approach_m"]:
                 raise ValueError("Validation course geometry differs from training")
             j.ditch.cfg["yaw_range_deg"] = config["yaw_by_level_deg"][level]
@@ -109,7 +112,7 @@ def collect(domain, checkpoint, folder, validation=False):
         alive = torch.ones_like(j.task, dtype=torch.bool)
         policy.reset(alive.clone())
         won = torch.zeros_like(alive)
-        cue, push, flight, bank = [torch.zeros_like(alive) for _ in range(4)]
+        cue, push, flight, bank, settled = [torch.zeros_like(alive) for _ in range(5)]
         speed = torch.zeros_like(j.ditch.width)
         departure = torch.zeros_like(speed)
         launch_speed = torch.zeros_like(speed)
@@ -119,6 +122,7 @@ def collect(domain, checkpoint, folder, validation=False):
             cue |= alive & j.ditch.triggered
             push |= alive & (j.phase == 2)
             if domain == "course":
+                settled |= alive & j.ditch.settled
                 first = alive & ~flight & (j.flight > 0)
                 departure = torch.where(first, j.ditch.launch_distance, departure)
                 launch_speed = torch.where(first, j.ditch.launch_speed, launch_speed)
@@ -142,13 +146,20 @@ def collect(domain, checkpoint, folder, validation=False):
                       cue=int(cue.sum()), push=int(push.sum()), flight=int(flight.sum()),
                       crossed=int((bank | won).sum()),
                       median_cue_speed=float(speed[cue].median()) if cue.any() else None)
+        if domain == "stairs":
+            report.update(steps=2, rise_m=report.pop("width"), tread_m=j.ditch.tread,
+                          stopped_after_flight=int((flight & won).sum()))
         if domain == "course":
             # Report the first confirmed flight, using the earlier departure
             # frame. Thresholds belong to the student's training profile.
             band = config.get("flight", {}).get("ideal_departure_m")
             if band:
                 near, far = band
-                report.update(timely=int((flight & (departure >= near) & (departure <= far)).sum()),
+                timely = flight & (departure >= near) & (departure <= far)
+                report.update(timely=int(timely.sum()), departure_band_m=band,
+                              timely_2_6cm=int((flight & (departure >= .02) & (departure <= .06)).sum()),
+                              timely_landed=int((timely & (settled | won)).sum()),
+                              timely_stopped=int((timely & won).sum()),
                               median_departure_m=float(departure[flight].median()) if flight.any() else None,
                               median_launch_vx=float(launch_speed[flight].median()) if flight.any() else None)
         (folder / f"{domain}.json").write_text(json.dumps(report))
@@ -160,7 +171,7 @@ def collect(domain, checkpoint, folder, validation=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("domain", choices=["mix", "ditch", "stop", "probe", "recovery", "course"])
+    parser.add_argument("domain", choices=["mix", "ditch", "stop", "probe", "recovery", "course", "stairs"])
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--validation", action="store_true")

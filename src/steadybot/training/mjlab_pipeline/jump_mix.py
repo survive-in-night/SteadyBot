@@ -80,6 +80,27 @@ def jump_groups(ids, count, weights, get_up_fraction, reserve_get_up=False, worl
     return groups
 
 
+def reserve_joint_reach(groups, ditch_count, fraction):
+    """Reserve extra ReachPoint worlds once, retaining the random task pool."""
+    mix = groups[ditch_count:]
+    if not 0 <= fraction <= 1:
+        raise ValueError("Invalid ReachPoint fraction")
+    quota = round(len(mix) * fraction)
+    if not quota:
+        return
+    # Draw proportionally from the two fixed jump cohorts outside the ditch.
+    # Spread the reassigned IDs over the map, including the viewer sample.
+    donors = [(mix == task).nonzero().flatten() for task in (JUMP, MOVING)]
+    available = sum(map(len, donors))
+    if quota >= available:
+        raise ValueError("ReachPoint reservation would exhaust the jump cohorts")
+    stationary = round(quota * len(donors[0]) / available)
+    for ids, count in zip(donors, (stationary, quota - stationary)):
+        if count:
+            pick = torch.arange(count, device=groups.device) * len(ids) // count
+            mix[ids[pick]] = REACH
+
+
 def sample_task(sample, weights, level, ordinary=False, full_range=False, groups=None, get_up_fraction=0.):
     u, v, a, s = sample.unbind(1)
     # Target episodes keep their task until termination. Only resample ordinary slots.
