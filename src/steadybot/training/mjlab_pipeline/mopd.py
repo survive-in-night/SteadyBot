@@ -54,6 +54,15 @@ def adapt_scale(config, scale, peak, target, stopped):
     return max(config["lr_scale_min"], min(scale, config["lr_scale_max"]))
 
 
+def reach_pressure(rate, guard):
+    """Interpolate between ordinary training and maximum retention support."""
+    if not guard or rate is None:
+        return 0.
+    if not 0 <= rate <= 1 or not 0 <= guard["floor"] < guard["target"] <= 1:
+        raise ValueError("Invalid ReachPoint success rate or protection thresholds")
+    return min(1., max(0., (guard["target"] - rate) / (guard["target"] - guard["floor"])))
+
+
 def save_best(checkpoint, output, updates):
     """Rank complete paired evaluations, ignoring noisy training returns."""
     def report(name):
@@ -71,6 +80,17 @@ def save_best(checkpoint, output, updates):
     score = .5 * legacy + .25 * crossing + .25 * stopping
     summary = dict(updates=updates, checkpoint=checkpoint.name, score=score,
                    legacy=legacy, crossing=crossing, stopping=stopping)
+    if (output / "course.json").exists():
+        course = report("course")
+        passed = course["successes"] / course["trials"]
+        width = course["width"]
+        # A harder course earns more for the same success rate. Never pay
+        # for increasing the width alone or count an unfinished landing.
+        score = (.30 * legacy + .20 * skills["reach"]
+                 + .30 * passed * (.5 + .5 * min(1., width / .45))
+                 + .10 * crossing + .10 * stopping)
+        summary.update(score=score, reach=skills["reach"], course=passed, width_m=width,
+                       course_speed=course.get("target_speed_m_s", 2.))
     data = json.dumps(summary, indent=2)
     (output / "score.json").write_text(data)
     best = checkpoint.parent / "best_mopd.json"
@@ -89,6 +109,8 @@ class Teachers:
     def __init__(self, actor, split, config):
         self.config = config
         self.lr_scale = 1.
+        self.reach_rate = None
+        self.reach_weight = config.get("reach_weight", 1.)
         self.replay = None
         if folder := os.getenv("STEADYBOT_BC_DATA"):
             from .sequence_bc import Sequences
@@ -105,6 +127,31 @@ class Teachers:
             model.reset()
             self.policies.append((rows, model))
             print(f"[MOPD] {domain} teacher: {checkpoint}", flush=True)
+
+    def protect_reach(self, rate):
+        guard = self.config.get("reach_guard")
+        if not guard:
+            return
+        pressure = reach_pressure(rate, guard)
+        self.reach_rate = rate
+        self.reach_weight = self.config["reach_weight"] * (1 + pressure * (guard["max_multiplier"] - 1))
+        if self.replay is not None:
+            self.replay.extra_reach = round(pressure * guard["extra_replays"])
+        print(f"[MOPD] ReachPoint solo={rate} teacher weight={self.reach_weight:.3f}", flush=True)
+
+    def restore_reach(self, checkpoint, updates, fallback):
+        if "reach_guard" not in self.config:
+            return
+        # Checkpoints precede their solo evaluation. Prefer that matching
+        # report on restart, otherwise retain the last measured rate.
+        report = checkpoint.parent / "evaluations" / str(updates) / f"universal_{updates}.json"
+        rate = fallback
+        if report.is_file():
+            trial = json.loads(report.read_text())
+            expected = dict(seed=742, updates=updates, trials_per_task=128, front_only=False)
+            if expected.items() <= trial["evaluation"].items():
+                rate = trial["success"]["reach"]
+        self.protect_reach(rate)
 
     @torch.no_grad()
     def score(self, obs, dest):

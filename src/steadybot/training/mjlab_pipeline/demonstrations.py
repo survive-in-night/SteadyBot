@@ -97,6 +97,10 @@ def collect(domain, checkpoint, folder, validation=False):
             if config["widths_m"] != j.ditch.cfg["widths_m"] or config["approach_m"] != j.ditch.cfg["approach_m"]:
                 raise ValueError("Validation course geometry differs from training")
             j.ditch.cfg["yaw_range_deg"] = config["yaw_by_level_deg"][level]
+            j.ditch.cfg["speed"] = (config["speed_by_level"][level]
+                                    if "speed_by_level" in config else config["speed"])
+            if "actor_xy_by_level" in config:
+                j.ditch.command_scale.fill_(j.ditch.cfg["speed"] / config["actor_xy_by_level"][level])
         j.ditch.restore(level, 0)
         j.ditch.schedule(13000)
         if hasattr(j.ditch, "guided"):
@@ -128,6 +132,7 @@ def collect(domain, checkpoint, folder, validation=False):
             rec.save(torch.full_like(j.task, 9), won)
         report = dict(seed=seed, successes=int(won.sum()), trials=len(won), width=j.ditch.cfg["widths_m"][level],
                       yaw_range_deg=j.ditch.cfg.get("yaw_range_deg", 0.),
+                      target_speed_m_s=j.ditch.cfg["speed"],
                       cue=int(cue.sum()), push=int(push.sum()), flight=int(flight.sum()),
                       crossed=int((bank | won).sum()),
                       median_cue_speed=float(speed[cue].median()) if cue.any() else None)

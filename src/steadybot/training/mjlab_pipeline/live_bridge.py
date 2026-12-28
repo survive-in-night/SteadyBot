@@ -604,6 +604,7 @@ class LiveTrainingBridge:
             if hasattr(jump, "ditch"):
                 course = jump.ditch
                 if jump.cfg["universal"].get("mopd", {}).get("joint_ppo"):
+                    fields["ditch_target_speed"] = course.speed[ids]
                     fields["joint_course"] = course.width.new_tensor([
                         course.count, self.env.num_envs, course.cfg["widths_m"][course.level],
                         course.cfg["yaw_by_level_deg"][course.level], course.streak, course.cfg["windows"],

@@ -104,6 +104,12 @@ def actor_command(env):
 def policy_command(j):
     """Hide the requested jump height until push-off, including the idle history."""
     if "universal" in j.cfg:
+        if hasattr(j, "ditch"):
+            # Physical speed stays in the critic and rewards. Map the entire
+            # ditch run-up range to the actor's unit disk before clipping.
+            xy = j.xyz[:, :2]
+            scaled = torch.where(j.ditch.active[:, None], xy / j.ditch.command_scale[:, None], xy)
+            return bound_xyz(torch.cat((scaled, j.xyz[:, 2:]), 1))
         return bound_xyz(j.xyz)
     common = j.cfg.get("common_preload_z")
     if common is None:
@@ -603,8 +609,9 @@ class Jump:
                 self.task[ids] = torch.where(mask, 5, self.task[ids])
                 self.rising[ids] &= ~mask
                 self.solo[ids] = True
-                self.commanded[ids] = torch.where(mask[:, None],
-                    self.xyz.new_tensor([self.ditch.cfg["speed"], 0., .2]), self.commanded[ids])
+                command = self.xyz.new_tensor([0., 0., .2]).expand(len(ids), 3).clone()
+                command[:, 0] = self.ditch.speed[ids]
+                self.commanded[ids] = torch.where(mask[:, None], command, self.commanded[ids])
             self.mix.reset(self, env, ids, orientations)
             if getattr(self,"evaluation",False):
                 self.mix.period[ids]=3.

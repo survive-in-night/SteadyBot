@@ -194,7 +194,7 @@ class Imitation:
             # Capture before auto-reset. Get Up shares task id 0 with Stand.
             j, cfg = self.env.jump, self.mopd.config
             weight = torch.where(j.rising, cfg.get("get_up_weight", 1.),
-                                 torch.where(j.task == 7, cfg.get("reach_weight", 1.), 1.))
+                                 torch.where(j.task == 7, self.mopd.reach_weight, 1.))
             self.targets[step, :, 18].copy_(weight)
             return
         if self.teacher is None:

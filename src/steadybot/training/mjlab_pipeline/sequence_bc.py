@@ -15,6 +15,7 @@ class Sequences:
             raise ValueError("BC replay needs both domains")
         self.ditch_fraction = ditch_fraction
         self.focus_takeoff = focus_takeoff
+        self.extra_reach = 0
         self.groups = {}
         for domain in ("mix", "ditch", "recovery"):
             if domain == "recovery" and not (folder / "recovery.pt").exists():
@@ -45,8 +46,13 @@ class Sequences:
         for i in range(worlds):
             if i < ditch:
                 skill = 9
+            elif coverage:
+                skill = coverage.pop()
+            elif i >= worlds - self.extra_reach and 7 in self.groups:
+                # Only replace unreserved legacy draws, retaining all other skills.
+                skill = 7
             else:
-                skill = coverage.pop() if coverage else self.rng.choice(self.mix)
+                skill = self.rng.choice(self.mix)
             row = self.rng.choice(self.groups[skill])
             start = self.rng.randint(0, max(0, len(row) - steps))
             if self.focus_takeoff and i < ditch // 2:

@@ -31,6 +31,20 @@ class Ditch:
         self.probes = min(128, self.count)
         self.widths = self.width.new_tensor(cfg["widths_m"])
         self.approaches = self.width.new_tensor(cfg["approach_m"])
+        self.speeds = None
+        if "speed_by_level" in cfg:
+            speeds = cfg["speed_by_level"]
+            if (len(speeds) != len(self.widths) or sorted(speeds) != speeds
+                    or not all(math.isfinite(v) and v > 0 for v in speeds)):
+                raise ValueError("Expected one positive, nondecreasing speed per ditch level")
+            self.speeds = self.width.new_tensor(speeds)
+            commands = cfg["actor_xy_by_level"]
+            if (len(commands) != len(speeds) or sorted(set(commands)) != commands
+                    or not all(0 < v <= 1 for v in commands)):
+                raise ValueError("Ditch actor commands must increase within (0, 1]")
+            self.command_scales = self.speeds / self.width.new_tensor(commands)
+        self.command_scale = torch.ones_like(self.width)
+        self.speed = torch.full_like(self.width, cfg.get("speed", 0.))
         self.yaw_limits = self.width.new_tensor(cfg.get(
             "yaw_by_level_deg", [cfg.get("yaw_range_deg", 0.)] * len(self.widths)))
         if self.yaw_limits.shape != self.widths.shape:
@@ -62,6 +76,8 @@ class Ditch:
         self.clearance = self.width.clone()
         self.launch_speed = self.width.clone()
         self.launch_vz = self.width.clone()
+        self.launch_distance = self.width.clone()
+        self.paid = self.width.bool()
         self.takeoff_stats = self.width.new_zeros(3)
         self.help_scale = self.width.new_zeros(())
         self.help_used = self.width.clone()
@@ -88,6 +104,11 @@ class Ditch:
         old = positions.clone()
         rotation = orientations.clone()
         self.width[ids] = self.widths[levels]
+        self.speed[ids] = self.speeds[levels] if self.speeds is not None else self.cfg["speed"]
+        if self.speeds is not None:
+            self.command_scale[ids] = self.command_scales[levels]
+        self.paid[ids] = False
+        self.launch_distance[ids] = 0.
         env.sim.model.geom_pos[ids, self.far_id, 0] = 3. + self.width[ids]
         positions[:, :2] = env.scene.env_origins[ids, :2]
         positions[:, 0] -= distance
@@ -133,7 +154,8 @@ class Ditch:
     def drive(self, j, ids, heading):
         # The far bank is always east. Rotate the command, not the course.
         direction = torch.stack((heading.cos(), -heading.sin()), 1)
-        speed = self.cfg["speed"] * (~self.crossed[ids]).float()
+        target = self.speed[ids] if self.speeds is not None else self.cfg["speed"]
+        speed = target * (~self.crossed[ids]).float()
         j.xyz[ids, :2] = torch.where(self.active[ids, None], direction * speed[:, None], j.xyz[ids, :2])
 
     def command(self, j, x, heading=None):
@@ -191,6 +213,13 @@ class Ditch:
         dt = env.step_dt
         x = env.sim.data.geom_xpos[:, j.wheels, 0] - env.scene.env_origins[:, :1]
         front, rear = x.amax(1), x.amin(1)
+        if "timely_bonus" in self.cfg.get("flight", {}):
+            self.launch_distance.copy_(torch.where(j.departing, -front, self.launch_distance))
+        if "runup_travel_scale" in self.cfg:
+            # Keep braking, turn credit and negative costs at full strength.
+            travel = j.terms["travel"]
+            runup = self.active & ~self.crossed & ~self.launched
+            travel.sub_(runup * travel.relu() * (1 - self.cfg["runup_travel_scale"]))
         # Both wheels must leave the near bank before crossing the lip.
         self.launched = torch.where(j.departing, front <= 0, self.launched)
         self.launched &= ~(j.left | j.right) | j.touchdown
@@ -214,7 +243,7 @@ class Ditch:
         progress = torch.minimum(rear, self.width)
         gain = (progress - self.best).clamp(0, .06)
         self.best = torch.maximum(self.best, progress)
-        j.terms["travel"] += self.active * (gain * 5 + won.float() * 20) / dt
+        j.terms["travel"] += self.active * (gain * self.cfg.get("progress_per_m", 5.) + won.float() * 20) / dt
         j.terms["failure"] -= (failed & ~fall & self.active).float() * 5 / dt
         if "flight" in self.cfg:
             self.flight_reward(j, env, gap, failed, won, gain)
@@ -231,7 +260,8 @@ class Ditch:
         vx = env.scene["robot"].data.root_link_lin_vel_w[:, 0]
         # Pay per new metre, so driving slowly for more steps doesn't help.
         approach = self.active & ~failed & ~self.launched & ~self.crossed & j.left & j.right
-        match = (1 - (vx / self.cfg["speed"] - 1).abs()).clamp_min(0)
+        target = self.speed if self.speeds is not None else self.cfg["speed"]
+        match = (1 - (vx / target - 1).abs()).clamp_min(0)
         j.terms["travel"] += w["approach_weight"] * approach * gain * match.square() / dt
         launch = self.active & j.departing & self.launched & ~failed
         self.lift_com.copy_(torch.where(launch, com, self.lift_com))
@@ -240,13 +270,21 @@ class Ditch:
         airborne = self.active & self.launched & ~self.crossed & ~failed & ~j.left & ~j.right
         for best, value in ((self.rise, com - self.lift_com), (self.clearance, gap.amin(1))):
             best.copy_(torch.where(airborne, torch.maximum(best, value), best))
-        speed = (self.launch_speed / self.cfg["speed"]).clamp(0, 1)
+        speed = (self.launch_speed / target).clamp(0, 1)
         thrust = (self.launch_vz / w["vz_m_s"]).clamp(0, 1)
         # Pay once at confirmed liftoff and once after a stable far-bank landing.
         confirmed = airborne & self.confirmed
+        timing = 0.
+        if "timely_bonus" in w:
+            # Use wheel position at departure, not after flight confirmation.
+            confirmed = confirmed & self.triggered & ~self.paid
+            self.paid |= confirmed
+            speed = (1 - (self.launch_speed / target - 1).abs()).clamp_min(0)
+            proximity = (1 - self.launch_distance / w["edge_window_m"]).clamp(0, 1)
+            timing = w["timely_bonus"] * proximity * speed * (self.launch_distance >= 0)
         self.takeoff_stats += torch.stack((confirmed.sum(), (self.launch_speed * confirmed).sum(),
                                            (self.launch_vz * confirmed).sum()))
-        j.terms["takeoff"] += confirmed * (w["speed_weight"] * speed + w["thrust_weight"] * thrust) / dt
+        j.terms["takeoff"] += confirmed * (timing + w["speed_weight"] * speed + w["thrust_weight"] * thrust) / dt
         quality = (w["clearance_weight"] * (self.clearance / w["clearance_m"]).clamp_max(1)
                    + w["rise_weight"] * (self.rise / w["rise_m"]).clamp_max(1))
         j.terms["apex"] += (won & self.active) * quality / dt

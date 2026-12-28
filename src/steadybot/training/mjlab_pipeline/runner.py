@@ -195,6 +195,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     jump.ditch.advance(promote=transfer is None or joint)
                     if joint:
                         result["ditch_yaw_deg"] = jump.ditch.cfg["yaw_by_level_deg"][jump.ditch.level]
+                        course_cfg = jump.ditch.cfg
+                        if "speed_by_level" in course_cfg:
+                            result["ditch_target_speed"] = course_cfg["speed_by_level"][jump.ditch.level]
+                        if mopd is not None and mopd.reach_rate is not None:
+                            result["reach_solo"] = mopd.reach_rate
+                            result["reach_teacher_weight"] = mopd.reach_weight
                         for label, rate in zip(("stand", "reach"), jump.skills.retention):
                             if rate is not None:
                                 result["legacy_" + label] = rate
@@ -373,6 +379,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 print(f"[Solo] {domain} updates={updates} exit={result.returncode}", flush=True)
                 if result.returncode:
                     return
+                if domain == "mix":
+                    teachers = self.alg.imitation.mopd
+                    teachers.restore_reach(checkpoint, updates, teachers.reach_rate)
             from .mopd import save_best
             save_best(checkpoint, output, updates)
         finally:
@@ -470,6 +479,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 mopd = getattr(self.alg.imitation, "mopd", None)
                 if mopd is not None:
                     checkpoint_infos["mopd_lr_scale"] = mopd.lr_scale
+                    checkpoint_infos["reach_solo"] = mopd.reach_rate
             checkpoint_infos.update(jump=self.jump, jump_initial=Path(path).name == "initial.pt", geometry=self.jump_geometry, jump_level=self._steadybot_training_env.unwrapped.jump.level,
                                     jump_skills=vars(self._steadybot_training_env.unwrapped.jump.skills))
         checkpoint_infos.update({
@@ -633,6 +643,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         mopd = getattr(getattr(self.alg, "imitation", None), "mopd", None)
         if load_cfg is None and mopd is not None:
             mopd.lr_scale = meta.get("mopd_lr_scale", 1.)
+            mopd.restore_reach(Path(path), saved["iter"] + 1, meta.get("reach_solo"))
         if (self.jump or {}).get("universal") and meta.get("geometry")!=self.jump_geometry:
             raise ValueError("Universal C requires a matching dual-roll checkpoint")
         physical_transfer=bool(self.velocity_cfg and not meta.get("sensor_profile") and load_cfg=={"actor":True})

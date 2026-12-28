@@ -1033,6 +1033,8 @@ class ViserLiveViewer:
                 )
             if active:
                 state_notice += f"Ditch {width*100:.0f} cm · Jump cue issued {bool(cue)}<br>"
+                if "ditch_target_speed" in frame:
+                    state_notice += f"Run-up target {frame['ditch_target_speed'][selected]:.2f} m/s<br>"
                 if "ditch_stop" in frame:
                     crossed, edge, held, required, speed, yaw = frame["ditch_stop"][selected]
                     ditch_phase = "Brake" if crossed else ("Edge recovery" if edge > 0 else "Cross")

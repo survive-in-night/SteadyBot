@@ -468,6 +468,12 @@ def test_replay_preserves_all_skills_and_takeoff(tmp_path):
     assert (data[past, :, 0] == 9).sum() == 8
     assert (data[past+48, :4, 68] == 2).all()
     assert set(data[past, 8:, 0].tolist()) == {0, 1, 3, 4, 5, 7, 10, 11}
+    replay.ditch_fraction = .25
+    replay.extra_reach = 5
+    data, past = replay.batch("cpu", worlds=20)
+    tasks = data[past, :, 0]
+    assert (tasks == 9).sum() == 5 and (tasks[-5:] == 7).all()
+    assert set(tasks[5:13].tolist()) == {0, 1, 3, 4, 5, 7, 10, 11}
 
 
 def test_mopd_priority_scales_only_valid_teacher_gradient():
@@ -540,3 +546,120 @@ def test_joint_pays_landing_once_and_still_requires_stop():
     torch.testing.assert_close(j.terms["travel"]*.02, z+6)
     assert not d.stop_reward(j, env, ~z.bool(), ~z.bool()).any()
     assert not j.terms["travel"].any()
+
+
+def joint_course():
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    u = load_scenario_program(Path("modes/universal_c/joint.json")).document["jump"]["universal"]
+    env = NS(device="cpu", num_envs=1024, cfg=NS(seed=742), steadybot_episode_counters=torch.zeros(1024),
+             sim=NS(mj_model=NS(geom=lambda name: NS(id=0)), model=NS(geom_pos=torch.zeros(1024, 1, 3))),
+             scene=NS(env_origins=torch.zeros(1024, 3)), push_schedule=torch.zeros(1024, 3))
+    return env, Ditch(env, dict(u["ditch"], fraction=.75))
+
+
+def test_joint_speed_changes_with_width_and_actor_sees_replay_speed():
+    from steadybot.training.mjlab_pipeline.jump import policy_command
+    env, d = joint_course()
+    ids = torch.arange(env.num_envs)
+    j = NS(ditch=d, cfg={"universal": {}}, xyz=torch.ones(env.num_envs, 3))
+    for level in (0, 8):
+        d.restore(level, 0)
+        d.spawn(env, ids, torch.zeros(1024, 3), torch.zeros(1024, 4))
+        d.drive(j, ids, d.heading)
+        active = d.active
+        expected = d.speeds[(d.width[active] / .05).round().long() - 1]
+        assert d.speed[0] == (1.5 if level == 0 else 2.)
+        if level:
+            assert (expected < 2.).any()
+        torch.testing.assert_close(j.xyz[active, :2].norm(dim=1), expected)
+        actor = policy_command(j)
+        levels = (d.width[active] / .05).round().long() - 1
+        torch.testing.assert_close(actor[active, :2].norm(dim=1), .96 + .005 * levels)
+        torch.testing.assert_close(actor[~active, :2].norm(dim=1), torch.ones(256))
+        d.crossed[0] = True
+        d.drive(j, ids, d.heading)
+        assert not policy_command(j)[0, :2].any()
+
+
+def test_joint_takeoff_needs_confirmed_flight_and_rewards_correct_timing_once():
+    env, d = joint_course()
+    z = torch.zeros(1024)
+    env.step_dt = .02
+    env.sim.data = NS(subtree_com=torch.zeros(1024, 1, 3))
+    env.scene = {"robot": NS(data=NS(root_link_lin_vel_w=torch.full((1024, 3), 1.5)))}
+    j = NS(base=0, departing=~z.bool(), vz=z+1.1, left=z.bool(), right=z.bool(),
+           terms=dict(takeoff=z.clone(), apex=z.clone(), travel=z.clone()))
+    d.speed.fill_(1.5)
+    d.launched.fill_(True)
+    d.triggered.fill_(True)
+    d.confirmed = z.bool()
+    d.launch_distance[:2] = torch.tensor([.03, .3])
+    def reward():
+        d.flight_reward(j, env, torch.zeros(1024, 2), z.bool(), z.bool(), z)
+    reward()
+    assert not j.terms["takeoff"].any()
+    j.departing.zero_()
+    d.confirmed.fill_(True)
+    d.launch_speed[2] = 2.5
+    reward()
+    first = j.terms["takeoff"].clone()
+    assert first[0] > first[1] > 0 and first[0] > first[2] and first[-1] == 0
+    reward()
+    torch.testing.assert_close(j.terms["takeoff"], first)
+
+
+def test_joint_discounts_only_positive_ditch_runup():
+    env, d = joint_course()
+    env.step_dt = .02
+    z = torch.zeros(1024)
+    class Scene(dict):
+        env_origins = torch.zeros(1024, 3)
+    env.scene = Scene(robot=NS(data=NS(heading_w=z, root_link_lin_vel_w=torch.zeros(1024, 3))))
+    env.sim.data = NS(geom_xpos=torch.zeros(1024, 2, 3), subtree_com=torch.zeros(1024, 1, 3))
+    d.speed.fill_(1.5)
+    d.confirmed = z.bool()
+    j = NS(base=0, wheels=[0, 1], departing=z.bool(), touchdown=z.bool(), age=z,
+           left=~z.bool(), right=~z.bool(), vz=z, xy_speed=z, yaw_rate=z, tilt_cosine=z+1,
+           success=z.bool(), terms=dict(travel=z+5, takeoff=z.clone(), apex=z.clone(), failure=z.clone()))
+    j.terms["travel"][1] = -5
+    d.step(j, env, z.bool(), torch.zeros(1024, 2), z.bool())
+    assert j.terms["travel"][[0, 1, -1]].tolist() == pytest.approx([1., -5., 5.])
+
+
+def test_guard_uses_solo_not_rollout_and_releases_when_recovered(tmp_path):
+    from steadybot.training.mjlab_pipeline.mopd import Teachers
+    t = Teachers.__new__(Teachers)
+    t.config = dict(reach_weight=1.5, reach_guard=dict(target=.72, floor=.55, max_multiplier=3, extra_replays=5))
+    t.replay = NS()
+    t.protect_reach(.33)
+    assert t.reach_weight == 4.5 and t.replay.extra_reach == 5
+    t.protect_reach(.65)
+    assert 1.5 < t.reach_weight < 4.5 and 0 < t.replay.extra_reach < 5
+    report = tmp_path / "evaluations/11400/universal_11400.json"
+    report.parent.mkdir(parents=True)
+    report.write_text(json.dumps(dict(evaluation=dict(seed=742, updates=11400, trials_per_task=128,
+                                                    front_only=False), success=dict(reach=93/128))))
+    t.restore_reach(tmp_path / "model_11399.pt", 11400, .33)
+    assert t.reach_weight == 1.5 and t.replay.extra_reach == 0
+    t.restore_reach(tmp_path / "model_11425.pt", 11426, .33)
+    assert t.reach_weight == 4.5
+
+
+def test_joint_ranking_counts_course_stops_and_protects_reach(tmp_path):
+    from steadybot.training.mjlab_pipeline.mopd import save_best
+    output = tmp_path / "eval"
+    output.mkdir()
+    for name in ("ditch", "stop"):
+        (output / f"{name}.json").write_text(json.dumps(dict(successes=0, trials=128)))
+    (output / "probe.json").write_text(json.dumps({
+        side: dict(stood=0, trials=128) for side in ("supine", "prone")
+    }))
+    for i, (reach, wins) in enumerate(((98, 3), (93, 49), (43, 50))):
+        path = tmp_path / f"model_{i}.pt"
+        path.write_text(str(i))
+        (output / "course.json").write_text(json.dumps(dict(successes=wins, crossed=128, trials=128, width=.05)))
+        (output / f"universal_{i}.json").write_text(json.dumps(dict(success=dict(reach=reach/128))))
+        save_best(path, output, i)
+    best = json.loads((tmp_path / "best_mopd.json").read_text())
+    assert best["course"] == 49/128 and best["reach"] == 93/128
+    assert (tmp_path / "best_mopd.pt").read_text() == "1"

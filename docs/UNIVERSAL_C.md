@@ -783,3 +783,32 @@ requires a 0.5 s stop. Evaluate retention separately using the independent
 128-start reports at update 11050, then every 100 updates from 11100.
 `course.json` measures the current level. `ditch.json` and `stop.json`
 keep their fixed 45 cm benchmarks.
+
+The joint profile pairs each width with a physical speed and an actor
+command in `modes/universal_c/joint.json`. The 5 cm course targets 1.50 m/s
+and the 45 cm course targets 2.00 m/s. Replayed easier levels retain their
+own speeds. The policy consumes a unit-disk XY command. For ditch approaches,
+use the corresponding `actor_xy_by_level` magnitude (0.96 through 1.00)
+along the heading to the far bank, then zero after crossing. Raw speeds
+above 1 would all clip to the same magnitude. The critic, speed rewards
+and Viser use m/s. Jump Mix commands and the fixed 45 cm tests are unchanged.
+
+The joint reward discounts positive ground travel during run-up and reduces
+per-metre progress credit. A confirmed jump after the cue earns a timing
+bonus based on the leading wheel's distance from the edge at departure.
+It peaks at the edge, drops to zero 18 cm early and rewards matching the
+requested speed. Overspeed reduces the bonus. The existing landing bonus
+and stop requirement still apply.
+
+ReachPoint protection uses independent 128-start checks with seed 742.
+Below 72% success, the Jump Mix teacher weight for ReachPoint increases
+linearly from 1.5 to 4.5 at 55%, and up to five extra replay sequences
+are reserved from the discretionary legacy slots. These adjustments
+recede as success recovers. The latest solo rate is saved in checkpoints.
+When resuming at an evaluation boundary the matching report takes priority.
+
+Joint checkpoint ranking combines 30% mean legacy success, 20% ReachPoint,
+30% current course success scaled by `0.5 + 0.5 * width / 0.45` (metres),
+10% straight crossing and 10% turn-and-stop performance at 45 cm.
+Only completed stops count on the current course. The score for the
+original MOPD profile remains unchanged.
