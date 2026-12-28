@@ -1040,9 +1040,22 @@ class ViserLiveViewer:
                     f"Ditch gate {target*100:.0f} cm · ±{yaw_limit:.0f}° · "
                     f"Passed windows {int(streak)}/{int(windows)}<br>"
                 )
+                if "ditch_solo" in frame:
+                    trials, update, measured, wins, sampled, interval = frame["ditch_solo"]
+                    required = int(np.ceil(float(frame["ditch_gate"][1]) * trials))
+                    result = (f"{int(wins)}/{int(trials)} at {measured*100:.0f} cm · Update {int(update)}"
+                              if wins >= 0 else "Awaiting first evaluation")
+                    state_notice += (
+                        f"Solo stops · {result}<br>"
+                        f"Need {required}/{int(trials)} stops · Evaluated every {int(interval)} updates<br>"
+                    )
+                    if sampled >= 0:
+                        state_notice += f"PPO stops {sampled:.1%} · Diagnostic only<br>"
             if active:
                 obstacle = (f"2 steps · Rise {step*100:.1f} cm · Tread {width*100:.0f} cm"
                             if step else f"Ditch {width*100:.0f} cm")
+                if not step and "ditch_solo" in frame and "joint_course" in frame:
+                    obstacle += " · Preview" if width > target else " · Replay" if width < target else ""
                 state_notice += f"{obstacle} · Jump cue issued {bool(cue)}<br>"
                 if step and "stair_edge" in frame:
                     edge = int(frame["stair_edge"][selected])
@@ -1072,12 +1085,12 @@ class ViserLiveViewer:
                         f"Takeoff X {vx:.2f} · COM Z {vz:.2f} m/s<br>"
                         f"Wheel clearance {clearance*100:.1f} cm · COM rise after lift {rise*100:.1f} cm<br>"
                     )
-                if "ditch_gate" in frame and not (step and mixed):
+                if "ditch_solo" not in frame and "ditch_gate" in frame and not (step and mixed):
                     trials, threshold = frame["ditch_gate"]
                     required = int(np.ceil(float(threshold) * int(trials)))
                     result = str(round(rate * trials)) if rate >= 0 else "–"
                     state_notice += f"PPO window {result}/{int(trials)} · Need {required} stops<br>"
-                elif rate >= 0 and not (step and mixed):
+                elif "ditch_solo" not in frame and rate >= 0 and not (step and mixed):
                     state_notice += f"Solo success {rate:.1%}<br>"
         self.stats.content = (
             state_notice

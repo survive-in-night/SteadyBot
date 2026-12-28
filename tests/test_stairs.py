@@ -54,7 +54,9 @@ def course(mode="stairs", n=128):
 
 def test_joint_reserves_steps_without_contaminating_solo_ditch_probes_or_mix():
     env, d = course("joint", 16384)
-    assert torch.equal(d.stairs.nonzero().flatten(), torch.arange(3584, 4096))
+    assert torch.equal(d.stairs.nonzero().flatten(), torch.arange(2458, 4096))
+    assert d.stairs.sum() == round(.10 * env.num_envs)
+    assert d.gap_count == 2458 and (~d.active).sum() == 12288
     assert not d.stairs[:128].any()
     geom = env.sim.model.geom_pos
     assert (geom[~d.stairs, d.step_id, 2] == -32.).all()
@@ -67,6 +69,106 @@ def test_joint_reserves_steps_without_contaminating_solo_ditch_probes_or_mix():
     assert d.step_height[d.stairs].amin() >= .02 and d.step_height[d.stairs].amax() <= .04
     torch.testing.assert_close(geom[d.stairs, d.far_id, 2], .2 + 2 * d.step_height[d.stairs])
     torch.testing.assert_close(geom[d.stairs, d.step_id, 2], .2 + d.step_height[d.stairs])
+
+
+@pytest.mark.parametrize("level", [0, 4, 8])
+def test_joint_preview_replay_and_stairs_use_separate_draws(level):
+    env, d = course("joint", 16384)
+    d.restore(level, 0)
+    ids = torch.arange(env.num_envs)
+    draw = ((ids - d.probes + .5) / (d.gap_count - d.probes)).clamp(0, 1)
+    levels = d.levels(ids, draw)
+    gaps = levels[d.active & ~d.stairs]
+    assert (gaps[:128] == level).all()
+    assert (gaps > level).sum() == (round(.2 * len(gaps)) if level < 8 else 0)
+    assert (gaps < level).sum() == (round(.2 * len(gaps)) if level > 0 else 0)
+    assert gaps.max() == min(8, level + 1)
+    assert (levels[d.stairs] == 0).all()
+    d.spawn(env, ids, torch.zeros(len(ids), 3), torch.zeros(len(ids), 4))
+    assert (d.heading[d.stairs] == 0).all() and (d.speed[d.stairs] == 1.5).all()
+    assert (d.edge_distance[d.stairs] - 1.65).abs().max() <= .101
+    before = d.width.clone()
+    subset = torch.tensor([0, 172, 2457, 2458, 5000])
+    d.spawn(env, subset, torch.zeros(len(subset), 3), torch.zeros(len(subset), 4))
+    assert torch.equal(d.width, before)
+
+
+def solo_report(d, update, wins):
+    return dict(seed=742, trials=128, successes=wins, crossed=128, updates=update,
+                width=d.cfg["widths_m"][d.level], level=d.level, assisted=False, deterministic=True)
+
+
+def test_joint_only_consecutive_independent_stops_promote_across_resume():
+    _, d = course("joint", 16384)
+    d.resume({"ditch_state": (0, 2)})
+    assert d.streak == 0
+    assert d.observe_solo(solo_report(d, 12100, 64), 12100)
+    for wins in [0, 128, 128]:
+        d.result.zero_()
+        d.result[:wins] = 1
+        d.advance()
+        assert d.streak == 1 and d.rate == .5 and d.level == 0
+    assert d.training_rate == 1
+    assert not d.observe_solo(solo_report(d, 12100, 128), 12100)
+    d.observe_solo(solo_report(d, 12200, 63), 12200)
+    assert d.streak == 0
+    d.observe_solo(solo_report(d, 12300, 64), 12300)
+    d.observe_solo(solo_report(d, 12500, 64), 12500)
+    assert d.streak == 1 and d.level == 0
+    _, resumed = course("joint", 16384)
+    resumed.resume(dict(ditch_state=(d.level, d.streak), ditch_solo=d.last_solo))
+    assert not resumed.observe_solo(solo_report(resumed, 12500, 128), 12500)
+    resumed.observe_solo(solo_report(resumed, 12600, 64), 12600)
+    assert resumed.level == 1 and resumed.streak == 0 and resumed.last_solo["width"] == .05
+    assert resumed.target.item() == pytest.approx(.10)
+    assert resumed.distance.item() == pytest.approx(1.95)
+    assert (resumed.width[:128] == .05).all()  # No moving geometry mid-episode.
+
+
+def test_joint_rejects_stale_incomplete_or_assisted_solo_results():
+    _, d = course("joint", 16384)
+    valid = solo_report(d, 12100, 128)
+    with pytest.raises(ValueError):
+        d.observe_solo(None, 12100)
+    for key, value in (("seed", 42), ("width", .45), ("level", 1), ("assisted", True),
+                       ("deterministic", False), ("successes", 129), ("trials", 127), ("updates", 12000)):
+        with pytest.raises(ValueError):
+            d.observe_solo({**valid, key: value}, 12100)
+    assert d.last_solo is None and d.level == d.streak == 0
+
+
+def test_joint_runner_commits_gate_before_other_evaluations(tmp_path, monkeypatch):
+    import json
+    from steadybot.training.mjlab_pipeline.runner import SteadyBotOnPolicyRunner
+
+    env, d = course("joint", 16384)
+    d.observe_solo(solo_report(d, 12100, 64), 12100)
+    runner = SteadyBotOnPolicyRunner.__new__(SteadyBotOnPolicyRunner)
+    runner._steadybot_training_env = NS(unwrapped=env)
+    runner.jump = program("joint").document["jump"]
+    runner.live_bridge = None
+    runner.current_learning_iteration = 12199
+    runner._jump_evaluations = {12200}
+    path = tmp_path / "model_12199.pt"
+    calls = []
+
+    def run(args, **kwargs):
+        domain = args[4]
+        calls.append(domain)
+        if domain == "course":
+            (Path(args[6]) / "course.json").write_text(json.dumps(solo_report(d, 12200, 64)))
+            return NS(returncode=0)
+        assert json.loads(path.read_text())["ditch_state"] == [1, 0]
+        return NS(returncode=1)
+
+    monkeypatch.setattr("subprocess.run", run)
+    runner._save_snapshot = lambda p, infos=None: Path(p).write_text(json.dumps(
+        dict(ditch_state=(d.level, d.streak), ditch_solo=d.last_solo)))
+    runner.save(str(path))
+    runner.save(str(path))
+    assert calls == ["course", "ditch"]
+    assert json.loads(path.read_text())["ditch_solo"]["updates"] == 12200
+    assert not path.with_suffix(".pt.tmp").exists()
 
 
 def test_partial_reset_rises_are_local_to_each_world_and_each_wheel():

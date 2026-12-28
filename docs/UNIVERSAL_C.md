@@ -772,17 +772,19 @@ python -m steadybot.entrypoints.ditch_queue --joint --mix-teacher $mix --ditch-t
 
 Add `--resume <path-to-joint-checkpoint>` to continue a joint run. The
 3,000 updates span iterations 11000 through 13999. Jump Mix keeps 12,288
-worlds. The other 4,096 worlds include 3,584 ditches and 512 staircases.
+worlds. The other 4,096 worlds include 2,458 ditches and 1,638 staircases.
+The staircase share is 40% of obstacle worlds, about 10% of all robots.
 All worlds train with PPO. The two frozen teachers supervise their original
 domains. The stair worlds train without a ditch imitation target.
 Every fourth optimizer step rehearses expert sequences.
 
 The course starts with a straight 5 cm gap and progresses to 45 cm with
-up to 180 degrees of initial heading error. Each promotion requires three
-consecutive windows of at least 80% success in 128 training worlds without
+up to 180 degrees of initial heading error. Each promotion requires at
+least 64 successful stops in each of two consecutive independent checks
+on the same 128 starts (seed 742). The deterministic student runs without
 assistance. A controlled landing earns a one-time bonus. Success also
-requires a 0.5 s stop. Evaluate retention separately using the independent
-128-start reports at update 11050, then every 100 updates from 11100.
+requires a 0.5 s stop. Checks run at update 11050, then every 100 updates
+from 11100. The checkpoint stores the last result and the current streak.
 `course.json` measures the current level. `ditch.json` and `stop.json`
 keep their fixed 45 cm benchmarks. The separate `stairs.json` report
 counts arrivals and successful stops on two steps at the checkpoint's
@@ -819,7 +821,7 @@ At deployment a planner or forward sensor must provide this range.
 The simulation supplies it from scene geometry. The downward velocity
 radar alone cannot provide it.
 
-In the joint run, worlds 3584–4095 face two physical steps with a 32 cm
+In the joint run, worlds 2458–4095 face two physical steps with a 32 cm
 tread. Both risers have the same height. A separate schedule in
 `joint.json` starts at 3 cm per step on update 11750. The maximum rises
 by 1 cm every 150 updates, reaching 15 cm per step at 13550. Each reset
@@ -834,7 +836,9 @@ Wall impacts block airborne credit and cannot supply tread support.
 When the body overhangs the next step, the low-base check uses the lower
 wheel surface. Body, corner and leg contacts still cause immediate falls.
 Both wheels must reach the top and the robot must stop there for 0.5 s.
-In Viser select world 3840 in the standard 16-world sample.
+The stair approach stays straight at 1.50 m/s with a nominal distance
+of 1.65 m as the gap widens. In Viser select world 3277 in the standard
+16-world sample.
 The standalone profile `modes/universal_c/stairs.json` has 14 levels
 from 2 to 15 cm. Each test uses the same 1.65 m nominal approach and
 1.50 m/s target speed. To check the checkpoint's height on 128 straight starts without assistance,
@@ -874,10 +878,13 @@ ReachPoint practice (1,229 at the default batch size). These slots come
 proportionally from stationary and moving jumps. The random pool still
 selects ReachPoint as well.
 `reach_world_fraction` reports its current share across all worlds.
-The promotion gate counts completed stops in 128 unassisted PPO worlds
-with action sampling enabled. It requires at least 103 successes in each
-of three consecutive windows. Independent deterministic evaluations
-measure progress separately.
+The first 128 training worlds stay at the current gap width. Their sampled
+PPO stop rate is diagnostic only. Across all ditch starts, 20% preview
+the next width and 20% replay earlier levels uniformly. At the first
+level the replay share goes to the current width. At 45 cm the preview
+share goes to the current width. Preview and replay use their own run-up
+distance, heading and target speed. Only the current-width solo report
+can promote the curriculum. Previously saved PPO streaks are discarded.
 
 ReachPoint protection uses independent 128-start checks with seed 742.
 Below 76% success, the Jump Mix teacher weight for ReachPoint increases

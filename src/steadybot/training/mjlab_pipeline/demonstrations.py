@@ -7,6 +7,7 @@ from pathlib import Path
 import torch
 
 from . import jump_eval
+from .ditch import SOLO_SEED, SOLO_TRIALS
 
 
 class Recorder:
@@ -64,7 +65,7 @@ def record_recovery(w, policy, env, actor, folder, seed):
 def collect(domain, checkpoint, folder, validation=False, rise_cm=None):
     import mjlab.tasks  # noqa: F401 - register before universal imports mdp
     from . import universal
-    seed = 742 if validation else 1742
+    seed = SOLO_SEED if validation else 1742
     if rise_cm is not None and (domain != "stairs" or not validation):
         raise ValueError("Choose a riser height only for an independent stair evaluation")
     ditch = domain in ("ditch", "stop", "course", "stairs")
@@ -93,7 +94,10 @@ def collect(domain, checkpoint, folder, validation=False, rise_cm=None):
         env.instruments.last.fill_(-1)
         level = 0 if domain == "stairs" else 8
         if validation:
-            saved = torch.load(checkpoint, map_location="cpu", weights_only=False)["infos"]
+            snapshot = torch.load(checkpoint, map_location="cpu", weights_only=False)
+            saved = snapshot["infos"]
+            updates = snapshot["iter"] + 1
+            del snapshot
             config = saved["jump"]["universal"].get("ditch", {})
             if domain == "stairs":
                 target = saved.get("stair_target_m", .02) if rise_cm is None else rise_cm / 100
@@ -105,6 +109,11 @@ def collect(domain, checkpoint, folder, validation=False, rise_cm=None):
                 j.ditch.cfg["range_command"] = codec
         if domain == "course":
             level = saved["ditch_state"][0]
+            # A promotion snapshot resumes on the next width. Re-evaluating
+            # that checkpoint must still reproduce the course it passed.
+            last = saved.get("ditch_solo")
+            if last and last["updates"] == updates:
+                level = last["level"]
             if config["widths_m"] != j.ditch.cfg["widths_m"] or config["approach_m"] != j.ditch.cfg["approach_m"]:
                 raise ValueError("Validation course geometry differs from training")
             j.ditch.cfg["yaw_range_deg"] = config["yaw_by_level_deg"][level]
@@ -117,6 +126,11 @@ def collect(domain, checkpoint, folder, validation=False, rise_cm=None):
         if hasattr(j.ditch, "guided"):
             j.ditch.guided.zero_()
         obs, _ = w.reset()
+        if domain == "course" and (
+            env.num_envs != SOLO_TRIALS or not j.guide.off or j.ditch.guided.any()
+            or j.ditch.help_scale.item() != 0 or not (j.ditch.width == j.ditch.target).all()
+        ):
+            raise RuntimeError("Expected 128 unassisted trials at the saved ditch width")
         alive = torch.ones_like(j.task, dtype=torch.bool)
         policy.reset(alive.clone())
         won = torch.zeros_like(alive)
@@ -162,6 +176,7 @@ def collect(domain, checkpoint, folder, validation=False, rise_cm=None):
                           middle_support=int(middle.sum()),
                           stopped_after_flight=int((flight & won).sum()))
         if domain == "course":
+            report.update(level=level, updates=updates, assisted=False, deterministic=True)
             # Report the first confirmed flight, using the earlier departure
             # frame. Thresholds belong to the student's training profile.
             band = config.get("flight", {}).get("ideal_departure_m")

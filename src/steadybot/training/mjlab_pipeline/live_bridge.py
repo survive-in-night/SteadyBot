@@ -193,7 +193,7 @@ class LiveTrainingBridge:
         ).round().to(torch.long)
         course = getattr(getattr(self.env, "jump", None), "ditch", None)
         if course is not None and course.step_id is not None and count > 1:
-            # Keep env 0 in the gate and expose at least one stair world.
+            # Keep env 0 at the current width and expose at least one stair world.
             stair_ids = course.stairs.nonzero().flatten()
             if len(stair_ids) and not course.stairs[self.sample_ids].any():
                 middle = stair_ids[len(stair_ids) // 2]
@@ -628,6 +628,13 @@ class LiveTrainingBridge:
                     fields["ditch_gate"] = course.width.new_tensor([course.probes, course.cfg["threshold"]])
                     fields["ditch_target_speed"] = course.speed[ids]
                 if joint:
+                    if course.solo_interval:
+                        from .ditch import SOLO_TRIALS
+                        last = course.last_solo or {}
+                        fields["ditch_solo"] = course.width.new_tensor([
+                            SOLO_TRIALS, last.get("updates", 0), last.get("width", 0.),
+                            last.get("successes", -1), course.training_rate, course.solo_interval,
+                        ])
                     fields["joint_course"] = course.width.new_tensor([
                         course.count, self.env.num_envs, course.cfg["widths_m"][course.level],
                         course.cfg["yaw_by_level_deg"][course.level], course.streak, course.cfg["windows"],

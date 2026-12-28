@@ -7,8 +7,12 @@
       "lr_steps": 3000,
       "lr_floor": 3e-8,
       "ditch": {
+        "solo_interval": 100,
+        "threshold": 0.50,
+        "windows": 2,
+        "preview_fraction": 0.20,
         "stairs": {
-          "fraction": 0.125, "tread_m": 0.32, "rise_m": [0.02, 0.15],
+          "fraction": 0.40, "tread_m": 0.32, "rise_m": [0.02, 0.15],
           "curriculum": {
             "start_update": 11750, "start_m": 0.03, "interval": 150,
             "increment_m": 0.01, "replay_fraction": 0.40

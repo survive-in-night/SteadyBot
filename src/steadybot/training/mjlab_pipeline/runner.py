@@ -212,6 +212,12 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     result["ditch_width_m"] = jump.ditch.cfg["widths_m"][jump.ditch.level]
                     if jump.ditch.rate >= 0:
                         result["ditch_success"] = jump.ditch.rate
+                    if jump.ditch.solo_interval:
+                        result["ditch_solo_streak"] = jump.ditch.streak
+                        if jump.ditch.training_rate >= 0:
+                            result["ditch_ppo_success"] = jump.ditch.training_rate
+                        if jump.ditch.last_solo:
+                            result["ditch_solo_width_m"] = jump.ditch.last_solo["width"]
                     result["ditch_push_help"] = jump.ditch.help_scale.item()
                     result["ditch_all_crossings"] = (jump.total[0] / jump.total[1].clamp_min(1)).item()
                     count, vx, vz = jump.ditch.takeoff_stats.tolist()
@@ -324,6 +330,14 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             warm = self.jump["universal"].get("map_spawn", {}).get("stand_updates")
             if (warm and self.current_learning_iteration >= warm) or hasattr(getattr(training_env, "jump", None), "ditch"):
                 self._steadybot_training_env.reset()
+            if course is not None and course.solo_interval:
+                gaps = course.width[:course.gap_count]
+                print(f"[Joint starts] mix={training_env.num_envs - course.count} "
+                      f"stairs={course.count - course.gap_count} ditches={course.gap_count} "
+                      f"current={int((gaps == course.target).sum())} "
+                      f"preview={int((gaps > course.target).sum())} replay={int((gaps < course.target).sum())} "
+                      f"solo={course.cfg['threshold']:.0%} x{course.cfg['windows']} "
+                      f"every {course.solo_interval} updates", flush=True)
         if self.live_bridge is not None:
             self.live_bridge.update_training(
                 self.current_learning_iteration, "rollout"
@@ -346,10 +360,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 self._wheel_first_update = self.current_learning_iteration
             if (self.jump or {}).get("universal"):
                 self._jump_evaluations=(0,100,250,*range(500,10001,500))
-                if "mopd" in self.jump["universal"] and os.getenv("STEADYBOT_BC_DATA"):
-                    u = self.jump["universal"]
+                u = self.jump["universal"]
+                solo_interval = u.get("ditch", {}).get("solo_interval")
+                if "mopd" in u and (os.getenv("STEADYBOT_BC_DATA") or solo_interval):
                     start = u["lr_start_step"]
-                    interval = 100 if u["mopd"].get("joint_ppo") else 50
+                    interval = solo_interval or (100 if u["mopd"].get("joint_ppo") else 50)
                     self._jump_evaluations = {start + 50, *range(start + interval, self._final_iteration + 2, interval)}
             if self.jump and self.current_learning_iteration == 0 and self.logger.log_dir and (Path(self.logger.log_dir)/"provenance.json").is_file():
                 self.save(str(Path(self.logger.log_dir) / "initial.pt"))
@@ -367,7 +382,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             if getattr(self.logger, "logger_type", None) == "tensorboard" and self.logger.writer:
                 self.logger.writer.close()
 
-    def _check_transfer(self, checkpoint, updates):
+    def _check_transfer(self, checkpoint, updates, infos=None):
         output = checkpoint.parent / "evaluations" / str(updates)
         output.mkdir(parents=True, exist_ok=True)
         if self.live_bridge:
@@ -380,6 +395,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 if self.jump["universal"]["ditch"].get("stairs"):
                     domains.append("stairs")
             for domain in domains:
+                if domain == "course":
+                    (output / "course.json").unlink(missing_ok=True)
                 with (output / f"{domain}.log").open("w") as stream:
                     result = subprocess.run(
                         [sys.executable, "-u", "-m", "steadybot.training.mjlab_pipeline.demonstrations",
@@ -389,6 +406,21 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 print(f"[Solo] {domain} updates={updates} exit={result.returncode}", flush=True)
                 if result.returncode:
                     return
+                if domain == "course":
+                    ditch = self._steadybot_training_env.unwrapped.jump.ditch
+                    if ditch.solo_interval:
+                        try:
+                            report = json.loads((output / "course.json").read_text())
+                            changed = ditch.observe_solo(report, updates)
+                        except (OSError, ValueError, TypeError) as exc:
+                            print(f"[Ditch solo] Invalid report at {updates}: {exc}", flush=True)
+                            return
+                        if changed:
+                            # Publish the decision before longer retention checks
+                            # or best-model selection. Weights and iteration stay fixed.
+                            tmp = checkpoint.with_suffix(".pt.tmp")
+                            self._save_snapshot(str(tmp), infos)
+                            os.replace(tmp, checkpoint)
                 if domain == "mix":
                     teachers = self.alg.imitation.mopd
                     teachers.restore_reach(checkpoint, updates, teachers.reach_rate)
@@ -486,6 +518,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             ditch = getattr(self._steadybot_training_env.unwrapped.jump, "ditch", None)
             if ditch is not None:
                 checkpoint_infos["ditch_state"] = (ditch.level, ditch.streak)
+                if ditch.last_solo:
+                    checkpoint_infos["ditch_solo"] = ditch.last_solo
                 if ditch.stair_plan:
                     checkpoint_infos["stair_target_m"] = ditch.rise_limit.item()
                 mopd = getattr(self.alg.imitation, "mopd", None)
@@ -521,10 +555,11 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         self._save_snapshot(path, infos)
         if hasattr(getattr(self._steadybot_training_env.unwrapped, "jump", None), "ditch"):
             updates = self.current_learning_iteration + 1
-            if ("mopd" in self.jump["universal"] and os.getenv("STEADYBOT_BC_DATA")
+            u = self.jump["universal"]
+            if ("mopd" in u and (os.getenv("STEADYBOT_BC_DATA") or u["ditch"].get("solo_interval"))
                     and updates in self._jump_evaluations and getattr(self, "_solo_checked", None) != updates):
                 self._solo_checked = updates
-                self._check_transfer(Path(path), updates)
+                self._check_transfer(Path(path), updates, infos)
             return
         stages = getattr(getattr(self._steadybot_training_env.unwrapped, "pursuit", None), "stages", None)
         if getattr(self,"_evaluated_path",None) == path:
@@ -720,7 +755,7 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                 prior = meta["jump"]["universal"].get("ditch", {})
                 prior_stairs = prior.get("stairs", {}).get("fraction") == 1.0
                 if jump.ditch.stairs_only == prior_stairs:
-                    jump.ditch.restore(*meta["ditch_state"])
+                    jump.ditch.resume(meta)
             if physical_transfer:
                 from .velocity import migrate as migrate_physical
                 if not meta["jump"].get("residual"):

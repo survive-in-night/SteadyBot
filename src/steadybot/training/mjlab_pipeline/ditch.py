@@ -4,6 +4,8 @@ import torch
 from .world_rng import uniform_batch
 
 DECK = .4
+SOLO_TRIALS = 128
+SOLO_SEED = 742
 
 
 def stair_dimensions(cfg):
@@ -56,7 +58,16 @@ class Ditch:
         self.target = self.width.new_tensor(cfg["widths_m"][0])
         self.distance = self.width.new_tensor(cfg["approach_m"][0])
         self.result = torch.full_like(self.width, -1.)
-        self.probes = min(128, self.count)
+        self.probes = min(SOLO_TRIALS, self.count)
+        self.solo_interval = cfg.get("solo_interval", 0)
+        self.last_solo = None
+        self.training_rate = -1.
+        if "solo_interval" in cfg and (
+            type(self.solo_interval) is not int or self.solo_interval < 1
+            or cfg["windows"] < 1 or not 0 < cfg["threshold"] <= 1
+        ):
+            raise ValueError("Invalid independent ditch progression settings")
+        self.gap_count = self.count
         self.stairs = torch.zeros_like(self.active)
         self.step_id = None
         self.step_height = self.width.clone()
@@ -74,6 +85,8 @@ class Ditch:
             first = 0 if self.stairs_only else max(
                 self.probes, self.count - round(self.count * stairs["fraction"]))
             self.stairs[first:self.count] = True
+            if not self.stairs_only:
+                self.gap_count = first
         self.widths = self.width.new_tensor(cfg["widths_m"])
         self.approaches = self.width.new_tensor(cfg["approach_m"])
         if self.stairs_only and not all(self.low_step <= v <= self.high_step for v in cfg["widths_m"]):
@@ -115,9 +128,17 @@ class Ditch:
             raise ValueError("Each ditch level needs a heading range")
         if self.widths.shape != self.approaches.shape:
             raise ValueError("Each ditch width needs a matching approach distance")
-        # Reserve the progression sample and compensate in the remaining worlds.
-        eligible = self.count - self.probes
-        self.replay_probability = min(1., cfg.get("replay_fraction", 0.) * self.count / eligible) if eligible else 0.
+        # Fractions describe all ditch starts. The first 128 stay at the
+        # current width for PPO diagnostics. Neither band includes stairs.
+        replay, preview = cfg.get("replay_fraction", 0.), cfg.get("preview_fraction", 0.)
+        if min(replay, preview) < 0 or replay + preview > 1:
+            raise ValueError("Ditch replay and preview fractions must fit in one sample")
+        eligible = self.gap_count - self.probes
+        scale = self.gap_count / eligible if eligible else 0.
+        if (replay + preview) * scale > 1:
+            scale = 1. / (replay + preview)
+        self.replay_probability = replay * scale
+        self.preview_probability = preview * scale
         self.current_level = torch.zeros((), dtype=torch.long, device=env.device)
         self.prev_speed = self.width.clone()
         self.acceleration = self.width.clone()
@@ -156,9 +177,17 @@ class Ditch:
 
     def levels(self, ids, draw):
         # A device scalar keeps the reset graph valid across promotions.
+        eligible = (ids >= self.probes) & (ids < self.gap_count)
         previous = (draw * self.current_level / max(self.replay_probability, 1e-8)).long()
-        replay = (ids >= self.probes) & self.active[ids] & (draw < self.replay_probability)
-        return torch.where(replay, previous.minimum((self.current_level - 1).clamp_min(0)), self.current_level)
+        replay = eligible & (draw < self.replay_probability)
+        levels = torch.where(replay, previous.minimum((self.current_level - 1).clamp_min(0)), self.current_level)
+        if self.preview_probability:
+            preview = eligible & (draw >= 1. - self.preview_probability)
+            levels = torch.where(preview, (self.current_level + 1).clamp_max(len(self.widths) - 1), levels)
+        if self.stair_plan and not self.stairs_only:
+            # Match the independent stair approach regardless of the gap level.
+            levels = levels.masked_fill(self.stairs[ids], 0)
+        return levels
 
     def spawn(self, env, ids, positions, orientations):
         rand = uniform_batch(env, ids, env.steadybot_episode_counters[ids], 9762, 0., 1.)
@@ -453,13 +482,55 @@ class Ditch:
         window = self.result[:self.probes]
         if (window < 0).any().item():
             return
-        self.rate = window.mean().item()
-        self.streak = self.streak + 1 if self.rate >= self.cfg["threshold"] else 0
+        self.training_rate = window.mean().item()
         self.result.fill_(-1.)
+        if self.solo_interval:
+            print(f"[Ditch] PPO stops={self.training_rate:.1%} (diagnostic only)", flush=True)
+            return
+        self.rate = self.training_rate
+        self.streak = self.streak + 1 if self.rate >= self.cfg["threshold"] else 0
         if promote and self.streak >= self.cfg["windows"] and self.level + 1 < len(self.cfg["widths_m"]):
             self.restore(self.level + 1, 0)
         course, dimension = ("Stairs", "rise") if self.stairs_only else ("Ditch", "width")
         print(f"[{course}] unassisted window={self.rate:.1%} next {dimension}={self.cfg['widths_m'][self.level]} m", flush=True)
+
+    def observe_solo(self, report, updates):
+        """Count each independent, full course evaluation at most once."""
+        if not self.solo_interval or (self.last_solo and updates <= self.last_solo["updates"]):
+            return False
+        if not isinstance(report, dict):
+            raise ValueError("Missing solo ditch evaluation")
+        width = self.cfg["widths_m"][self.level]
+        expected = dict(seed=SOLO_SEED, trials=SOLO_TRIALS, updates=updates, level=self.level,
+                        width=width, assisted=False, deterministic=True)
+        wins = report.get("successes")
+        if (any(report.get(k) != v for k, v in expected.items())
+                or type(wins) is not int or not 0 <= wins <= SOLO_TRIALS):
+            raise ValueError("Incomplete or mismatched solo ditch evaluation")
+        if self.last_solo and updates - self.last_solo["updates"] > self.solo_interval:
+            self.streak = 0
+        self.last_solo = dict(expected, successes=wins)
+        self.rate = wins / SOLO_TRIALS
+        self.streak = min(self.cfg["windows"], self.streak + 1) if self.rate >= self.cfg["threshold"] else 0
+        passed = self.streak
+        if passed >= self.cfg["windows"] and self.level + 1 < len(self.widths):
+            self.restore(self.level + 1, 0)
+            self.training_rate = -1.
+        print(f"[Ditch solo] update={updates} width={width:.2f} m stops={wins}/{SOLO_TRIALS} "
+              f"passed={passed}/{self.cfg['windows']} next width={self.cfg['widths_m'][self.level]:.2f} m",
+              flush=True)
+        return True
+
+    def resume(self, meta):
+        level, streak = meta["ditch_state"]
+        if self.solo_interval:
+            # Never transfer an old PPO streak into the independent gate.
+            self.last_solo = meta.get("ditch_solo")
+            if self.last_solo:
+                self.rate = self.last_solo["successes"] / SOLO_TRIALS
+            else:
+                streak = 0
+        self.restore(level, streak)
 
     def restore(self, level, streak):
         self.level, self.streak = level, streak
