@@ -43,6 +43,14 @@ class Ditch:
                     or not all(0 < v <= 1 for v in commands)):
                 raise ValueError("Ditch actor commands must increase within (0, 1]")
             self.command_scales = self.speeds / self.width.new_tensor(commands)
+        if limit := cfg.get("overspeed"):
+            if not (limit["margin_m_s"] >= 0 and limit["ramp_m_s"] > 0 and limit["cost_per_s"] >= 0):
+                raise ValueError("Invalid ditch overspeed limits")
+        flight = cfg.get("flight", {})
+        if "ideal_departure_m" in flight:
+            near, far = flight["ideal_departure_m"]
+            if not (0 < near < far < flight["edge_window_m"] and 0 < flight["full_credit_speed_ratio"] <= 1):
+                raise ValueError("Invalid ditch departure window or speed ratio")
         self.command_scale = torch.ones_like(self.width)
         self.speed = torch.full_like(self.width, cfg.get("speed", 0.))
         self.yaw_limits = self.width.new_tensor(cfg.get(
@@ -213,8 +221,7 @@ class Ditch:
         dt = env.step_dt
         x = env.sim.data.geom_xpos[:, j.wheels, 0] - env.scene.env_origins[:, :1]
         front, rear = x.amax(1), x.amin(1)
-        if "timely_bonus" in self.cfg.get("flight", {}):
-            self.launch_distance.copy_(torch.where(j.departing, -front, self.launch_distance))
+        self.launch_distance.copy_(torch.where(j.departing, -front, self.launch_distance))
         if "runup_travel_scale" in self.cfg:
             # Keep braking, turn credit and negative costs at full strength.
             travel = j.terms["travel"]
@@ -263,6 +270,13 @@ class Ditch:
         target = self.speed if self.speeds is not None else self.cfg["speed"]
         match = (1 - (vx / target - 1).abs()).clamp_min(0)
         j.terms["travel"] += w["approach_weight"] * approach * gain * match.square() / dt
+        if limit := self.cfg.get("overspeed"):
+            # Only the ground approach is speed-limited. Extension can briefly
+            # accelerate the base even while the wheels are slowing down.
+            excess = ((vx - target - limit["margin_m_s"]) / limit["ramp_m_s"]).clamp(0, 1)
+            pressure = approach * (j.phase < 2) * excess
+            travel = j.terms["travel"]
+            travel.sub_(pressure * (travel.relu() + limit["cost_per_s"] * excess))
         launch = self.active & j.departing & self.launched & ~failed
         self.lift_com.copy_(torch.where(launch, com, self.lift_com))
         self.launch_speed.copy_(torch.where(launch, vx, self.launch_speed))
@@ -280,8 +294,19 @@ class Ditch:
             confirmed = confirmed & self.triggered & ~self.paid
             self.paid |= confirmed
             speed = (1 - (self.launch_speed / target - 1).abs()).clamp_min(0)
-            proximity = (1 - self.launch_distance / w["edge_window_m"]).clamp(0, 1)
-            timing = w["timely_bonus"] * proximity * speed * (self.launch_distance >= 0)
+            distance = self.launch_distance
+            if "ideal_departure_m" in w:
+                # Leaving a small safety margin is preferable to waiting until
+                # the wheel is on the lip. The base slows during leg extension.
+                near, far = w["ideal_departure_m"]
+                early = ((distance - far) / (w["edge_window_m"] - far)).clamp(0, 1)
+                late = (1 - distance / near).clamp(0, 1)
+                proximity = 1 - early - .25 * late
+                ratio = self.launch_speed / target
+                speed = torch.minimum(ratio / w["full_credit_speed_ratio"], 2 - ratio).clamp(0, 1)
+            else:
+                proximity = (1 - distance / w["edge_window_m"]).clamp(0, 1)
+            timing = w["timely_bonus"] * proximity * speed * (distance >= 0)
         self.takeoff_stats += torch.stack((confirmed.sum(), (self.launch_speed * confirmed).sum(),
                                            (self.launch_vz * confirmed).sum()))
         j.terms["takeoff"] += confirmed * (timing + w["speed_weight"] * speed + w["thrust_weight"] * thrust) / dt

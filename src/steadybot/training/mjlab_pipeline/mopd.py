@@ -137,6 +137,7 @@ class Teachers:
         self.reach_weight = self.config["reach_weight"] * (1 + pressure * (guard["max_multiplier"] - 1))
         if self.replay is not None:
             self.replay.extra_reach = round(pressure * guard["extra_replays"])
+            self.replay.reach_hold_steps = guard.get("focus_hold_steps", 0)
         print(f"[MOPD] ReachPoint solo={rate} teacher weight={self.reach_weight:.3f}", flush=True)
 
     def restore_reach(self, checkpoint, updates, fallback):

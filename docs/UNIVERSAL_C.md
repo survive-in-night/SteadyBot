@@ -793,18 +793,31 @@ along the heading to the far bank, then zero after crossing. Raw speeds
 above 1 would all clip to the same magnitude. The critic, speed rewards
 and Viser use m/s. Jump Mix commands and the fixed 45 cm tests are unchanged.
 
-The joint reward discounts positive ground travel during run-up and reduces
-per-metre progress credit. A confirmed jump after the cue earns a timing
-bonus based on the leading wheel's distance from the edge at departure.
-It peaks at the edge, drops to zero 18 cm early and rewards matching the
-requested speed. Overspeed reduces the bonus. The existing landing bonus
-and stop requirement still apply.
+The joint reward discounts positive travel credit during the run-up.
+While both wheels are grounded before push-off, forward speed more than
+0.10 m/s above the level target gradually removes positive travel credit
+and adds a quadratic cost. At 0.35 m/s above target, positive travel
+credit is zero and the cost reaches 12 points/s. This leaves motor limits,
+the push, flight and braking unchanged.
+
+A confirmed flight after the cue can earn a single 20-point timing bonus.
+Measure the leading wheel's horizontal distance to the edge when both
+wheels lift off. Full timing credit applies 2–6 cm before the edge.
+It tapers to 75% at the lip and to zero 14 cm early. Departures beyond
+the edge are ineligible. During leg extension the body slows down, so
+70–100% of the requested forward speed at departure earns full speed
+credit. Landing and the 0.5 s stop are scored separately. The independent
+`course.json` report records the number of on-time flights, median departure
+distance and median forward speed at departure for this profile.
 
 ReachPoint protection uses independent 128-start checks with seed 742.
-Below 72% success, the Jump Mix teacher weight for ReachPoint increases
-linearly from 1.5 to 4.5 at 55%, and up to five extra replay sequences
-are reserved from the discretionary legacy slots. These adjustments
-recede as success recovers. The latest solo rate is saved in checkpoints.
+Below 76% success, the Jump Mix teacher weight for ReachPoint increases
+linearly from 1.5 to 6 at 64%. Up to seven discretionary replay slots
+alternate between the transition into the final two-second hold and
+the end of that hold. The ordinary ReachPoint slot still samples the
+whole episode. Ditch and other skill reservations remain in place.
+These adjustments recede as success recovers. The latest solo rate is
+saved in checkpoints.
 When resuming at an evaluation boundary the matching report takes priority.
 
 Joint checkpoint ranking combines 30% mean legacy success, 20% ReachPoint,

@@ -460,6 +460,7 @@ def test_replay_preserves_all_skills_and_takeoff(tmp_path):
         for skill in ids:
             row = torch.zeros(350, 69)
             row[:, 0] = skill
+            row[:, 1] = torch.arange(len(row))
             row[202, 68] = 2
             rows.append((skill, row))
         torch.save(rows, tmp_path / f"{name}.pt")
@@ -470,9 +471,11 @@ def test_replay_preserves_all_skills_and_takeoff(tmp_path):
     assert set(data[past, 8:, 0].tolist()) == {0, 1, 3, 4, 5, 7, 10, 11}
     replay.ditch_fraction = .25
     replay.extra_reach = 5
+    replay.reach_hold_steps = 100
     data, past = replay.batch("cpu", worlds=20)
     tasks = data[past, :, 0]
     assert (tasks == 9).sum() == 5 and (tasks[-5:] == 7).all()
+    assert data[past, -5:, 1].tolist() == [202, 254, 202, 254, 202]
     assert set(tasks[5:13].tolist()) == {0, 1, 3, 4, 5, 7, 10, 11}
 
 
@@ -587,13 +590,15 @@ def test_joint_takeoff_needs_confirmed_flight_and_rewards_correct_timing_once():
     env.step_dt = .02
     env.sim.data = NS(subtree_com=torch.zeros(1024, 1, 3))
     env.scene = {"robot": NS(data=NS(root_link_lin_vel_w=torch.full((1024, 3), 1.5)))}
-    j = NS(base=0, departing=~z.bool(), vz=z+1.1, left=z.bool(), right=z.bool(),
+    j = NS(base=0, phase=z+2, departing=~z.bool(), vz=z+1.1, left=z.bool(), right=z.bool(),
            terms=dict(takeoff=z.clone(), apex=z.clone(), travel=z.clone()))
     d.speed.fill_(1.5)
     d.launched.fill_(True)
     d.triggered.fill_(True)
     d.confirmed = z.bool()
     d.launch_distance[:2] = torch.tensor([.03, .3])
+    d.launch_distance[3:9] = torch.tensor([0., .06, .10, .14, .04, .04])
+    d.triggered[8] = False
     def reward():
         d.flight_reward(j, env, torch.zeros(1024, 2), z.bool(), z.bool(), z)
     reward()
@@ -601,9 +606,12 @@ def test_joint_takeoff_needs_confirmed_flight_and_rewards_correct_timing_once():
     j.departing.zero_()
     d.confirmed.fill_(True)
     d.launch_speed[2] = 2.5
+    d.launch_speed[7] = 1.08
     reward()
     first = j.terms["takeoff"].clone()
     assert first[0] > first[1] > 0 and first[0] > first[2] and first[-1] == 0
+    assert first[8] == 0
+    assert ((first[[0,3,4,5,6,7]] - first[1]) * env.step_dt).tolist() == pytest.approx([20,15,20,10,0,20])
     reward()
     torch.testing.assert_close(j.terms["takeoff"], first)
 
@@ -618,12 +626,48 @@ def test_joint_discounts_only_positive_ditch_runup():
     env.sim.data = NS(geom_xpos=torch.zeros(1024, 2, 3), subtree_com=torch.zeros(1024, 1, 3))
     d.speed.fill_(1.5)
     d.confirmed = z.bool()
-    j = NS(base=0, wheels=[0, 1], departing=z.bool(), touchdown=z.bool(), age=z,
+    j = NS(base=0, phase=z, wheels=[0, 1], departing=z.bool(), touchdown=z.bool(), age=z,
            left=~z.bool(), right=~z.bool(), vz=z, xy_speed=z, yaw_rate=z, tilt_cosine=z+1,
            success=z.bool(), terms=dict(travel=z+5, takeoff=z.clone(), apex=z.clone(), failure=z.clone()))
     j.terms["travel"][1] = -5
     d.step(j, env, z.bool(), torch.zeros(1024, 2), z.bool())
     assert j.terms["travel"][[0, 1, -1]].tolist() == pytest.approx([1., -5., 5.])
+
+
+def test_joint_overspeed_only_on_ground_before_push_and_relative_to_level():
+    env, d = joint_course()
+    z = torch.zeros(1024)
+    env.step_dt = .02
+    env.sim.data = NS(subtree_com=torch.zeros(1024, 1, 3))
+    v = torch.full((1024, 3), 1.90)
+    v[:2, 0] = torch.tensor([1.59, 1.725])
+    env.scene = {"robot": NS(data=NS(root_link_lin_vel_w=v))}
+    j = NS(base=0, phase=z.clone(), departing=z.bool(), vz=z, left=~z.bool(), right=~z.bool(),
+           terms=dict(takeoff=z.clone(), apex=z.clone(), travel=z+4))
+    d.speed.fill_(1.5)
+    d.speed[3] = 2.
+    j.phase[4] = 2
+    d.crossed[5] = True
+    j.left[6] = False
+    j.terms["travel"][7] = -2.
+    d.confirmed = z.bool()
+    d.flight_reward(j, env, torch.zeros(1024, 2), z.bool(), z.bool(), z)
+    assert j.terms["travel"][:8].tolist() == pytest.approx([4, -1, -12, 4, 4, 4, 4, -14], abs=1e-5)
+    assert j.terms["travel"][-1] == 4
+
+
+def test_joint_reach_protection_at_restart_and_recovery():
+    from steadybot.training.mjlab_pipeline.mopd import Teachers
+    from steadybot.training.mjlab_pipeline.scenario_dsl import load_scenario_program
+    t = Teachers.__new__(Teachers)
+    t.config = load_scenario_program(Path("modes/universal_c/joint.json")).document["jump"]["universal"]["mopd"]
+    t.replay = NS()
+    t.protect_reach(79/128)
+    assert t.reach_weight == 6 and t.replay.extra_reach == 7 and t.replay.reach_hold_steps == 100
+    t.protect_reach(93/128)
+    assert 1.5 < t.reach_weight < 6 and 0 < t.replay.extra_reach < 7
+    t.protect_reach(98/128)
+    assert t.reach_weight == 1.5 and t.replay.extra_reach == 0
 
 
 def test_guard_uses_solo_not_rollout_and_releases_when_recovered(tmp_path):

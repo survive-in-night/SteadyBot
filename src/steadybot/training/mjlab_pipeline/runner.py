@@ -201,6 +201,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                         if mopd is not None and mopd.reach_rate is not None:
                             result["reach_solo"] = mopd.reach_rate
                             result["reach_teacher_weight"] = mopd.reach_weight
+                            if mopd.replay is not None:
+                                result["reach_extra_replays"] = mopd.replay.extra_reach
                         for label, rate in zip(("stand", "reach"), jump.skills.retention):
                             if rate is not None:
                                 result["legacy_" + label] = rate

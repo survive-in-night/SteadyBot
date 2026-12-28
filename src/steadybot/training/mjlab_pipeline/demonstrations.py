@@ -111,11 +111,17 @@ def collect(domain, checkpoint, folder, validation=False):
         won = torch.zeros_like(alive)
         cue, push, flight, bank = [torch.zeros_like(alive) for _ in range(4)]
         speed = torch.zeros_like(j.ditch.width)
+        departure = torch.zeros_like(speed)
+        launch_speed = torch.zeros_like(speed)
         for t in range(601):
             if t:
                 speed = torch.where(alive & ~cue & j.ditch.triggered, j.xy_speed, speed)
             cue |= alive & j.ditch.triggered
             push |= alive & (j.phase == 2)
+            if domain == "course":
+                first = alive & ~flight & (j.flight > 0)
+                departure = torch.where(first, j.ditch.launch_distance, departure)
+                launch_speed = torch.where(first, j.ditch.launch_speed, launch_speed)
             flight |= alive & (j.flight > 0)
             bank |= alive & j.ditch.crossed
             action = policy(obs)
@@ -136,6 +142,15 @@ def collect(domain, checkpoint, folder, validation=False):
                       cue=int(cue.sum()), push=int(push.sum()), flight=int(flight.sum()),
                       crossed=int((bank | won).sum()),
                       median_cue_speed=float(speed[cue].median()) if cue.any() else None)
+        if domain == "course":
+            # Report the first confirmed flight, using the earlier departure
+            # frame. Thresholds belong to the student's training profile.
+            band = config.get("flight", {}).get("ideal_departure_m")
+            if band:
+                near, far = band
+                report.update(timely=int((flight & (departure >= near) & (departure <= far)).sum()),
+                              median_departure_m=float(departure[flight].median()) if flight.any() else None,
+                              median_launch_vx=float(launch_speed[flight].median()) if flight.any() else None)
         (folder / f"{domain}.json").write_text(json.dumps(report))
         print(report, flush=True)
 

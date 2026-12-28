@@ -16,6 +16,7 @@ class Sequences:
         self.ditch_fraction = ditch_fraction
         self.focus_takeoff = focus_takeoff
         self.extra_reach = 0
+        self.reach_hold_steps = 0
         self.groups = {}
         for domain in ("mix", "ditch", "recovery"):
             if domain == "recovery" and not (folder / "recovery.pt").exists():
@@ -44,6 +45,7 @@ class Sequences:
         coverage = self.coverage.copy()
         self.rng.shuffle(coverage)
         for i in range(worlds):
+            protected = False
             if i < ditch:
                 skill = 9
             elif coverage:
@@ -51,10 +53,19 @@ class Sequences:
             elif i >= worlds - self.extra_reach and 7 in self.groups:
                 # Only replace unreserved legacy draws, retaining all other skills.
                 skill = 7
+                protected = True
             else:
                 skill = self.rng.choice(self.mix)
             row = self.rng.choice(self.groups[skill])
             start = self.rng.randint(0, max(0, len(row) - steps))
+            if protected and self.reach_hold_steps:
+                # Successful first episodes end after two seconds of holding.
+                # Alternate braking/entry with steady hold. Keep the ordinary
+                # ReachPoint slot uniform for navigation and long approaches.
+                if (worlds - i) % 2:
+                    start = max(0, len(row) - self.reach_hold_steps - steps // 2)
+                else:
+                    start = max(0, len(row) - steps)
             if self.focus_takeoff and i < ditch // 2:
                 # Retain uniform run-up examples too. Center the other
                 # sequences on the actual push, with context before the cue.

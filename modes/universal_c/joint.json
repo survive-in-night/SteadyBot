@@ -12,10 +12,12 @@
         "actor_xy_by_level": [0.960, 0.965, 0.970, 0.975, 0.980, 0.985, 0.990, 0.995, 1.000],
         "progress_per_m": 1.0,
         "runup_travel_scale": 0.2,
+        "overspeed": {"margin_m_s": 0.10, "ramp_m_s": 0.25, "cost_per_s": 12.0},
         "landing_bonus": 6.0,
         "flight": {
           "speed_weight": 4.0, "approach_weight": 1.0, "thrust_weight": 6.0,
-          "timely_bonus": 12.0, "edge_window_m": 0.18,
+          "timely_bonus": 20.0, "edge_window_m": 0.14,
+          "ideal_departure_m": [0.02, 0.06], "full_credit_speed_ratio": 0.70,
           "clearance_weight": 6.0, "rise_weight": 5.0, "clearance_m": 0.08,
           "rise_m": 0.06, "vz_m_s": 1.1
         }
@@ -26,7 +28,8 @@
         "ppo_weight": 1.0,
         "legacy_ppo_weight": 0.5,
         "reach_guard": {
-          "target": 0.72, "floor": 0.55, "max_multiplier": 3.0, "extra_replays": 5
+          "target": 0.76, "floor": 0.64, "max_multiplier": 4.0, "extra_replays": 7,
+          "focus_hold_steps": 100
         },
         "replay_ditch_fraction": 0.25,
         "replay_every": 4,
