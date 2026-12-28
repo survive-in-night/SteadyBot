@@ -613,6 +613,9 @@ class LiveTrainingBridge:
                 course = jump.ditch
                 if course.step_id is not None:
                     fields["step_height"] = course.step_height[ids]
+                    fields["stair_edge"] = course.second_step[ids].float() + 1
+                    if course.stair_plan:
+                        fields["stair_limit"] = course.rise_limit.reshape(1)
                     fields["stairs_count"] = course.stairs.sum().reshape(1)
                 joint = jump.cfg["universal"].get("mopd", {}).get("joint_ppo")
                 if joint or course.step_id is not None:

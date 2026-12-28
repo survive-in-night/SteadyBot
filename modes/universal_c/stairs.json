@@ -3,12 +3,11 @@
   "jump": {
     "universal": {
       "ditch": {
-        "stairs": {"fraction": 1.0, "tread_m": 0.32, "rise_m": [0.02, 0.04]},
+        "stairs": {"fraction": 1.0, "tread_m": 0.32, "rise_m": [0.02, 0.15]},
         "range_command": {"span_m": 0.90, "edge_norm": 0.92},
-        "speed_by_level": [1.50, 1.50, 1.50],
-        "actor_xy_by_level": [0.96, 0.965, 0.97],
-        "widths_m": [0.02, 0.03, 0.04],
-        "approach_m": [1.65, 1.95, 2.25],
+        "actor_xy": 0.96,
+        "widths_m": [0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11, 0.12, 0.13, 0.14, 0.15],
+        "approach_m": [1.65, 1.65, 1.65, 1.65, 1.65, 1.65, 1.65, 1.65, 1.65, 1.65, 1.65, 1.65, 1.65, 1.65],
         "speed": 1.50,
         "yaw_range_deg": 0
       }

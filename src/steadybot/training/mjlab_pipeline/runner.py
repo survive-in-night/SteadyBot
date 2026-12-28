@@ -195,6 +195,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
                     jump.ditch.advance(promote=transfer is None or joint)
                     if joint:
                         result["reach_world_fraction"] = (jump.task == 7).float().mean().item()
+                        if jump.ditch.stair_plan:
+                            result["stair_target_m"] = jump.ditch.rise_limit.item()
                         result["ditch_yaw_deg"] = jump.ditch.cfg["yaw_by_level_deg"][jump.ditch.level]
                         course_cfg = jump.ditch.cfg
                         if "speed_by_level" in course_cfg:
@@ -315,6 +317,9 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
         if (self.jump or {}).get("universal"):
             training_env = self._steadybot_training_env.unwrapped
             training_env.ppo_updates = self.current_learning_iteration
+            course = getattr(getattr(training_env, "jump", None), "ditch", None)
+            if course is not None and course.stair_plan:
+                course.schedule(training_env.ppo_updates)
             # The wrapper initially spawned Stand before the checkpoint was loaded.
             warm = self.jump["universal"].get("map_spawn", {}).get("stand_updates")
             if (warm and self.current_learning_iteration >= warm) or hasattr(getattr(training_env, "jump", None), "ditch"):
@@ -481,6 +486,8 @@ class SteadyBotOnPolicyRunner(MjlabOnPolicyRunner):
             ditch = getattr(self._steadybot_training_env.unwrapped.jump, "ditch", None)
             if ditch is not None:
                 checkpoint_infos["ditch_state"] = (ditch.level, ditch.streak)
+                if ditch.stair_plan:
+                    checkpoint_infos["stair_target_m"] = ditch.rise_limit.item()
                 mopd = getattr(self.alg.imitation, "mopd", None)
                 if mopd is not None:
                     checkpoint_infos["mopd_lr_scale"] = mopd.lr_scale

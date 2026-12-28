@@ -785,7 +785,8 @@ requires a 0.5 s stop. Evaluate retention separately using the independent
 128-start reports at update 11050, then every 100 updates from 11100.
 `course.json` measures the current level. `ditch.json` and `stop.json`
 keep their fixed 45 cm benchmarks. The separate `stairs.json` report
-counts arrivals and successful stops on top of two 2 cm steps.
+counts arrivals and successful stops on two steps at the checkpoint's
+scheduled height. Older joint checkpoints use the original 2 cm probe.
 
 The joint profile pairs each width with a physical speed and an actor
 command in `modes/universal_c/joint.json`. The 5 cm course targets 1.50 m/s
@@ -802,6 +803,9 @@ The joint and stair profiles use the existing 60 inputs and radar/XYZ
 projection. During an obstacle jump cue, Z stays at 1 and XY retains
 the approach direction. Its length carries the distance to the first
 edge, measured from the leading wheel center along the course axis.
+After both wheels find support on the middle tread, the signal switches
+once to the second riser. A direct flight above the tread keeps the first
+reference. Each edge permits one rewarded takeoff.
 
 ```text
 |XY| = 0.92 + 0.08 * clamp(distance_m / 0.90, 0, 1)
@@ -816,17 +820,32 @@ The simulation supplies it from scene geometry. The downward velocity
 radar alone cannot provide it.
 
 In the joint run, worlds 3584–4095 face two physical steps with a 32 cm
-tread. Riser heights vary from 2–3 cm at the first level to 2–4 cm at
-the last. Rolling up is allowed. Flight bonuses require actual liftoff.
+tread. Both risers have the same height. A separate schedule in
+`joint.json` starts at 3 cm per step on update 11750. The maximum rises
+by 1 cm every 150 updates, reaching 15 cm per step at 13550. Each reset
+samples the current maximum with 60% probability and a lower level
+uniformly from 2 cm upward otherwise. Geometry remains fixed during
+each episode. Ditch promotion and stair progression are independent.
+The schedule controls exposure. Passing the scheduled height still
+requires reaching the top and stopping there.
+
+Rolling up is allowed. Flight bonuses require actual liftoff.
+Wall impacts block airborne credit and cannot supply tread support.
+When the body overhangs the next step, the low-base check uses the lower
+wheel surface. Body, corner and leg contacts still cause immediate falls.
 Both wheels must reach the top and the robot must stop there for 0.5 s.
 In Viser select world 3840 in the standard 16-world sample.
-The standalone profile `modes/universal_c/stairs.json` has 2, 3 and 4 cm
-levels. To check the first level on 128 straight starts without assistance,
+The standalone profile `modes/universal_c/stairs.json` has 14 levels
+from 2 to 15 cm. Each test uses the same 1.65 m nominal approach and
+1.50 m/s target speed. To check the checkpoint's height on 128 straight starts without assistance,
 run the following from the project root.
 
 ```powershell
 python -m steadybot.training.mjlab_pipeline.demonstrations stairs $checkpoint $output --validation
 ```
+
+Add `--rise-cm 15` to test the highest level directly. This writes
+`stairs_15cm.json` separately from the scheduled report.
 
 The joint reward discounts positive travel credit during the run-up.
 While both wheels are grounded before push-off, forward speed more than

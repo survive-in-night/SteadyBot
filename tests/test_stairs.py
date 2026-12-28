@@ -80,7 +80,40 @@ def test_partial_reset_rises_are_local_to_each_world_and_each_wheel():
     torch.testing.assert_close(ground(env, xy)[:2], expected)
     torch.testing.assert_close(ground(env, xy[:, 1])[:2], expected[:, 1])
     assert d.speed[1] == 1.50
-    assert d.edge_distance[1] > 2.1
+    assert 1.55 <= d.edge_distance[1] <= 1.75
+
+
+def test_stair_height_schedule_survives_resume_and_leaves_existing_episodes_alone():
+    env, d = course("joint", 16384)
+    ids = d.stairs.nonzero().flatten()
+    initial = d.step_height.clone()
+    for update, expected in ((11776, .03), (11899, .03), (11900, .04), (12800, .10),
+                             (13550, .15), (14000, .15)):
+        d.schedule(update)
+        assert d.rise_limit.item() == pytest.approx(expected)
+        assert torch.equal(d.step_height, initial)
+    assert d.level == 0
+    d.spawn(env, ids, torch.zeros(len(ids), 3), torch.zeros(len(ids), 4))
+    current = d.step_height[ids]
+    assert current.min().item() == pytest.approx(.02)
+    assert current.max().item() == pytest.approx(.15)
+    assert .30 < (current < .149).float().mean() < .50
+    assert torch.all(d.width[:128] == .05)
+    torch.testing.assert_close(env.sim.model.geom_pos[ids, d.far_id, 2], .2 + 2 * current)
+    d.restore(8, 0)
+    d.schedule(11900)
+    assert d.rise_limit.item() == pytest.approx(.04)
+
+
+def test_full_staircase_local_ground_and_fixed_speed():
+    env, d = course()
+    env.ground_grid = torch.zeros(N * N)
+    ids = torch.arange(env.num_envs)
+    d.restore(len(d.widths) - 1, 0)
+    d.spawn(env, ids, torch.zeros(len(ids), 3), torch.zeros(len(ids), 4))
+    xy = torch.tensor([[-.05, 0], [.05, 0], [.34, 0]]).repeat(env.num_envs, 1, 1)
+    torch.testing.assert_close(ground(env, xy)[0], torch.tensor([.40, .55, .70]))
+    assert d.speed[0] / d.command_scale[0] == pytest.approx(.96)
 
 
 def robot(n):
@@ -88,6 +121,37 @@ def robot(n):
     return NS(base=0, phase=z.clone(), wheels=[0, 1], departing=z.bool(), touchdown=z.bool(), age=z,
            left=~z.bool(), right=~z.bool(), vz=z, xy_speed=z.clone(), yaw_rate=z, tilt_cosine=z+1,
            success=z.bool(), terms={k: z.clone() for k in ("travel", "takeoff", "landing", "apex", "failure")})
+
+
+def test_second_edge_rearms_once_on_tread_support_and_rejects_wall_launch():
+    env, d = course()
+    j = robot(env.num_envs)
+    z = torch.zeros(env.num_envs)
+    pos = env.sim.data.geom_xpos
+    pos[:, :, 0] = .20
+    j.left[0] = False
+    d.paid.fill_(True)
+    d.step(j, env, z.bool(), pos[:, :, 2], z.bool())
+    assert not d.second_step[0] and d.paid[0]
+    assert d.second_step[1] and not d.paid[1]
+    assert d.edge_distance[1] == pytest.approx(.12)
+    j.left[1:] = j.right[1:] = False
+    j.departing[1:] = True
+    j.wheel_contact = j.left | j.right
+    j.wheel_contact[2] = True
+    pos[:, :, 0] = .28
+    d.confirmed[1:] = True
+    d.step(j, env, z.bool(), pos[:, :, 2], z.bool())
+    assert d.launch_distance[1] == pytest.approx(.04)
+    assert d.paid[1] and not d.paid[2]
+    j.left[1:] = j.right[1:] = True
+    j.wheel_contact.fill_(True)
+    j.departing.zero_()
+    d.confirmed.zero_()
+    d.step(j, env, z.bool(), pos[:, :, 2], z.bool())
+    assert d.paid[1]
+    d.spawn(env, torch.tensor([1]), torch.zeros(1, 3), torch.zeros(1, 4))
+    assert not d.second_step[1] and not d.paid[1]
 
 
 def test_ascent_requires_both_wheels_and_stop_but_does_not_award_flight_for_rolling():

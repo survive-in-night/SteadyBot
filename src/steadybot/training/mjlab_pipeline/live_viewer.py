@@ -1044,6 +1044,12 @@ class ViserLiveViewer:
                 obstacle = (f"2 steps · Rise {step*100:.1f} cm · Tread {width*100:.0f} cm"
                             if step else f"Ditch {width*100:.0f} cm")
                 state_notice += f"{obstacle} · Jump cue issued {bool(cue)}<br>"
+                if step and "stair_edge" in frame:
+                    edge = int(frame["stair_edge"][selected])
+                    state_notice += f"Target riser {edge}/2"
+                    if "stair_limit" in frame:
+                        state_notice += f" · Current maximum {100*frame['stair_limit'][0]:.0f} cm"
+                    state_notice += "<br>"
                 if "ditch_command" in frame:
                     distance, actor_z, pending = frame["ditch_command"][selected]
                     state_notice += (

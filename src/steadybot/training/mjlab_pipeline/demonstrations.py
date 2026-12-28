@@ -61,10 +61,12 @@ def record_recovery(w, policy, env, actor, folder, seed):
         print("No successful Get Up demonstrations. Using on-policy teacher only.")
 
 
-def collect(domain, checkpoint, folder, validation=False):
+def collect(domain, checkpoint, folder, validation=False, rise_cm=None):
     import mjlab.tasks  # noqa: F401 - register before universal imports mdp
     from . import universal
     seed = 742 if validation else 1742
+    if rise_cm is not None and (domain != "stairs" or not validation):
+        raise ValueError("Choose a riser height only for an independent stair evaluation")
     ditch = domain in ("ditch", "stop", "course", "stairs")
     scenario = checkpoint.parent / "scenario.json" if ditch else Path("modes/universal_c/jump_mix.json")
     if domain in ("stop", "course", "stairs"):
@@ -93,6 +95,12 @@ def collect(domain, checkpoint, folder, validation=False):
         if validation:
             saved = torch.load(checkpoint, map_location="cpu", weights_only=False)["infos"]
             config = saved["jump"]["universal"].get("ditch", {})
+            if domain == "stairs":
+                target = saved.get("stair_target_m", .02) if rise_cm is None else rise_cm / 100
+                levels = j.ditch.cfg["widths_m"]
+                level = min(range(len(levels)), key=lambda i: abs(levels[i] - target))
+                if abs(levels[level] - target) > 1e-5:
+                    raise ValueError("Requested stair height is missing from the evaluation profile")
             if codec := config.get("range_command"):
                 j.ditch.cfg["range_command"] = codec
         if domain == "course":
@@ -113,6 +121,7 @@ def collect(domain, checkpoint, folder, validation=False):
         policy.reset(alive.clone())
         won = torch.zeros_like(alive)
         cue, push, flight, bank, settled = [torch.zeros_like(alive) for _ in range(5)]
+        middle = torch.zeros_like(alive)
         speed = torch.zeros_like(j.ditch.width)
         departure = torch.zeros_like(speed)
         launch_speed = torch.zeros_like(speed)
@@ -127,6 +136,8 @@ def collect(domain, checkpoint, folder, validation=False):
                 departure = torch.where(first, j.ditch.launch_distance, departure)
                 launch_speed = torch.where(first, j.ditch.launch_speed, launch_speed)
             flight |= alive & (j.flight > 0)
+            if domain == "stairs":
+                middle |= alive & j.ditch.second_step
             bank |= alive & j.ditch.crossed
             action = policy(obs)
             if rec:
@@ -148,6 +159,7 @@ def collect(domain, checkpoint, folder, validation=False):
                       median_cue_speed=float(speed[cue].median()) if cue.any() else None)
         if domain == "stairs":
             report.update(steps=2, rise_m=report.pop("width"), tread_m=j.ditch.tread,
+                          middle_support=int(middle.sum()),
                           stopped_after_flight=int((flight & won).sum()))
         if domain == "course":
             # Report the first confirmed flight, using the earlier departure
@@ -162,7 +174,8 @@ def collect(domain, checkpoint, folder, validation=False):
                               timely_stopped=int((timely & won).sum()),
                               median_departure_m=float(departure[flight].median()) if flight.any() else None,
                               median_launch_vx=float(launch_speed[flight].median()) if flight.any() else None)
-        (folder / f"{domain}.json").write_text(json.dumps(report))
+        name = domain if rise_cm is None else f"stairs_{rise_cm}cm"
+        (folder / f"{name}.json").write_text(json.dumps(report))
         print(report, flush=True)
 
     jump_eval.evaluate(checkpoint, scenario=scenario, terrain_trials=ditch,
@@ -175,7 +188,10 @@ if __name__ == "__main__":
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--validation", action="store_true")
+    parser.add_argument("--rise-cm", type=int, choices=range(2, 16))
     args = parser.parse_args()
+    if args.rise_cm is not None and (args.domain != "stairs" or not args.validation):
+        parser.error("--rise-cm requires stairs --validation")
     if args.domain == "probe":
         report = jump_eval.evaluate(args.checkpoint, jump_probe=True,
                                     scenario=Path("modes/universal_c/jump_mix.json"))

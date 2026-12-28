@@ -33,6 +33,35 @@ def leg_ground_contact(env, pads=False):
     ) + (("left_knee_pad", "right_knee_pad") if pads else ()), ("floor",)) > 0
 
 
+def stair_support(env, wheels, course, contacts, latched):
+    """Keep load-bearing tread contacts, excluding impacts against a vertical riser."""
+    from .scenario_runtime import active_contacts
+    c = env.sim.data.contact
+    # MuJoCo's first frame axis points from geom 0 to geom 1.
+    nz = c.frame.reshape(-1, 9)[:, 2]
+    a, b = c.geom.unbind(1)
+    floor = torch.where(nz > 0, a, b)
+    wheel = torch.where(nz > 0, b, a)
+    deck = (floor == course.near_id) | (floor == course.step_id) | (floor == course.far_id)
+    right = wheel == wheels[1]
+    valid = active_contacts(env) & deck & (nz.abs() > .5) & ((wheel == wheels[0]) | right)
+    world = c.worldid.long()
+    valid &= (world >= 0) & (world < env.num_envs)
+    slot = world.clamp(0, env.num_envs - 1) * 2 + right.long()
+    support = torch.zeros(2 * env.num_envs, device=env.device, dtype=torch.float32)
+    support.scatter_add_(0, slot, valid.float())
+    stairs = course.stairs[:, None]
+    # Solver flicker can bridge a missing contact, never a wall-only impact.
+    return (torch.where(stairs, support.view(-1, 2) > 0, contacts),
+            latched & ~(stairs & contacts))
+
+
+def stair_fall_height(actual, root_z, wheel_ground, stairs):
+    # The body can overhang the next tread while the wheels are still below.
+    # Only the low-root fallback changes. Shell corners use their own surfaces.
+    return torch.where(stairs, root_z - wheel_ground.amin(1), actual)
+
+
 def stance_angles(link_m, height):
     # Equal links, configured wheel radius and hip 50 mm above the base origin.
     hip = math.acos((height - HEIGHT_OFFSET) / (2 * link_m)) - math.radians(50)
@@ -603,7 +632,7 @@ class Jump:
                     sample, self.skills.mix(), self.level, full_range="min_push_gain" in self.cfg,
                     groups=groups, get_up_fraction=self.get_up["jump_fraction"] if self.get_up and not self.reserve_get_up else 0.,
                 )
-                if self.cfg["universal"].get("moving_jump_reward") and hasattr(env, "ascent"):
+                if self.cfg.get("universal", {}).get("moving_jump_reward") and hasattr(env, "ascent"):
                     uphill = env.ascent[ids] & (self.task[ids] == 5)
                     xy = self.commanded[ids, :2]
                     self.commanded[ids, 0] = torch.where(uphill, xy.norm(dim=1), xy[:, 0])
@@ -732,12 +761,14 @@ class Jump:
         self.height = torch.lerp(
             self.old_height, target, blend.square() * (3 - 2 * blend)
         )
-        self.actual = d.root_link_pos_w[:, 2] - env.scene.env_origins[:, 2]
+        root_z = d.root_link_pos_w[:, 2] - env.scene.env_origins[:, 2]
+        self.actual = root_z
         com = env.sim.data.subtree_com[:, self.base, 2].clone()
         self.vz = torch.where(self.age > dt, (com - self.prev) / dt, 0.0)
         self.prev.copy_(com)
         self.left = contact_count(env, ("left_wheel_geom",), ("floor",)) > 0
         self.right = contact_count(env, ("right_wheel_geom",), ("floor",)) > 0
+        self.wheel_contact = self.left | self.right
         sim = env.sim.data
         axis = (
             sim.geom_xmat[:, self.wheels].reshape(-1, 2, 9)[:, :, 8].abs().clamp_max(1)
@@ -750,8 +781,9 @@ class Jump:
         gap = bottom - env.scene.env_origins[:, 2:3]
         if "universal" in self.cfg:
             from .universal import ground
-            self.actual-=ground(env,d.root_link_pos_w[:,:2])
-            gap-=ground(env,sim.geom_xpos[:,self.wheels,:2])
+            self.actual = root_z - ground(env, d.root_link_pos_w[:, :2])
+            wheel_ground = ground(env, sim.geom_xpos[:, self.wheels, :2])
+            gap -= wheel_ground
             at,angle,strength=env.push_schedule.unbind(1)
             force=((self.age>=at)&(self.age<at+.12))*(.5+.5*strength)*self.cfg["universal"]["push_n"]
             forces=torch.stack((force*angle.cos(),force*angle.sin(),force*0),1)[:,None]
@@ -760,15 +792,20 @@ class Jump:
                 impulse = pitch_disturbance(self, d.heading_w, at, strength)
             env.scene["robot"].write_external_wrench_to_sim(forces, impulse, body_ids=[0])
         # Latch physical contact across solver flicker, never across a clear gap.
-        self.support = torch.stack((self.left, self.right), 1) | (
-            self.support & (gap <= 0.002)
-        )
+        contacts = torch.stack((self.left, self.right), 1)
+        latched = self.support & (gap <= .002)
+        fall_height = self.actual
+        if hasattr(self, "ditch") and self.ditch.step_id is not None:
+            contacts, latched = stair_support(env, self.wheels, self.ditch, contacts, latched)
+            self.left, self.right = contacts.unbind(1)
+            fall_height = stair_fall_height(self.actual, root_z, wheel_ground, self.ditch.stairs)
+        self.support = contacts | latched
         if "universal" in self.cfg and self.cfg["universal"]["wheel"].get("ki", 0):
             env.action_manager.get_term("torque").wheel_pi[:, :, 2].copy_(self.support)
         both = self.support.all(1)
-        clear = ~(self.left | self.right) & (gap > 0.002).all(1)
+        clear = ~self.wheel_contact & (gap > 0.002).all(1)
         gravity = d.projected_gravity_b
-        fall = (gravity[:, 2] > -0.55) | (self.actual < 0.087)
+        fall = (gravity[:, 2] > -0.55) | (fall_height < 0.087)
         if self.fall_on_body_contact:
             # An uphill corner can support the robot while the base origin is still high.
             touching = contact_count(env, ("base_collision",), ("floor",)) > 0
@@ -786,7 +823,7 @@ class Jump:
             if ids is not None:
                 # Preserve the measured trigger before the world is reset.
                 self.live_fall = torch.stack((fall[ids], touching[ids], clearance[ids],
-                    self.actual[ids], -gravity[ids, 2], self.age[ids], leg_contact[ids]), 1)
+                    fall_height[ids], -gravity[ids, 2], self.age[ids], leg_contact[ids]), 1)
         if self.get_up:
             grounded = fall.clone()
             fall = torch.where(self.rising, self.age >= self.get_up["timeout_s"], fall)
@@ -885,7 +922,7 @@ class Jump:
             flying, torch.maximum(self.peak, com - self.start), self.peak
         )
         self.flight = torch.where(flying & clear, self.air, self.flight)
-        touch = flying & (self.left | self.right)
+        touch = flying & self.wheel_contact
         summit = flying & ((self.vz <= 0) | touch) & (self.summit_paid == 0) & ~fall
         self.summit_paid.masked_fill_(summit, 1.0)
         self.impact = torch.where(flying & clear, (-self.vz).clamp_min(0), self.impact)
