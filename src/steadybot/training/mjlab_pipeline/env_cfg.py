@@ -191,6 +191,12 @@ def apply_scenario_program(cfg: ManagerBasedRlEnvCfg, program: ScenarioProgram) 
     cfg.metrics["linear_jerk"] = MetricsTermCfg(func=mdp.linear_jerk_magnitude)
     cfg.metrics["robot_contacts"] = MetricsTermCfg(func=mdp.robot_contact_count)
     cfg.metrics["airborne"] = MetricsTermCfg(func=mdp.airborne_state)
+    ditch = document.get("jump", {}).get("universal", {}).get("ditch", {})
+    if ditch.get("substep_takeoff") and ditch.get("stairs", {}).get("fraction") != 1.:
+        from .ditch_takeoff import DitchWheelClearance
+        cfg.metrics["ditch_wheels_clear"] = MetricsTermCfg(func=DitchWheelClearance, per_substep=True)
+    else:
+        cfg.metrics.pop("ditch_wheels_clear", None)
     counter_names = sorted({
         counter["id"]
         for scenario in document["scenarios"]

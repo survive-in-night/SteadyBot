@@ -1085,6 +1085,9 @@ class ViserLiveViewer:
                         f"Takeoff X {vx:.2f} · COM Z {vz:.2f} m/s<br>"
                         f"Wheel clearance {clearance*100:.1f} cm · COM rise after lift {rise*100:.1f} cm<br>"
                     )
+                    if "ditch_wheel_delta" in frame and not step:
+                        delta = frame["ditch_wheel_delta"][selected]
+                        state_notice += f"Extra wheel command per side {delta:+.2%} of torque limit<br>"
                 if "ditch_solo" not in frame and "ditch_gate" in frame and not (step and mixed):
                     trials, threshold = frame["ditch_gate"]
                     required = int(np.ceil(float(threshold) * int(trials)))

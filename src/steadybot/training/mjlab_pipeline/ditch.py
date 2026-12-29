@@ -2,6 +2,7 @@
 import math
 import torch
 from .world_rng import uniform_batch
+from .ditch_rewards import GapRewards
 
 DECK = .4
 SOLO_TRIALS = 128
@@ -78,6 +79,9 @@ class Ditch:
         self.stairs_only = False
         if stairs := cfg.get("stairs"):
             self.tread, self.low_step, self.high_step = stair_dimensions(stairs)
+            if "speed" in stairs and not ("speed_by_level" in cfg and math.isfinite(stairs["speed"])
+                                          and stairs["speed"] > 0 and 0 < stairs.get("actor_xy", 0) <= 1):
+                raise ValueError("Mixed stairs require a positive speed and a normalized XY command")
             if "stop" not in cfg:
                 raise ValueError("A staircase requires a controlled stop on top")
             self.step_id = env.sim.mj_model.geom("task_objects/dsl_step_floor").id
@@ -99,9 +103,10 @@ class Ditch:
                 raise ValueError("Expected one positive, nondecreasing speed per ditch level")
             self.speeds = self.width.new_tensor(speeds)
             commands = cfg["actor_xy_by_level"]
-            if (len(commands) != len(speeds) or sorted(set(commands)) != commands
+            if (len(commands) != len(speeds) or sorted(commands) != commands
+                    or any(a == b and x != y for a, b, x, y in zip(commands, commands[1:], speeds, speeds[1:]))
                     or not all(0 < v <= 1 for v in commands)):
-                raise ValueError("Ditch actor commands must increase within (0, 1]")
+                raise ValueError("Ditch actor commands must increase with speed within (0, 1]")
             self.command_scales = self.speeds / self.width.new_tensor(commands)
         if limit := cfg.get("overspeed"):
             if not (limit["margin_m_s"] >= 0 and limit["ramp_m_s"] > 0 and limit["cost_per_s"] >= 0):
@@ -169,11 +174,22 @@ class Ditch:
         self.takeoff_stats = self.width.new_zeros(3)
         self.help_scale = self.width.new_zeros(())
         self.help_used = self.width.clone()
+        self.gap_rewards = GapRewards(self) if "gap_rewards" in cfg else None
         self.assist = cfg.get("assist")
         if self.assist:
+            a = self.assist
+            if not (a["off"] > a["fade_from"] >= 0 and 0 <= a.get("wheel", 0.) <= 1
+                    and all(abs(a[k]) <= 1 for k in ("hip", "knee"))):
+                raise ValueError("Invalid ditch assistance schedule or normalized residual")
+            if "wheel" in a and not (0 < a["speed_error_m_s"] < math.inf):
+                raise ValueError("Ditch assist needs a positive speed error scale")
             ids = torch.arange(env.num_envs, device=env.device)
-            self.guided = self.active & (ids >= self.probes) & (ids % 4 != 3)
+            self.guided = self.active & ~self.stairs & (ids >= self.probes) & (ids % 4 != 3)
             self.bias = self.width.new_tensor([self.assist["hip"], self.assist["knee"]] * 2)
+            if "wheel" in a:
+                self.wheel_delta = self.width.clone()
+                self.approach_vx = self.width.clone()
+                self.both_loaded = self.width.bool()
 
     def levels(self, ids, draw):
         # A device scalar keeps the reset graph valid across promotions.
@@ -227,6 +243,16 @@ class Ditch:
         self.speed[ids] = self.speeds[levels] if self.speeds is not None else self.cfg["speed"]
         if self.speeds is not None:
             self.command_scale[ids] = self.command_scales[levels]
+        stairs = self.cfg.get("stairs")
+        if stairs and "speed" in stairs:
+            self.speed[ids] = torch.where(steps, stairs["speed"], self.speed[ids])
+            self.command_scale[ids] = torch.where(steps, stairs["speed"] / stairs["actor_xy"], self.command_scale[ids])
+        self.help_used[ids] = 0.
+        if hasattr(self, "wheel_delta"):
+            self.wheel_delta[ids] = self.approach_vx[ids] = 0.
+            self.both_loaded[ids] = False
+        if self.gap_rewards is not None:
+            self.gap_rewards.reset(ids)
         self.paid[ids] = False
         self.second_step[ids] = False
         self.pending_timing[ids] = 0.
@@ -266,15 +292,29 @@ class Ditch:
 
     def help_push(self, j, action, guide):
         # Training opts in via schedule(). Never assist the 128 progression worlds.
-        push = self.guided & (j.phase == 2) & j.support.all(1)
+        loaded = self.guided & j.support.all(1) & ~self.crossed & ~self.launched
+        if "wheel" in self.assist:
+            # Command-frame alignment and real contact prevent adding thrust
+            # while turning, after liftoff or during edge recovery.
+            loaded &= self.triggered & self.both_loaded & (j.xyz[:, 0] > .9 * self.speed)
+            boost = loaded & ((j.phase == 1) | (j.phase == 2))
+            error = (self.speed - self.approach_vx) / self.assist["speed_error_m_s"]
+            wheels = action[:, 2::4]
+            headroom = (1 - wheels.amax(1)).clamp_min(0)
+            delta = self.help_scale * self.assist["wheel"] * error.clamp(0, 1)
+            # Same additive torque on both sides preserves the actor's steering.
+            self.wheel_delta.copy_(boost * delta.minimum(headroom))
+            wheels.add_(self.wheel_delta[:, None])
+        push = loaded & (j.phase == 2)
         self.help_used.copy_(push * self.help_scale)
         legs = (action[:, guide.slots] + self.help_used[:, None] * self.bias).clamp(-1, 1)
         action[:, guide.slots] = legs
         guide.command.copy_(legs * torch.where(legs < 0, guide.bounds[1], guide.bounds[0]))
-        guide.strength.copy_(self.help_used)
+        guide.strength.copy_(torch.where(self.guided, self.help_used, guide.strength))
         # Store the applied leg target before auto-reset clears the phase.
-        guide.demo[:, :4].copy_(legs)
-        guide.demo[:, 5].copy_(-self.help_used)
+        if "wheel" not in self.assist:
+            guide.demo[:, :4].copy_(legs)
+            guide.demo[:, 5].copy_(-self.help_used)
 
     def drive(self, j, ids, heading):
         # The far bank is always east. Rotate the command, not the course.
@@ -346,6 +386,9 @@ class Ditch:
 
     def step(self, j, env, fall, gap, landed):
         dt = env.step_dt
+        if hasattr(self, "wheel_delta"):
+            self.approach_vx.copy_(env.scene["robot"].data.root_link_lin_vel_w[:, 0])
+            self.both_loaded.copy_(j.left & j.right)
         x = env.sim.data.geom_xpos[:, j.wheels, 0] - env.scene.env_origins[:, :1]
         front, rear = x.amax(1), x.amin(1)
         distance = -front
@@ -360,6 +403,9 @@ class Ditch:
             self.pending_timing.masked_fill_(on_tread, 0.)
             distance = self.second_step * self.tread - front
         self.edge_distance.copy_(distance.clamp_min(0))
+        if self.cfg.get("substep_takeoff"):
+            from .ditch_takeoff import takeoff_distance
+            distance = takeoff_distance(self, distance)
         self.launch_distance.copy_(torch.where(j.departing, distance, self.launch_distance))
         if "runup_travel_scale" in self.cfg:
             # Keep braking, turn credit and negative costs at full strength.
@@ -411,6 +457,8 @@ class Ditch:
         j.terms["failure"] -= (failed & ~fall & self.active).float() * 5 / dt
         if "flight" in self.cfg:
             self.flight_reward(j, env, gap, failed, won, gain)
+        if self.gap_rewards is not None:
+            self.gap_rewards.step(self, j, env, rear, gap, failed, landed)
         j.success = torch.where(self.active, won, j.success)
         current = self.step_height == self.target if self.stairs_only else (self.width == self.target) & ~self.stairs
         first = end & current & (self.result < 0)

@@ -19,6 +19,7 @@
         "threshold": 0.8,
         "windows": 3,
         "speed": 2.0,
+        "substep_takeoff": true,
         "yaw_range_deg": 180,
         "timeout_s": 12.0,
         "edge": {"seconds": 0.30, "reach_m": 0.06, "drop_m": 0.04},

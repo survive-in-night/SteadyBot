@@ -581,7 +581,53 @@ def joint_course():
     return env, Ditch(env, dict(u["ditch"], fraction=.75))
 
 
-def test_joint_speed_changes_with_width_and_actor_sees_replay_speed():
+def test_joint_residual_preserves_steering_and_excludes_other_domains_and_probes():
+    env, d = joint_course()
+    n = env.num_envs
+    ids = torch.arange(n)
+    d.spawn(env, ids, torch.zeros(n, 3), torch.zeros(n, 4))
+    d.schedule(d.assist["fade_from"])
+    d.both_loaded.fill_(True)
+    d.triggered.fill_(True)
+    g = NS(slots=[0, 1, 4, 5], bounds=torch.ones(2, 4), command=torch.zeros(n, 4),
+           demo=torch.ones(n, 8), strength=torch.zeros(n))
+    j = NS(phase=torch.full((n,), 2.), xyz=torch.full((n, 3), 2.),
+           support=torch.ones(n, 2, dtype=torch.bool))
+    raw = torch.zeros(n, 8)
+    raw[:, 2] = .15
+    raw[:, 6] = -.12
+    raw[129, 2] = .999
+    j.phase[130] = 1
+    d.approach_vx[132] = 2.
+    d.both_loaded[133] = False
+    d.crossed[134] = True
+    j.phase[136] = 3
+    j.xyz[137, 0] = 0.
+    d.triggered[138] = False
+    d.launched[140] = True
+    action = raw.clone()
+    d.help_push(j, action, g)
+    assert not d.guided[:128].any() and not d.guided[d.stairs | ~d.active].any()
+    assert not d.guided[131] and d.guided[128]
+    torch.testing.assert_close(action[~d.guided], raw[~d.guided])
+    inactive = [133, 134, 136, 137, 138, 140]
+    torch.testing.assert_close(action[inactive], raw[inactive])
+    torch.testing.assert_close(action[:, 2] - action[:, 6], raw[:, 2] - raw[:, 6])
+    assert action.max() <= 1. and d.wheel_delta[132] == 0.
+    assert d.wheel_delta[130] == d.assist["wheel"] and not action[130, g.slots].any()
+    torch.testing.assert_close(action[128, g.slots], d.bias)
+    assert (g.demo == 1).all()
+    for update, scale in [((d.assist["fade_from"] + d.assist["off"]) // 2, .5), (d.assist["off"], 0.)]:
+        d.schedule(update)
+        scaled = raw.clone()
+        d.help_push(j, scaled, g)
+        torch.testing.assert_close(scaled[128] - raw[128], (action[128] - raw[128]) * scale)
+    d.schedule(d.assist["fade_from"])
+    d.spawn(env, ids[:130], torch.zeros(130, 3), torch.zeros(130, 4))
+    assert not d.both_loaded[128] and not d.wheel_delta[128]
+
+
+def test_joint_targets_two_metres_per_second_on_every_gap_and_preserves_stair_command():
     from steadybot.training.mjlab_pipeline.jump import policy_command
     env, d = joint_course()
     ids = torch.arange(env.num_envs)
@@ -592,13 +638,12 @@ def test_joint_speed_changes_with_width_and_actor_sees_replay_speed():
         d.drive(j, ids, d.heading)
         active = d.active & ~d.stairs
         expected = d.speeds[(d.width[active] / .05).round().long() - 1]
-        assert d.speed[0] == (1.5 if level == 0 else 2.)
-        if level:
-            assert (expected < 2.).any()
+        assert (expected == 2.).all()
+        assert (d.speed[d.stairs] == 1.5).all()
         torch.testing.assert_close(j.xyz[active, :2].norm(dim=1), expected)
         actor = policy_command(j)
-        levels = (d.width[active] / .05).round().long() - 1
-        torch.testing.assert_close(actor[active, :2].norm(dim=1), .96 + .005 * levels)
+        torch.testing.assert_close(actor[active, :2].norm(dim=1), torch.ones_like(expected))
+        torch.testing.assert_close(actor[d.stairs, :2].norm(dim=1), torch.full_like(d.width[d.stairs], .96))
         torch.testing.assert_close(actor[~d.active, :2].norm(dim=1), torch.ones(256))
         d.crossed[0] = True
         d.drive(j, ids, d.heading)

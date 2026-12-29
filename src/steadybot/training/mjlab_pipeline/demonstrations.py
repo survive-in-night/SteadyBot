@@ -99,6 +99,8 @@ def collect(domain, checkpoint, folder, validation=False, rise_cm=None):
             updates = snapshot["iter"] + 1
             del snapshot
             config = saved["jump"]["universal"].get("ditch", {})
+            # Keep historical gates reproducible after switching to solver-rate liftoff.
+            j.ditch.cfg["substep_takeoff"] = config.get("substep_takeoff", False)
             if domain == "stairs":
                 target = saved.get("stair_target_m", .02) if rise_cm is None else rise_cm / 100
                 levels = j.ditch.cfg["widths_m"]

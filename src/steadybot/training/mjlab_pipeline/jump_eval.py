@@ -52,6 +52,9 @@ def evaluate(checkpoint, updates=None, assisted=False, *, velocity_trials=False,
         meta = runner.load(
             str(checkpoint), load_cfg={"actor": True}, map_location=env.device
         )
+        if universal:
+            from .precision import set_command_precision
+            set_command_precision(runner.alg.actor, meta.get("compute", {}).get("fine_commands", False))
         if env.jump.guide is not None and env.jump.guide.pose is not None:
             env.jump.skills.pose_levels = meta.get("jump_skills", {}).get(
                 "pose_levels", [1, 1]

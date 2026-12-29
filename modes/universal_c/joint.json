@@ -11,7 +11,17 @@
         "threshold": 0.50,
         "windows": 2,
         "preview_fraction": 0.20,
+        "substep_takeoff": true,
+        "gap_rewards": {
+          "preload_speed_ratio": 0.90, "preload_cost_per_s": 12.0,
+          "range_bonus": 6.0, "clean_landing_bonus": 8.0
+        },
+        "assist": {
+          "hip": -0.192, "knee": 0.12, "wheel": 0.02, "speed_error_m_s": 0.5,
+          "fade_from": 13000, "off": 13800
+        },
         "stairs": {
+          "speed": 1.50, "actor_xy": 0.960,
           "fraction": 0.40, "tread_m": 0.32, "rise_m": [0.02, 0.15],
           "curriculum": {
             "start_update": 11750, "start_m": 0.03, "interval": 150,
@@ -20,8 +30,8 @@
         },
         "range_command": {"span_m": 0.90, "edge_norm": 0.92},
         "yaw_by_level_deg": [0, 10, 25, 45, 70, 90, 120, 150, 180],
-        "speed_by_level": [1.50, 1.55, 1.60, 1.65, 1.70, 1.78, 1.86, 1.93, 2.00],
-        "actor_xy_by_level": [0.960, 0.965, 0.970, 0.975, 0.980, 0.985, 0.990, 0.995, 1.000],
+        "speed_by_level": [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0],
+        "actor_xy_by_level": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
         "progress_per_m": 1.0,
         "runup_travel_scale": 0.2,
         "overspeed": {"margin_m_s": 0.10, "ramp_m_s": 0.25, "cost_per_s": 12.0},

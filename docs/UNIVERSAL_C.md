@@ -790,14 +790,12 @@ keep their fixed 45 cm benchmarks. The separate `stairs.json` report
 counts arrivals and successful stops on two steps at the checkpoint's
 scheduled height. Older joint checkpoints use the original 2 cm probe.
 
-The joint profile pairs each width with a physical speed and an actor
-command in `modes/universal_c/joint.json`. The 5 cm course targets 1.50 m/s
-and the 45 cm course targets 2.00 m/s. Replayed easier levels retain their
-own speeds. The policy consumes a unit-disk XY command. For ditch approaches,
-use the corresponding `actor_xy_by_level` magnitude (0.96 through 1.00)
-along the heading to the far bank until the jump cue, then use the range
-signal below. After crossing, command zero XY. The critic, speed rewards
-and Viser retain physical speed in m/s.
+The joint profile targets 2.00 m/s on every gap from 5 to 45 cm, including
+replay and preview starts. Until the jump cue, the actor receives a unit
+XY vector pointing toward the far bank. Stair approaches keep their own
+1.50 m/s target and 0.96 command magnitude. Both courses use the range
+signal below during the cue and zero XY after crossing. The critic, speed
+rewards and Viser retain physical speed in m/s.
 
 #### Obstacle commands and stairs
 
@@ -820,6 +818,15 @@ The frozen ditch teacher keeps the original magnitude throughout the cue.
 At deployment a planner or forward sensor must provide this range.
 The simulation supplies it from scene geometry. The downward velocity
 radar alone cannot provide it.
+
+The joint training overlay enables `compute.fine_commands`. The existing
+six-channel radar/XYZ projection adds a second signed INT8 dot product for
+the residual in X and Y. Both products share the same quantized weights.
+The XY step is 1/2032, equivalent to about 5.54 mm along a straight
+approach within the cue. This is the resolution of the input quantizer.
+It does not measure sensor accuracy or the policy's timing accuracy.
+Checkpoint metadata selects this mode for ONNX export. The frozen teachers
+keep their original input precision.
 
 In the joint run, worlds 2458–4095 face two physical steps with a 32 cm
 tread. Both risers have the same height. A separate schedule in
@@ -858,9 +865,40 @@ and adds a quadratic cost. At 0.35 m/s above target, positive travel
 credit is zero and the cost reaches 12 points/s. This leaves motor limits,
 the push, flight and braking unchanged.
 
+On gap trials, a supported crouch below 1.80 m/s incurs a linear penalty
+up to 12 points/s at zero forward speed. A confirmed flight earns up to
+6 points for new distance across the gap, limited by both the trailing
+wheel and center-of-mass travel. A clean touchdown beyond the far edge
+earns 8 more points once the robot stabilizes. Rolling up the lip can
+still pass the stop test but earns no clean-landing bonus. Both new
+bonuses fade with excessive launch speed. The requested jump height is
+retained for landing accuracy after the Z command returns to standing.
+
+The first 128 gap worlds and one in four remaining gap worlds run without
+the training residual. In the other gap worlds the controller adds equal
+wheel torque during a loaded crouch or push if the robot faces the gap
+and falls below target speed. The wheel offset reaches 0.02 of the command
+range at a deficit of 0.5 m/s, subject to steering headroom. The leg
+offsets (hip −0.192, knee +0.12) apply only during push-off.
+The policy sample stored by PPO stays unchanged. The residual fades
+linearly from update 13000 to 13800. Stair and Jump Mix worlds receive
+no gap residual. Independent evaluations always disable it.
+
+Use the same joint checkpoint in both commands below to compare the
+saved course against the current profile. Set `$output` to an existing
+directory. Both reports use the first episode on 128 seeded starts.
+The second command checks the start fingerprint against the first.
+
+```powershell
+python -m steadybot.training.mjlab_pipeline.ditch_compare $checkpoint "$output/before.json" --saved --sweep
+python -m steadybot.training.mjlab_pipeline.ditch_compare $checkpoint "$output/after.json" --reference "$output/before.json" --sweep
+```
+
 A confirmed flight after the cue can earn a single 20-point timing bonus.
-Measure the leading wheel's horizontal distance to the edge when both
-wheels lift off. Full timing credit applies from 6 cm before the edge
+Measure the leading wheel's horizontal distance at the first physics
+substep with both wheels clear by more than 2 mm and no wheel contact.
+Any intervening wheel strike restarts this measurement. The 50 Hz jump
+controller still checks for a confirmed flight. Full timing credit applies from 6 cm before the edge
 up to the lip, tapering to zero 14 cm early. Departures beyond the edge
 are ineligible. Award 25% at confirmed liftoff and the remaining 75%
 only once both wheels clear the gap and the robot stabilizes on the far

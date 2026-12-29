@@ -645,6 +645,8 @@ class LiveTrainingBridge:
                         course.hold[ids], torch.full_like(course.width[ids], course.cfg["stop"]["hold_s"]),
                         jump.xy_speed[ids], jump.yaw_rate[ids],
                     ), 1)
+                if hasattr(course, "wheel_delta"):
+                    fields["ditch_wheel_delta"] = course.wheel_delta[ids]
                 fields["ditch"] = torch.stack((
                     course.active[ids].float(), course.width[ids], course.triggered[ids].float(),
                     torch.full_like(course.width[ids], course.rate),

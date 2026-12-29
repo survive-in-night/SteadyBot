@@ -1,4 +1,5 @@
 {
   "extends": "mopd_training.json",
+  "compute": {"fine_commands": true},
   "ppo": {"learning_rate": 2e-7}
 }

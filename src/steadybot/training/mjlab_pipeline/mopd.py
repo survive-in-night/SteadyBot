@@ -6,6 +6,7 @@ import shutil
 import os
 from pathlib import Path
 import torch
+from .precision import set_command_precision
 
 
 def gaussian_kl(source, reference):
@@ -137,6 +138,7 @@ class Teachers:
             model = deepcopy(actor).eval().requires_grad_(False)
             saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
             model.load_state_dict(saved["actor_state_dict"], strict=True)
+            set_command_precision(model, saved.get("infos", {}).get("compute", {}).get("fine_commands", False))
             model.reset()
             self.policies.append((rows, model))
             print(f"[MOPD] {domain} teacher: {checkpoint}", flush=True)

@@ -104,11 +104,16 @@ def load_overlay(path: Path, *, mit_mode: bool = False) -> dict[str, Any]:
         validate_profile(merged["actuator"]["mit_mode"])
     compute = merged.get("compute", {})
     options = {"precision": ("fp32", "bf16"), "quantization": ("none", "int8"),
-               "inference_backend": ("torch", "int8")}
+               "inference_backend": ("torch", "int8"), "fine_commands": (False, True)}
     if not isinstance(compute, dict) or any(value not in options.get(key, ()) for key, value in compute.items()):
         raise ValueError("Invalid compute settings")
     if compute.get("inference_backend") == "int8" and compute.get("quantization") != "int8":
         raise ValueError("INT8 inference requires INT8 QAT")
+    if type(compute.get("fine_commands", False)) is not bool:
+        raise ValueError("fine_commands must be boolean")
+    if compute.get("fine_commands") and (compute.get("quantization") != "int8"
+                                        or merged.get("observations", {}).get("sensor_profile") != "universal_60"):
+        raise ValueError("Fine command quantization requires the Universal C INT8 profile")
     if "velocity_estimation" in merged or "sensor_profile" in merged.get("observations",{}):
         from .velocity import settings
         settings(merged)

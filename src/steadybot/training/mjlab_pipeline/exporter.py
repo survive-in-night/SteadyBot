@@ -240,11 +240,12 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
         distribution_cfg={"class_name":"GaussianDistribution","init_std":0.2}, **options)
     actor.load_state_dict(saved["actor_state_dict"])
     quantization = quantization or saved.get("infos", {}).get("compute", {}).get("quantization", "none")
+    fine_commands = universal and quantization == "int8" and info.get("compute", {}).get("fine_commands", False)
     if quantization == "int8":
         if not universal and actor_type is not SpatialPursuitTransformer:
             raise ValueError("INT8 requires a spatial transformer")
         from .precision import configure_precision
-        configure_precision(actor, quantization="int8", export=True,
+        configure_precision(actor, quantization="int8", export=True, fine_commands=fine_commands,
                             precise_export=bool((saved["infos"].get("jump") or {}).get("residual")))
     if options and quantization == "int8":
         from .precision import ExportTanh
@@ -317,6 +318,9 @@ def export_transformer_checkpoint(task_id, checkpoint, output, saved, seed, quan
                                                   jump_above=.5, independent_z=True))
     if universal:
         from .robot import OBSERVED_JOINT_NAMES
+        if fine_commands:
+            from .precision import XY_STEP
+            manifest.update(fine_commands=True, radar_z_quantization_step=6. / 127, xy_residual_step=XY_STEP)
         for key in ("jump_phase_state","jump_z_input","jump_kp","previous_applied_action","desired_velocity_rad_s"):
             manifest.pop(key,None)
         direct = info["actuator_config"].get("wheel_torque")

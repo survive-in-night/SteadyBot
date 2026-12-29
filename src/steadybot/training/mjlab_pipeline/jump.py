@@ -389,6 +389,14 @@ def jump_accuracy(peak, goal):
     return (peak - goal).abs() / (0.015 + 0.25 * goal)
 
 
+def landing_score(peak, goal, landed, want, course=None):
+    if course is not None and course.gap_rewards is not None:
+        goal, retained = course.gap_rewards.landing_goal(course, goal, landed)
+        want = want | retained
+    error = jump_accuracy(peak, goal)
+    return goal, error, landed & want & (error <= 1)
+
+
 def jump_height_bonus(peak, goal, summit, landed, max_height, weights):
     achieved = torch.minimum(peak.clamp_min(0), goal.clamp_min(0))
     height = weights["jump_height"] * achieved / max_height
@@ -954,8 +962,9 @@ class Jump:
         self.phase = torch.where(landed | miss, 0.0, self.phase)
         if g is not None:
             g.elapsed = torch.where(self.phase == old_phase, g.elapsed + dt, 0.0)
-        height_error = jump_accuracy(self.peak, self.goal)
-        good = landed & want & (height_error <= 1)
+        reward_goal, height_error, good = landing_score(
+            self.peak, self.goal, landed, want, getattr(self, "ditch", None)
+        )
         self.attempts += begin.float()
         self.wins += good.float()
         self.landings += landed.float()
@@ -1120,7 +1129,7 @@ class Jump:
             * torch.exp(-height_error.square())
             / dt
             + jump_height_bonus(
-                self.peak, self.goal, summit, landed, self.cfg["peak_m"][1], w
+                self.peak, reward_goal, summit, landed, self.cfg["peak_m"][1], w
             ) / dt,
             landing=landed
             * (w["landing"] + w["soft"] / (1 + self.impact.square()))

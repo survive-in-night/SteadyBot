@@ -256,6 +256,9 @@ class Imitation:
 
     def finish(self):
         used = self.guide.fade
+        if self.combined and hasattr(self.env.jump, "ditch"):
+            # Keep fading even when the legacy Jump Mix curriculum is frozen.
+            self.env.jump.ditch.schedule(self.env.ppo_updates)
         if self.teacher is None:
             if self.env.jump.skills.updates<0:
                 return used
@@ -265,8 +268,6 @@ class Imitation:
         self.updates += 1
         self.guide.fade = assistance(self.cfg, self.updates)
         if self.combined:
-            if hasattr(self.env.jump, "ditch"):
-                self.env.jump.ditch.schedule(self.env.ppo_updates)
             self.weights[4].copy_(self.base_weights[1] * self.guide.fade)
         if self.guide.wheels is not None:
             wheels = self.guide.wheels

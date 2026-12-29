@@ -3,6 +3,12 @@ from torch import nn
 from torch.nn import functional as F
 
 
+# Subdivide the original 6/127 activation step with a second signed INT8
+# correction. Rounding to the nearest coarse bin leaves at most 48 codes.
+XY_SUBSTEPS = 96
+XY_STEP = 6. / (127 * XY_SUBSTEPS)
+
+
 class ExportWeight(torch.autograd.Function):
     """Store INT8 weights in ONNX with one dequantization scale per output channel."""
     @staticmethod
@@ -49,6 +55,28 @@ class _ReplayLinear(torch.autograd.Function):
 
 
 class PolicyLinear(nn.Linear):
+    fine_commands = False
+
+    def _project_commands(self, inputs):
+        """Preserve the coarse radar/XYZ dot and resolve sub-bin XY changes."""
+        inputs = inputs.float()
+        coarse = _codes(inputs / self.step)
+        # The coarse path already carries the straight-through input gradient.
+        # The correction shares the two learned columns and their gradients.
+        xy = inputs[..., 3:5].detach()
+        residual = _codes(xy / XY_STEP - coarse[..., 3:5].detach() * XY_SUBSTEPS)
+        if self.packed is not None:
+            scale = self.scale
+            w = ExportWeight.apply(self.packed, torch.ones_like(scale)).round()
+        else:
+            scale = self.weight.detach().abs().amax(1).clamp_min(1e-7) / 127
+            w = _codes(self.weight / scale[:, None], -127)
+        # Each narrow matmul uses integer codes in FP32, like the other
+        # token projections. Even 6*128*127*96 + 2*128*127 fits in 24 bits.
+        total = F.linear(coarse, w) * XY_SUBSTEPS + F.linear(residual, w[:, 3:5])
+        output = total * (scale * XY_STEP)
+        return output if self.bias is None else output + self.bias
+
     def refresh_int8(self):
         if self.cached_version == self.weight._version:
             return
@@ -69,6 +97,8 @@ class PolicyLinear(nn.Linear):
         self.cached_version = self.weight._version
 
     def forward(self, inputs):
+        if self.fine_commands:
+            return self._project_commands(inputs)
         weight = self.weight
         rows = inputs.numel() // self.in_features
         replay_value = None
@@ -141,7 +171,33 @@ class PolicyLinear(nn.Linear):
         return output
 
 
-def configure_precision(model, precision="fp32", quantization="none", inference_backend="torch", export=False, precise_export=False):
+def _codes(values, minimum=-128):
+    """Signed integer forward with a straight-through gradient inside the range."""
+    clipped = values.clamp(minimum, 127)
+    codes = clipped.round()
+    if torch.is_grad_enabled() and values.requires_grad:
+        return codes.detach() + (clipped - clipped.detach())
+    return codes
+
+
+def set_command_precision(model, fine_commands):
+    """Select the Universal C command quantizer before recording a rollout graph."""
+    if not hasattr(model, "scales") or not hasattr(model, "passes"):
+        if fine_commands:
+            raise ValueError("Fine command quantization requires Universal C")
+        return
+    layer = model.embedding[-1]
+    if fine_commands and (not isinstance(layer, PolicyLinear) or not layer.quantized or layer.in_features != 6):
+        raise ValueError("Fine commands require an INT8 radar + XYZ projection")
+    if getattr(layer, "fine_commands", False) != fine_commands:
+        # A captured policy graph has the previous Python branch baked in.
+        model.graph = None
+        model.warm = False
+    layer.fine_commands = fine_commands
+
+
+def configure_precision(model, precision="fp32", quantization="none", inference_backend="torch",
+                        export=False, precise_export=False, fine_commands=False):
     for name, layer in model.named_modules():
         if name.startswith('velocity_head.'):
             continue
@@ -168,3 +224,4 @@ def configure_precision(model, precision="fp32", quantization="none", inference_
             weight = layer.weight.detach()
             layer.scale = weight.abs().amax(1).clamp_min(1e-7) / 127
             layer.packed = (weight / layer.scale[:, None]).round().clamp(-127, 127).to(torch.int8)
+    set_command_precision(model, fine_commands)
