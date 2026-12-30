@@ -1,0 +1,178 @@
+"""Train the flat-ground spring-paw policy from scratch or a paw checkpoint."""
+import argparse
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import time
+
+import mujoco
+import numpy as np
+import torch
+
+from steadybot.training.mjlab_pipeline.hardware import ROBOT, ROOT
+from steadybot.training.mjlab_pipeline.paw_env import PawEnv, profile
+from steadybot.training.mjlab_pipeline.paw_model import PAW_CONFIG
+from steadybot.training.mjlab_pipeline.paw_ppo import make_ppo
+
+
+class Live:
+    """Best-effort snapshots. A failed viewer never owns the training process."""
+
+    def __init__(self, path, port, env):
+        self.path, self.port = path, port
+        self.proc = None
+        self.next_launch = self.next_frame = 0.
+        self.ids = torch.linspace(0, env.num_envs - 1, min(env.num_envs, 16), device=env.device).long()
+        self.start = time.monotonic()
+
+    def publish(self, env, obs, iteration, total, session_steps, phase="rollout"):
+        now = time.monotonic()
+        if not self.port or (phase == "rollout" and now < self.next_frame):
+            return
+        self.next_frame = now + .12
+        try:
+            if (self.proc is None or self.proc.poll() is not None) and now >= self.next_launch:
+                self.next_launch = now + 10.
+                with (self.path / "viewer.log").open("ab") as log:
+                    self.proc = subprocess.Popen(
+                        [sys.executable, "-u", "-m", "steadybot.training.mjlab_pipeline.paw_viewer",
+                         str(self.path), "--port", str(self.port), "--parent", str(os.getpid())],
+                        stdout=log, stderr=log, env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1"),
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            ids = self.ids
+            R = env.R[ids, 2]
+            rp = torch.stack((torch.atan2(R[:, 1], R[:, 2]), -R[:, 0].clamp(-1, 1).asin()), 1)
+            fields = dict(qpos=env.qpos, actor=obs["actor"], action=env.applied_action, contacts=env.contacts,
+                          command=env.command, score=env.score, reward=env.reward, age=env.age)
+            payload = {k: v[ids].cpu().numpy() for k, v in fields.items()}
+            payload["age"] = payload["age"] * env.step_dt
+            tmp = self.path / "frame.tmp.npz"
+            np.savez(tmp, **payload, roll_pitch=rp.cpu().numpy(), env_ids=ids.cpu().numpy(),
+                     iteration=iteration, total_steps=total, num_envs=env.num_envs,
+                     fps=session_steps / max(.001, now - self.start), phase=phase, stage=env.stage)
+            tmp.replace(self.path / "frame.npz")
+        except Exception as error:
+            self.next_frame = now + 2.
+            print(f"[Viser] Snapshot skipped ({error})", flush=True)
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+
+
+def checkpoint(path, algo, iteration, cfg):
+    tmp = path / "checkpoint.tmp"
+    torch.save({**algo.save(), "iter": iteration, "profile": "spring-paws", "config": cfg}, tmp)
+    tmp.replace(path / f"model_{iteration}.pt")
+
+
+def train(cfg, path, device, port, resume=None):
+    if device != "cpu":
+        os.environ.setdefault("STEADYBOT_UC_FUSED", "1")
+        os.environ.setdefault("STEADYBOT_UC_ST", "1")
+        os.environ.setdefault("STEADYBOT_PHYSICS_PROFILE", "optimized")
+        torch.cuda.set_device(device)
+    saved = None
+    if resume:
+        saved = torch.load(resume, map_location="cpu", weights_only=False)
+        if saved.get("profile") != "spring-paws":
+            raise ValueError("Expected a six-motor spring-paw checkpoint")
+    first = saved["iter"] + 1 if saved else 1
+    if first > cfg["iterations"]:
+        raise ValueError("The chosen checkpoint has already reached the training budget")
+    seed = cfg["seed"] + first - 1
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    path.mkdir(parents=True, exist_ok=False)
+    print(f"[Paws] {path} (pid {os.getpid()})", flush=True)
+    params = dict(cfg, hardware=ROBOT, paws=json.loads(PAW_CONFIG.read_text(encoding="utf-8")),
+                  resume=str(resume) if resume else None, device=device, port=port)
+    (path / "training.json").write_text(json.dumps(params, indent=2), encoding="utf-8")
+    env = PawEnv(cfg, device, first)
+    mujoco.mj_saveModel(env.model, str(path / "model.mjb"), None)
+    obs = env.observations()
+    algo = make_ppo(env, obs, cfg)
+    if saved:
+        algo.load(saved)
+        del saved
+    else:
+        checkpoint(path, algo, 0, cfg)
+    batch = cfg["steps"] * cfg["num_envs"]
+    initial = (first - 1) * batch
+    live = Live(path, port, env)
+    try:
+        for iteration in range(first, cfg["iterations"] + 1):
+            start = time.monotonic()
+            env.set_iteration(iteration)
+            progress = (iteration - 1) / max(1, cfg["iterations"] - 1)
+            lr = cfg["lr_end"] + (cfg["lr"] - cfg["lr_end"]) * .5 * (1 + math.cos(math.pi * progress))
+            algo.learning_rate = lr
+            for group in algo.optimizer.param_groups:
+                group["lr"] = lr
+            stats = torch.zeros(7, device=device)
+            with torch.inference_mode():
+                for step in range(cfg["steps"]):
+                    raw = algo.act(obs)
+                    obs, reward, done, extras = env.step(raw)
+                    algo.process_env_step(obs, reward, done, extras)
+                    stats += extras["paw_stats"]
+                    total = (iteration - 1) * batch + (step + 1) * env.num_envs
+                    live.publish(env, obs, iteration, total, total - initial)
+                algo.compute_returns(obs)
+                live.publish(env, obs, iteration, total, total - initial, "optimizer")
+            reward_sum, episodes, timeouts, supported, forward, command, height = stats.tolist()
+            rollout_seconds = time.monotonic() - start
+            metrics = algo.update()
+            elapsed = time.monotonic() - start
+            row = dict(iteration=iteration, stage=env.stage, speed_cap=env.speed_cap, lr=lr, total_steps=total,
+                       steps_per_second=batch / elapsed, rollout_seconds=rollout_seconds, seconds=elapsed,
+                       mean_reward=reward_sum / batch, episodes=int(episodes), timeouts=int(timeouts),
+                       both_supported=supported / batch, forward_m_s=forward / batch,
+                       command_m_s=command / batch, height_m=height / batch,
+                       gpu_peak_mb=torch.cuda.max_memory_reserved(device) / 2**20 if device != "cpu" else 0,
+                       **metrics)
+            line = json.dumps(row, allow_nan=False)
+            with (path / "metrics.jsonl").open("a", encoding="utf-8") as log:
+                log.write(line + "\n")
+            print(line, flush=True)
+            if iteration in (first, cfg["iterations"]) or iteration % cfg["save_interval"] == 0:
+                checkpoint(path, algo, iteration, cfg)
+    finally:
+        live.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--port", type=int, default=8082, help="Viser port (0 disables the viewer)")
+    parser.add_argument("--resume", type=Path)
+    parser.add_argument("--output", type=Path)
+    cfg = profile()
+    for key in ("num_envs", "iterations", "minibatches", "steps"):
+        parser.add_argument("--" + key.replace("_", "-"), type=int, default=cfg[key])
+    args = parser.parse_args()
+    for key in ("num_envs", "iterations", "minibatches", "steps"):
+        cfg[key] = getattr(args, key)
+        if cfg[key] < 1:
+            parser.error(f"{key} must be positive")
+    if cfg["num_envs"] % cfg["minibatches"]:
+        parser.error("num_envs must be divisible by minibatches")
+    path = args.output or ROOT / "logs/rsl_rl/steadybot_paws" / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    if args.device == "cpu":
+        train(cfg, path.resolve(), args.device, args.port, args.resume)
+    else:
+        # Warp captures simulation graphs on the stream shared with PyTorch.
+        # CUDA forbids capture on the legacy default stream.
+        stream = torch.cuda.Stream(device=args.device)
+        with torch.cuda.stream(stream):
+            train(cfg, path.resolve(), args.device, args.port, args.resume)
+
+
+if __name__ == "__main__":
+    main()

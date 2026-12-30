@@ -1,0 +1,42 @@
+{
+  "seed": 42,
+  "num_envs": 16384,
+  "iterations": 10000,
+  "steps": 96,
+  "epochs": 4,
+  "minibatches": 256,
+  "lr": 0.000016,
+  "lr_end": 0.0000008,
+  "std": 0.14,
+  "save_interval": 25,
+  "compute": {"precision": "bf16", "quantization": "int8", "inference_backend": "int8", "fine_commands": true},
+  "physics": {"timestep": 0.002, "decimation": 10, "iterations": 20, "ls_iterations": 10, "nconmax": 32, "njmax": 128},
+  "curriculum": {
+    "stand_iterations": 150,
+    "full_speed_iteration": 3500,
+    "start_speed_m_s": 0.10,
+    "max_speed_m_s": 0.80,
+    "stand_fraction": 0.15,
+    "acceleration_m_s2": 0.6,
+    "episode_seconds": 10
+  },
+  "control": {
+    "nominal_knee_torque_nm": 1.1,
+    "range_deg": [20, 35, 8],
+    "start_velocity_m_s": 0.025,
+    "start_angular_velocity_rad_s": 0.10
+  },
+  "sensors": {
+    "accel_noise": 0.08, "gyro_noise": 0.007,
+    "accel_bias": 0.04, "gyro_bias": 0.003,
+    "imu_drift_per_sqrt_s": 0.0005,
+    "encoder_angle_noise": 0.0005, "encoder_speed_noise": 0.025,
+    "radar_noise": 0.025, "radar_dropout": 0.08, "radar_off_episodes": 0.15
+  },
+  "rewards": {
+    "upright": 1.6, "height": 0.6, "velocity": 2.4, "yaw_rate": 0.25,
+    "support": 0.4, "swing_clearance": 0.6, "step": 0.10, "slip": 0.4,
+    "drift": 0.65, "effort": 0.035, "action_change": 0.05, "oscillation": 0.015,
+    "fall": 3.0
+  }
+}

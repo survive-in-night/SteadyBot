@@ -1,0 +1,27 @@
+{
+  "joint_limits": {
+    "knee_min_deg": -35,
+    "inward_roll_deg": 6
+  },
+  "base": {
+    "hub_radius_m": 0.024,
+    "hub_height_m": 0.018,
+    "post_radius_m": 0.012,
+    "post_mass_kg": 0.038,
+    "hub_mass_kg": 0.046
+  },
+  "toe": {
+    "azimuth_deg": [0, 120, -120],
+    "length_m": 0.063,
+    "radius_m": 0.008,
+    "pad_radius_m": 0.011,
+    "link_mass_kg": 0.014,
+    "pad_mass_kg": 0.008,
+    "sliding_friction": 1.15,
+    "rest_deg": 25,
+    "limits_deg": [0, 40],
+    "stiffness_nm_rad": 0.19,
+    "damping_nms_rad": 0.006,
+    "armature_kg_m2": 0.00002
+  }
+}

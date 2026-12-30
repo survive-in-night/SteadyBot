@@ -1,5 +1,9 @@
 # SteadyBot
 
+**Spring paws branch** · [Train the six-motor robot with one body IMU, passive toes and a Stand → Walk curriculum](docs/SPRING_PAWS.md).
+
+## Original wheeled robot
+
 SteadyBot is a two-wheeled robot with articulated legs. Drive a trained policy in MuJoCo, explore how a PID/LQI controller balances the robot, or train your own policy with PPO.
 
 ![SteadyBot in MuJoCo with its articulated legs and two drive wheels](docs/images/steadybot.webp)

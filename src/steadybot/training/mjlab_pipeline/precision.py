@@ -56,25 +56,31 @@ class _ReplayLinear(torch.autograd.Function):
 
 class PolicyLinear(nn.Linear):
     fine_commands = False
+    fine_hidden = False
 
     def _project_commands(self, inputs):
         """Preserve the coarse radar/XYZ dot and resolve sub-bin XY changes."""
         inputs = inputs.float()
         coarse = _codes(inputs / self.step)
         # The coarse path already carries the straight-through input gradient.
-        # The correction shares the two learned columns and their gradients.
-        xy = inputs[..., 3:5].detach()
-        residual = _codes(xy / XY_STEP - coarse[..., 3:5].detach() * XY_SUBSTEPS)
+        # Hidden features of the command MLP all contain XY information.
+        # SiLU can shrink the distance between two adjacent input bins.
+        # Halve the step in the hidden layer, keeping |residual| <= 96
+        # within the coarse range so both projections still use INT8 codes.
+        columns = slice(None) if self.fine_hidden else slice(3, 5)
+        substeps = XY_SUBSTEPS * 2 if self.fine_hidden else XY_SUBSTEPS
+        step = self.step / substeps
+        precise = inputs[..., columns].detach()
+        residual = _codes(precise / step - coarse[..., columns].detach() * substeps)
         if self.packed is not None:
             scale = self.scale
             w = ExportWeight.apply(self.packed, torch.ones_like(scale)).round()
         else:
             scale = self.weight.detach().abs().amax(1).clamp_min(1e-7) / 127
             w = _codes(self.weight / scale[:, None], -127)
-        # Each narrow matmul uses integer codes in FP32, like the other
-        # token projections. Even 6*128*127*96 + 2*128*127 fits in 24 bits.
-        total = F.linear(coarse, w) * XY_SUBSTEPS + F.linear(residual, w[:, 3:5])
-        output = total * (scale * XY_STEP)
+        # Each individual dot product accumulates signed INT8 codes in FP32.
+        total = F.linear(coarse, w) * substeps + F.linear(residual, w[:, columns])
+        output = total * (scale * step)
         return output if self.bias is None else output + self.bias
 
     def refresh_int8(self):
@@ -187,13 +193,18 @@ def set_command_precision(model, fine_commands):
             raise ValueError("Fine command quantization requires Universal C")
         return
     layer = model.embedding[-1]
-    if fine_commands and (not isinstance(layer, PolicyLinear) or not layer.quantized or layer.in_features != 6):
+    layers = (layer[0], layer[-1]) if isinstance(layer, nn.Sequential) else (layer,)
+    if fine_commands and (layers[0].in_features != 6 or any(
+        not isinstance(proj, PolicyLinear) or not proj.quantized for proj in layers
+    )):
         raise ValueError("Fine commands require an INT8 radar + XYZ projection")
-    if getattr(layer, "fine_commands", False) != fine_commands:
+    if any(getattr(proj, "fine_commands", False) != fine_commands for proj in layers):
         # A captured policy graph has the previous Python branch baked in.
         model.graph = None
         model.warm = False
-    layer.fine_commands = fine_commands
+    for i, proj in enumerate(layers):
+        proj.fine_commands = fine_commands
+        proj.fine_hidden = i > 0
 
 
 def configure_precision(model, precision="fp32", quantization="none", inference_backend="torch",

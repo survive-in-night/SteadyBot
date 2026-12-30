@@ -11,6 +11,21 @@ HISTORY = EDGES[-1]
 WIDTHS = (6, 9, 9, 9, 9, 6, 6, 6)
 
 
+def pack_body_imu(imu, q, dq, previous, radar, xyz):
+    """Pack one body IMU, per-side motors, radar and command in token order.
+
+    Motor order per side is hip, knee, optional wheel, roll. Passive toes
+    and any other uninstrumented joints are excluded by the caller.
+    """
+    count = q.shape[-1]
+    if count not in (6, 8) or imu.shape[-1] != 6 or radar.shape[-1] != 3 or xyz.shape[-1] != 3:
+        raise ValueError("Expected one 6-axis IMU, 6 or 8 motors, radar and XYZ")
+    motors = torch.stack((q, dq, previous), -1)
+    # Interleave left and right for each hip, knee, optional wheel and roll.
+    paired = motors.unflatten(-2, (2, count // 2)).transpose(-2, -3).flatten(-3)
+    return torch.cat((imu, paired, radar, xyz), -1)
+
+
 class RMS(nn.Module):
     def __init__(self):
         super().__init__()
@@ -172,11 +187,17 @@ class Window(nn.Module):
 
 
 class Universal(SpatialPursuitTransformer):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def _input_layers(self):
         if self.obs_dim != 60:
             raise ValueError("Universal C requires the 60-channel hardware profile")
-        self.embedding = nn.ModuleList(nn.Linear(n, 16) for n in WIDTHS)
+        imu = [0.1] * 3 + [0.2] * 3
+        motor = [1.0, 0.02, 1.0]
+        units = imu + (imu + motor) * 4 + motor * 4 + [1.0] * 6
+        return WIDTHS, nn.ModuleList(nn.Linear(n, 16) for n in WIDTHS), units
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.widths, self.embedding, units = self._input_layers()
         self.ids = nn.Parameter(torch.randn(8, 16) * 0.02)
         self.passes = nn.Parameter(torch.randn(2, 16) * 0.02)
         self.blocks = nn.ModuleList(Block() for _ in range(3))
@@ -191,19 +212,14 @@ class Universal(SpatialPursuitTransformer):
             self.mlp[-1].bias.zero_()
         self.graph = None
         self.diagnostics = False
-        self.register_buffer(
-            "units",
-            torch.tensor(
-                [0.1] * 3
-                + [0.2] * 3
-                + ([0.1] * 3 + [0.2] * 3 + [1.0, 0.02, 1.0]) * 4
-                + [1.0, 0.02, 1.0] * 4
-                + [1.0] * 6
-            ),
-        )
+        self.register_buffer("units", torch.tensor(units))
 
         # Register last so legacy Adam slots retain their order.
         self.pool = nn.ParameterDict({"query": nn.Parameter(torch.zeros(8, 4))})
+
+    def tokenize(self, observations):
+        chunks = (observations * self.units).split(self.widths, -1)
+        return torch.stack([proj(part) for proj, part in zip(self.embedding, chunks)], -2) + self.ids
 
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
         if prefix + "pool.query" not in state_dict and prefix + "scales.0.cos" in state_dict:
@@ -256,11 +272,7 @@ class Universal(SpatialPursuitTransformer):
             boundaries = F.pad(dones[:-1].reshape(t - 1, n).long(), (0, 0, 1, 0)) * step
             last = boundaries.cummax(0).values
             age = step + torch.where(last > 0, -last, age)
-        chunks = (observations * self.units).split(WIDTHS, -1)
-        x = (
-            torch.stack([proj(part) for proj, part in zip(self.embedding, chunks)], -2)
-            + self.ids
-        )
+        x = self.tokenize(observations)
         first, shared, last = self.blocks
         (x, norm), spatial = first.spatial(x, shared, self.passes[0])
         q, kv = shared.project(x, norm)
@@ -297,13 +309,7 @@ class Universal(SpatialPursuitTransformer):
         age = self._memory[-1, :, 0][None]
         short = self._memory[:16].view(16, n, 8, 8)
         long = self._memory[16:-1].view(HISTORY, n, 8, 8)
-        chunks = (x * self.units).split(WIDTHS, -1)
-        h = (
-            torch.stack([proj(part) for proj, part in zip(self.embedding, chunks)], 1)[
-                None
-            ]
-            + self.ids
-        )
+        h = self.tokenize(x)[None]
         first, shared, last = self.blocks
         (h, norm), spatial = first.spatial(h, shared, self.passes[0])
         q, kv = shared.project(h, norm)
@@ -435,3 +441,39 @@ class Universal(SpatialPursuitTransformer):
 
     def detach_hidden_state(self, dones=None):
         pass
+
+
+class BodyIMUUniversal(Universal):
+    """Universal C using one body IMU and eight independent sensor MLPs."""
+
+    def __init__(self, obs, obs_groups, obs_set, output_dim, *args, **kwargs):
+        super().__init__(obs, obs_groups, obs_set, output_dim, *args, **kwargs)
+        if self.obs_dim != 12 + 3 * output_dim:
+            raise ValueError("Each commanded motor needs its own encoder and previous action")
+        self.velocity_prediction = None
+
+    def _input_layers(self):
+        # With rigid paws the two rolls get separate tokens. No padding or
+        # synthetic wheel channels are needed to keep the 8 x 16 recurrence.
+        if self.obs_dim == 30:
+            widths = (6, 3, 3, 3, 3, 3, 3, 6)
+        elif self.obs_dim == 36:
+            widths = (6, 3, 3, 3, 3, 6, 6, 6)
+        else:
+            raise ValueError("Body IMU requires 30 paw or 36 wheel channels")
+        embedding = nn.ModuleList(
+            nn.Sequential(nn.Linear(n, 32), nn.SiLU(), nn.Linear(32, 16)) for n in widths
+        )
+        units = [0.1] * 3 + [0.2] * 3 + [1.0, 0.02, 1.0] * ((self.obs_dim - 12) // 3) + [1.0] * 6
+        return widths, embedding, units
+
+    def load_transformer_trunk(self, actor_state_dict):
+        """Warm start a fresh actor without reusing sensor, output or velocity MLPs."""
+        state = self.state_dict()
+        names = [name for name in state if name == "passes" or name.startswith(("blocks.", "pool."))]
+        for name in names:
+            if name not in actor_state_dict or actor_state_dict[name].shape != state[name].shape:
+                raise ValueError(f"Incompatible Universal C Transformer parameter: {name}")
+            state[name] = actor_state_dict[name]
+        self.load_state_dict(state, strict=True)
+        self.reset()
