@@ -12,13 +12,14 @@ Edit [paws.json](../config/paws.json) for the hub, post, links, pads, masses, fr
 |---|---:|
 | Hub radius | 24 mm |
 | Toe hinge to pad centre | 63 mm |
-| Pad radius | 11 mm |
+| Pad length × width × thickness | 22 × 18 × 7 mm |
+| Hinge height with the pad flat | 11 mm |
 | Spring neutral angle | 25° below the hub |
 | Hinge travel | 0° to 40° |
 | Stiffness | 0.19 N·m/rad |
 | Damping | 0.006 N·m·s/rad |
 
-The spring neutral angle is the zero-torque reference. In the illustrated fixture, gravity pulls the suspended toes slightly farther down. The load test locks the six motor joints and leaves vertical translation free. MuJoCo joint limits are compliant. Small excursions past the stops are possible.
+Each toe ends in a rigid box with a flat sole. Floor clearance uses the lowest point of the rotated box. The slip estimate follows the same material point across successive frames to avoid false motion when the lowest edge switches. The spring neutral angle is the zero-torque reference. In the illustrated fixture, gravity pulls the suspended toes slightly farther down. The load test locks the six motor joints and leaves vertical translation free. MuJoCo joint limits are compliant. Small excursions past the stops are possible.
 
 The paw variant limits inward hip roll to 6° and knee flexion to −35° to keep the inner toes clear of each other and the chassis. [robot.json](../config/robot.json) supplies the remaining chassis, leg and drive parameters. The neutral knee target includes a 1.1 N·m preload divided by the nominal position gain. Tune this in the [training profile](../modes/universal_c/paws_training.json) when changing the mass. These values are simulation assumptions.
 
@@ -39,6 +40,19 @@ The six actions are ordered hip, knee and roll for the left side, then for the r
 
 For a separate eight-motor body-IMU asset use `make_spec(feet=False)` in [paw_model.py](../src/steadybot/training/mjlab_pipeline/paw_model.py). The matching `BodyIMUUniversal` accepts 36 channels. The original wheel tasks retain their 60-channel profiles for checkpoint compatibility.
 
+## Residual PPO
+
+The Walk controller generates a periodic reference from the first two harmonics of a gait fitted in MuJoCo. One stride takes approximately 0.44 s. The right leg shifts by half a cycle and mirrors the roll angle. The reference ramps in over 0.35 s and starts over at each reset. All coefficients are under `residual` in the training profile.
+
+The actuator command is `clip(reference_weight × gait + correction_scale × tanh(policy), −1, 1)`. The reference weight is 1. The correction scale starts at 0.25 and increases by 0.5 per m/s above 0.105 m/s, up to 1. The reference remains part of the controller during Walk. Stand sends the policy command directly. PPO uses the original policy sample and its log probability. The motor delay, previous-command sensor and reward use the combined command.
+
+Walk uses an exponential average of horizontal velocity with a time constant of 0.25 s to tolerate sideways weight transfer. Stand tracks instantaneous velocity. Two penalties address different types of oscillation.
+
+- Command oscillation uses the squared second difference of the six combined commands at 50 Hz. It starts on the third sample of each episode.
+- Body rocking uses the squared excess of the roll and pitch rate magnitude above 1.15 rad/s while walking or 0.18 rad/s during Stand. Yaw has a separate reward.
+
+To compare policy alone, reference alone and combined control on the same 128 initial states, supply a Walk checkpoint and run `python scripts/evaluate_paw_gait.py <checkpoint>`. The comparison uses the current JSON files and deterministic actions. Survival, displacement and step rate measure different outcomes. A stationary robot can survive the entire episode.
+
 ## Run
 
 From the repository root in the training environment, start a fresh run with the following PowerShell commands.
@@ -48,7 +62,7 @@ $env:PYTHONPATH = "$PWD\src"
 python -u -m steadybot.entrypoints.train_paws --port 8082
 ```
 
-[Viser](http://localhost:8082) runs in a separate process. Select a world to see toe angles and contacts, body IMU, radar, motor commands and the delayed targets. During a PPO update the simulation pauses at its last sampled pose. The parent trainer restarts an exited viewer.
+[Viser](http://localhost:8082) runs in a separate process. The selected robot shows command tracking, paw support, steps and reset reasons. Expand the folders for reward components, toe clearance, slip, requested and delivered torque, velocity prediction, policy corrections and the last 150 training updates. Under **Attention and memory**, enable **Show selected robot** for per-head diagnostics. Only that world gets an attention probe. The 10 s episode limit leaves the longest 10.24 s pooling window masked. During a PPO update the simulation pauses at its last sampled pose. The parent trainer restarts an exited viewer.
 
 The default run starts from random weights with 16,384 robots, 96 steps per rollout, four PPO epochs subject to the KL guard, 256 minibatches, INT8 quantization-aware training and mixed BF16. The cosine learning rate runs from 0.000016 to 0.0000008 over 10,000 updates. The profile uses flat terrain throughout.
 

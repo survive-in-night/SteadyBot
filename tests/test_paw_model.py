@@ -39,6 +39,7 @@ def _toes(model):
 
 
 def test_rigid_mount_and_three_flat_pads():
+    toe_cfg = json.loads(PAW_CONFIG.read_text(encoding="utf-8"))["toe"]
     model = make_spec().compile()
     data = mj.MjData(model)
     mj.mj_forward(model, data)
@@ -52,8 +53,14 @@ def test_rigid_mount_and_three_flat_pads():
             pad = model.geom(f"{side}_toe_{toe}_pad").id
             x, y, z = data.geom_xpos[pad] - center
             assert np.degrees(np.arctan2(y, x)) == pytest.approx(yaw if side == "right" else -yaw)
-            assert abs(z) < 1e-8
-            assert data.geom_xpos[pad, 2] == pytest.approx(model.geom_size[pad, 0])
+            assert model.geom_type[pad] == mj.mjtGeom.mjGEOM_BOX
+            np.testing.assert_allclose(2 * model.geom_size[pad], toe_cfg["pad_size_m"])
+            assert np.hypot(x, y) == pytest.approx(model.geom(f"{side}_paw_hub").size[0] + toe_cfg["length_m"])
+            assert z == pytest.approx(model.geom_size[pad, 2] - toe_cfg["hinge_height_m"])
+            corners = np.array([(a, b, -1) for a, b in itertools.product((-1, 1), repeat=2)])
+            world = data.geom_xpos[pad] + (corners * model.geom_size[pad]) @ data.geom_xmat[pad].reshape(3, 3).T
+            np.testing.assert_allclose(world[:, 2], 0, atol=1e-8)
+            assert data.geom(f"{side}_toe_{toe}_link").xpos[2] > toe_cfg["radius_m"]
 
 
 def test_toes_relax_in_air_and_flatten_independently_on_contact():
@@ -78,7 +85,8 @@ def test_toes_relax_in_air_and_flatten_independently_on_contact():
         if offset:
             assert data.ncon == 0
             np.testing.assert_allclose(np.degrees(data.qpos[passive]), 25, atol=1)
-    assert data.ncon == 6
+    pads = {model.geom(f"{s}_toe_{toe}_pad").id for s in SIDES for toe in TOES}
+    assert {g for c in data.contact for g in c.geom if g != model.geom("floor").id} == pads
     assert np.abs(np.degrees(data.qpos[passive])).max() < 1
     # Deflect just one toe while clear of the ground.
     data.qpos[2] += .10
@@ -140,4 +148,21 @@ def test_custom_spring_and_invalid_stops(tmp_path):
     cfg["toe"]["limits_deg"] = [0, 90]
     path.write_text(json.dumps(cfg), encoding="utf-8")
     with pytest.raises(ValueError, match="90 degrees"):
+        make_spec(config_path=path)
+
+
+def test_custom_pad_dimensions_and_connection(tmp_path):
+    cfg = json.loads(PAW_CONFIG.read_text(encoding="utf-8"))
+    path = tmp_path / "paws.json"
+    cfg["toe"]["pad_size_m"] = [.024, .020, .008]
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    model = make_spec(config_path=path).compile()
+    data = mj.MjData(model)
+    mj.mj_forward(model, data)
+    pad = model.geom("right_toe_front_pad").id
+    np.testing.assert_allclose(model.geom_size[pad], [.012, .010, .004])
+    assert data.geom_xpos[pad, 2] == pytest.approx(.004)
+    cfg["toe"]["pad_size_m"][2] = .002
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match="meet the toe link"):
         make_spec(config_path=path)

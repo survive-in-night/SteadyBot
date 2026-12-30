@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from steadybot.training.mjlab_pipeline.hardware import ROBOT, ROOT
-from steadybot.training.mjlab_pipeline.paw_env import PawEnv, profile
+from steadybot.training.mjlab_pipeline.paw_env import END_REASONS, REWARD_NAMES, PawEnv, profile
 from steadybot.training.mjlab_pipeline.paw_model import PAW_CONFIG
 from steadybot.training.mjlab_pipeline.paw_ppo import make_ppo
 
@@ -27,8 +27,27 @@ class Live:
         self.path, self.port = path, port
         self.proc = None
         self.next_launch = self.next_frame = 0.
+        self.next_probe = 0.
+        self.attention = {}
         self.ids = torch.linspace(0, env.num_envs - 1, min(env.num_envs, 16), device=env.device).long()
         self.start = time.monotonic()
+
+    def probe(self, actor, obs):
+        now = time.monotonic()
+        if not self.port or now < self.next_probe:
+            return
+        self.next_probe = now + .4
+        try:
+            request = self.path / "attention.txt"
+            if not request.exists():
+                return
+            env_id = int(request.read_text().strip())
+            if 0 <= env_id < len(obs["actor"]):
+                from steadybot.training.mjlab_pipeline.paw_attention import capture
+                self.attention = capture(actor, obs, env_id)
+        except Exception as error:
+            self.next_probe = now + 5.
+            print(f"[Viser] Attention sample skipped ({error})", flush=True)
 
     def publish(self, env, obs, iteration, total, session_steps, phase="rollout"):
         now = time.monotonic()
@@ -48,14 +67,22 @@ class Live:
             R = env.R[ids, 2]
             rp = torch.stack((torch.atan2(R[:, 1], R[:, 2]), -R[:, 0].clamp(-1, 1).asin()), 1)
             fields = dict(qpos=env.qpos, actor=obs["actor"], action=env.applied_action, contacts=env.contacts,
-                          command=env.command, score=env.score, reward=env.reward, age=env.age)
+                          command=env.command_used, score=env.score, reward=env.reward, age=env.age,
+                          episode=env.episode, last_end=env.last_end, step_count=env.step_count,
+                          clearance=env.clearance, pad_speeds=env.pad_speeds, velocity=env.horizontal,
+                          angular=env.qvel[:, 3:6], velocity_pair=env.velocity_pair,
+                          target=env.target, requested=env.requested, delivered=env.ctrl, capacity=env.capacity,
+                          oscillation=env.oscillation, terms=env.reward_parts, totals=env.totals,
+                          reference=env.reference, policy=env.policy, assist=env.assist, correction=env.correction)
             payload = {k: v[ids].cpu().numpy() for k, v in fields.items()}
             payload["age"] = payload["age"] * env.step_dt
             tmp = self.path / "frame.tmp.npz"
-            np.savez(tmp, **payload, roll_pitch=rp.cpu().numpy(), env_ids=ids.cpu().numpy(),
+            np.savez(tmp, **payload, **self.attention, roll_pitch=rp.cpu().numpy(), env_ids=ids.cpu().numpy(),
+                     reward_names=REWARD_NAMES, end_reasons=END_REASONS,
                      iteration=iteration, total_steps=total, num_envs=env.num_envs,
                      fps=session_steps / max(.001, now - self.start), phase=phase, stage=env.stage)
             tmp.replace(self.path / "frame.npz")
+            self.attention = {}
         except Exception as error:
             self.next_frame = now + 2.
             print(f"[Viser] Snapshot skipped ({error})", flush=True)
@@ -116,17 +143,23 @@ def train(cfg, path, device, port, resume=None):
             for group in algo.optimizer.param_groups:
                 group["lr"] = lr
             stats = torch.zeros(7, device=device)
+            walk = torch.zeros(7, device=device)
             with torch.inference_mode():
                 for step in range(cfg["steps"]):
+                    if step:
+                        live.probe(algo.actor, obs)
                     raw = algo.act(obs)
                     obs, reward, done, extras = env.step(raw)
                     algo.process_env_step(obs, reward, done, extras)
                     stats += extras["paw_stats"]
+                    walk += extras["walk_stats"]
                     total = (iteration - 1) * batch + (step + 1) * env.num_envs
                     live.publish(env, obs, iteration, total, total - initial)
                 algo.compute_returns(obs)
                 live.publish(env, obs, iteration, total, total - initial, "optimizer")
             reward_sum, episodes, timeouts, supported, forward, command, height = stats.tolist()
+            walks, vx, single, steps, slip, assistance, rock = walk.tolist()
+            divisor = max(1, walks)
             rollout_seconds = time.monotonic() - start
             metrics = algo.update()
             elapsed = time.monotonic() - start
@@ -135,6 +168,10 @@ def train(cfg, path, device, port, resume=None):
                        mean_reward=reward_sum / batch, episodes=int(episodes), timeouts=int(timeouts),
                        both_supported=supported / batch, forward_m_s=forward / batch,
                        command_m_s=command / batch, height_m=height / batch,
+                       walk_fraction=walks / batch, walk_command_m_s=command / divisor,
+                       walk_forward_m_s=vx / divisor, walk_single_support=single / divisor,
+                       walk_steps_s=steps / (divisor * env.step_dt), walk_slip_m_s=slip / divisor,
+                       walk_assist=assistance / divisor, walk_rock_rad_s=math.sqrt(rock / divisor),
                        gpu_peak_mb=torch.cuda.max_memory_reserved(device) / 2**20 if device != "cpu" else 0,
                        **metrics)
             line = json.dumps(row, allow_nan=False)

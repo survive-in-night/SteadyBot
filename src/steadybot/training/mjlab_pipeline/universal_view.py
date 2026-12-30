@@ -7,6 +7,7 @@ HEADS = ("Mean", "Head 1", "Head 2", "Head 3", "Head 4")
 TOKENS = ("IMU", "UL", "UR", "LL", "LR", "Wh", "Roll", "Cmd")
 NAMES = ("Body IMU", "Left upper leg", "Right upper leg", "Left lower leg",
          "Right lower leg", "Wheels", "Hip roll", "Radar + XYZ")
+LEGEND = "IMU body · UL/UR thighs · LL/LR shins<br>Wh wheels · Roll hips · Cmd radar + XYZ"
 
 
 def entropy_bits(weights):
@@ -15,7 +16,7 @@ def entropy_bits(weights):
     return -(p * np.log2(np.where(p > 0, p, 1))).sum(axis=-1)
 
 
-def _spatial(label, rows):
+def _spatial(label, rows, tokens=TOKENS, names=NAMES):
     # Fixed breakpoints preserve comparability across heads and training steps.
     colors = ("#20385a", "#24548c", "#227298", "#b8dcdf", "#ffd782", "#ffae50", "#ff7853")
     bins = np.searchsorted([.05, .09, .12, .13, .16, .25], rows)
@@ -25,7 +26,7 @@ def _spatial(label, rows):
         '<svg width="100%" viewBox="0 0 300 236" style="display:block;font:11px sans-serif" '
         'text-anchor="middle" fill="currentColor">',
     ]
-    for i, token in enumerate(TOKENS):
+    for i, token in enumerate(tokens):
         out.append(f'<text x="{45+34*i}" y="14">{token}</text>'
                    f'<text x="13" y="{37+27*i}">{token}</text>')
     for i, row in enumerate(rows):
@@ -34,7 +35,7 @@ def _spatial(label, rows):
             color = colors[bins[i, j]]
             ink = "#fff" if bins[i, j] < 3 else "#101c2e"
             out.append(
-                f'<g><title>{NAMES[i]} reads {NAMES[j]} · {weight:.2%} · row {abs(bits[i]):.3f} bits</title>'
+                f'<g><title>{names[i]} reads {names[j]} · {weight:.2%} · row {abs(bits[i]):.3f} bits</title>'
                 f'<rect x="{x}" y="{y}" width="32" height="25" rx="3" fill="{color}"/>'
                 f'<text x="{x+16}" y="{y+17}" fill="{ink}">{weight:.0%}</text></g>'
             )
@@ -67,14 +68,14 @@ def _time(label, weights, stride, summaries):
 POOL_GROUPS = ("All tokens", *NAMES)
 
 
-def pooling_panel(frame, index, source):
+def pooling_panel(frame, index, source, names=NAMES):
     if "pool_weights" not in frame:
         return ""
     weights = frame["pool_weights"][index]
     age = int(frame["pool_age"][index])
     values = weights.mean(0) if source == 0 else weights[source - 1]
     out = [
-        f"<hr><b>Learned Attention Pooling · {POOL_GROUPS[source]}</b><br>",
+        f"<hr><b>Learned Attention Pooling · {names[source-1] if source else POOL_GROUPS[0]}</b><br>",
         f"History {age / 50:.2f} s · shared across heads<br>",
         "Recent → older · 100% per interval<br>",
         "Dashed line = uniform · hover for details<br>",
@@ -111,7 +112,7 @@ def pooling_panel(frame, index, source):
     return "".join(out)
 
 
-def attention_panel(frame, index, head=0, source=0):
+def attention_panel(frame, index, head=0, source=0, *, tokens=TOKENS, names=NAMES, legend=LEGEND):
     """Head zero selects the mean. Older recordings only contain this mean."""
     maps = frame["spatial"][index]
     temporal = frame["temporal"][index]
@@ -127,14 +128,13 @@ def attention_panel(frame, index, head=0, source=0):
     out = [
         f'<b>Env {int(frame["env_ids"][index])} · {HEADS[head]}</b><br>',
         'Rows read columns. Hover for exact weights.<br>',
-        'IMU body · UL/UR thighs · LL/LR shins<br>',
-        'Wh wheels · Roll hips · Cmd radar + XYZ<br>',
+        f'{legend}<br>',
         '<span style="color:#227298">■ Low</span> · '
         '<span style="background:#b8dcdf;color:#101c2e"> 12.5% uniform </span> · '
         '<span style="color:#e46829">■ High</span><br>',
         '0 bits = one source · 3 bits = uniform<hr>',
-        _spatial("Spatial · pass 1", maps[0]),
-        _spatial("Spatial · shared pass 3", maps[1]),
+        _spatial("Spatial · pass 1", maps[0], tokens, names),
+        _spatial("Spatial · shared pass 3", maps[1], tokens, names),
         '<hr><b>Time · token average (%)</b><br>Now → past · orange = learned memory<br>0–0.64 · 0.64–2.56 · 2.56–5.12 · 5.12–10.24 s<br>',
         _time("Shared pass 2 · 1-step", local, 1, False),
         'Pass 4 · separate scales<br>',
@@ -142,7 +142,7 @@ def attention_panel(frame, index, head=0, source=0):
     for k, (size, stride) in enumerate(((13, 1), (21, 1), (21, 4), (21, 8)), 1):
         if not head or k == head:
             out.append(_time(f"H{k} · {size-5} × {stride} steps", temporal[k, :size], stride, True))
-    return "".join(out) + pooling_panel(frame, index, source)
+    return "".join(out) + pooling_panel(frame, index, source, names)
 
 
 def dashboard(frame, i, front_only_updates=0):

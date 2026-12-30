@@ -11,10 +11,40 @@ import psutil
 import viser
 
 from .live_viewer import _body_scene
+from .paw_attention import AttentionPanel
+from .paw_metrics import MetricsPanel
+
+
+def reward_table(frame, index):
+    rows = ["| Reward | Step | Episode |", "|---|---:|---:|"]
+    for label, amount, total in zip(frame["reward_names"], frame["terms"][index],
+                                    frame["totals"][index], strict=True):
+        rows.append(f"| {label} | {amount:+.5f} | {total:+.3f} |")
+    rows.append(f"| **Total** | **{frame['reward'][index]:+.5f}** | **{frame['score'][index]:+.3f}** |")
+    return "\n".join(rows)
+
+
+def movement(frame, i):
+    vx, vy = frame["velocity"][i]
+    target = frame["command"][i, 0]
+    task = "Walk" if target > 0 else "Stand"
+    left, right = frame["contacts"][i].reshape(2, 3).any(1)
+    support = ("Both" if right else "Left") if left else ("Right" if right else "Air")
+    code, duration, score = frame["last_end"][i]
+    last = frame["end_reasons"][int(code)]
+    end = f"Last reset · {last} after {duration:.2f} s · {score:+.2f}" if code else "No resets yet"
+    roll, pitch, yaw = np.degrees(frame["angular"][i])
+    return (
+        f"**{task} · episode {frame['episode'][i]}** · {end}\n\n"
+        f"Forward **{vx:+.3f} / {target:.3f} m/s** · lateral {vy:+.3f} m/s\n\n"
+        f"Support **{support}** · {frame['step_count'][i]} alternating steps · "
+        f"reference {frame['assist'][i]:.0%}\n\n"
+        f"Roll {roll:+.1f} · pitch {pitch:+.1f} · yaw {yaw:+.1f} °/s"
+    )
 
 
 class PawViewer:
-    def __init__(self, server, model, env_ids):
+    def __init__(self, server, model, env_ids, directory):
         self.server = server
         self.model = model
         self.data = mujoco.MjData(model)
@@ -43,12 +73,37 @@ class PawViewer:
         server.on_client_connect(self.focus)
         server.gui.add_button("Focus selected").on_click(lambda event: self.focus(event.client))
         self.episode = server.gui.add_markdown("")
-        with server.gui.add_folder("Passive toes • simulation only"):
+        self.motion = server.gui.add_markdown("")
+        self.metrics = MetricsPanel(server, directory)
+        with server.gui.add_folder("Rewards · selected robot", expand_by_default=False):
+            self.breakdown = server.gui.add_markdown("")
+        with server.gui.add_folder("Passive toes • simulation only", expand_by_default=False):
             self.toes = server.gui.add_markdown("")
-        with server.gui.add_folder("Body IMU and radar"):
+            self.pads = server.gui.add_markdown("")
+        with server.gui.add_folder("Body IMU and radar", expand_by_default=False):
             self.sensors = server.gui.add_markdown("")
-        with server.gui.add_folder("Six motors"):
+            self.velocity = server.gui.add_markdown("")
+        with server.gui.add_folder("Six motors", expand_by_default=False):
             self.motors = server.gui.add_markdown("")
+            self.torque = server.gui.add_markdown("")
+        with server.gui.add_folder("Residual PPO · gait and oscillation", expand_by_default=False):
+            self.residual = server.gui.add_markdown("")
+        self.attention = AttentionPanel(server)
+        self.request = directory / "attention.txt"
+        self.requested = None
+
+    def request_attention(self, env_id):
+        probe = self.attention
+        wanted = env_id if probe.enabled.value and not probe.freeze.value else -1
+        if wanted == self.requested:
+            return
+        try:
+            tmp = self.request.with_suffix(".tmp")
+            tmp.write_text(str(wanted))
+            tmp.replace(self.request)
+            self.requested = wanted
+        except OSError:
+            pass
 
     def focus(self, client):
         with client.atomic():
@@ -104,8 +159,43 @@ class PawViewer:
         for name, (q, dq, prev), action in zip(names, obs[6:24].reshape(6, 3), actions, strict=True):
             rows.append(f"| {name} | {np.rad2deg(q):+.1f} | {dq:+.2f} | {prev:+.2f} | {action:+.2f} |")
         self.motors.content = "\n".join(rows)
+        self.attention.update(frame, int(frame["env_ids"][index]))
+        if "reward_names" not in frame:
+            return
+        self.motion.content = movement(frame, index)
+        self.breakdown.content = reward_table(frame, index)
+        gaps = frame["clearance"][index] * 1000
+        slip = frame["pad_speeds"][index]
+        self.pads.content = (
+            "Lowest edge in mm · slip in m/s\n\n| Pad | Left | Right |\n|---|---:|---:|\n"
+            + "\n".join(f"| {name} | {gaps[j]:+.1f} / {slip[j]:.3f} | "
+                         f"{gaps[j+3]:+.1f} / {slip[j+3]:.3f} |"
+                         for j, name in enumerate(("Front", "Inner", "Outer"))))
+        pair = frame["velocity_pair"][index].reshape(2, 3)
+        self.velocity.content = (
+            "Body velocity at the policy input · m/s\n\n| | X | Y | Z |\n|---|---:|---:|---:|\n"
+            + "\n".join(f"| {name} | {a:+.3f} | {b:+.3f} | {c:+.3f} |"
+                         for name, (a, b, c) in zip(("Predicted", "True"), pair, strict=True))
+            if frame["age"][index] > 0 else "Waiting for first command")
+        motors = (0, 3, 1, 4, 2, 5)
+        torque = ["Final physics substep · torque in N·m\n",
+                  "| Motor | Goal ° | Request | Limit | Actual |", "|---|---:|---:|---:|---:|"]
+        residual = [f"Reference weight {frame['assist'][index]:.0%} · policy scale "
+                    f"{frame['correction'][index]:.0%}. Δ² is the second difference "
+                    "of the combined command.\n",
+                    "| Motor | Gait | Policy | Sent | Δ² |", "|---|---:|---:|---:|---:|"]
+        for name, j, sent in zip(names, motors, obs[8:24:3], strict=True):
+            torque.append(f"| {name} | {np.degrees(frame['target'][index,j]):+.1f} | "
+                          f"{frame['requested'][index,j]:+.2f} | {frame['capacity'][index,j]:.2f} | "
+                          f"{frame['delivered'][index,j]:+.2f} |")
+            residual.append(f"| {name} | {frame['reference'][index,j]:+.2f} | "
+                            f"{frame['policy'][index,j]:+.2f} | {sent:+.2f} | "
+                            f"{frame['oscillation'][index,j]:+.3f} |")
+        self.torque.content = "\n".join(torque)
+        self.residual.content = "\n".join(residual)
 
     def update_status(self, frame, age):
+        self.metrics.update(frame)
         phase = frame["phase"].item()
         state = "PPO update" if phase == "optimizer" else "Rollout"
         self.status.content = (
@@ -139,10 +229,11 @@ def run(directory: Path, port: int, parent: int):
                     with np.load(io.BytesIO(path.read_bytes()), allow_pickle=False) as archive:
                         frame = dict(archive)
                     if viewer is None:
-                        viewer = PawViewer(server, model, frame["env_ids"])
+                        viewer = PawViewer(server, model, frame["env_ids"], directory)
             except (FileNotFoundError, PermissionError):
                 continue
             index = int(viewer.world.value.split(":")[0])
+            viewer.request_attention(int(frame["env_ids"][index]))
             now = time.monotonic()
             with server.atomic():
                 if stamp != timestamp or index != selected:

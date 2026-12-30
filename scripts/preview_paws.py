@@ -52,10 +52,16 @@ def simulate(model):
     data.qfrc_applied[0] = 0
     mj.mj_step(model, data, nstep=700)
     mj.mj_forward(model, data)
-    contacts = {model.geom(g).name for pair in data.contact.geom for g in pair}
-    assert len({name for name in contacts if name.endswith("_pad")}) == 6
+    assert grounded_pads(model, data) == 6
     assert np.abs(data.qvel).max() < .001
     yield data
+
+
+def grounded_pads(model, data):
+    # One flat pad can contribute up to four MuJoCo contact points.
+    floor = model.geom("floor").id
+    return len({g for pair in data.contact.geom if floor in pair for g in pair
+                if "_toe_" in model.geom(g).name and model.geom(g).name.endswith("_pad")})
 
 
 def render(model, data, detail):
@@ -97,7 +103,7 @@ def main():
         label = "Loaded" if step else "Suspended"
         y = 64 + 456 * step
         text((1028, y), label, font=font(35, True), fill="#fbfcfd")
-        text((1684, y+16), f"{angle:.1f}°   /   {data.ncon} contacts",
+        text((1684, y+16), f"{angle:.1f}°   /   {grounded_pads(model, data)} of 6 pads down",
              font=font(25), fill="#72dfca", anchor="rt")
         board.paste(render(model, data, detail=True), (1028, y+76))
         if step:

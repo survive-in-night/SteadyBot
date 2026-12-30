@@ -16,6 +16,39 @@ from .universal_model import pack_body_imu
 
 
 PROFILE = ROOT / "modes/universal_c/paws_training.json"
+REWARD_NAMES = ("Upright", "Height", "Velocity", "Yaw rate", "Support", "Clearance",
+                "Stand drift", "Slip", "Effort", "Action change", "Oscillation", "Body rocking",
+                "Step", "Fall")
+END_REASONS = ("None", "Time limit", "Body contact", "Excessive tilt", "Low body", "Invalid physics")
+
+
+def pad_geometry(centres, rotations, half_sizes):
+    """Signed distance of the lowest corner of each oriented box to z=0."""
+    vertical = rotations[..., 2, :]
+    offsets = -vertical.sign() * half_sizes
+    return centres[..., 2] - (vertical.abs() * half_sizes).sum(-1), offsets
+
+
+def pad_slip(centres, rotations, offsets, previous_xy, previous_axes, dt):
+    """Track one material point through the step even when the lowest edge changes."""
+    movement = centres[..., :2] - previous_xy
+    rotation = rotations[..., :2, :] - previous_axes
+    return (movement + (rotation * offsets.unsqueeze(-2)).sum(-1)).norm(dim=-1) / dt
+
+
+def walking_reference(age, dt, cfg, coefficients):
+    """Two harmonics of the reference gait. Opposite leg advances half a cycle later."""
+    time = age.float() * dt
+    phase = time * (math.tau * cfg["frequency_hz"]) + cfg["phase_rad"]
+    s, c = phase.sin(), phase.cos()
+    basis = torch.stack((torch.ones_like(s), s, c, 2 * s * c, 2 * c.square() - 1), 1)
+    ramp = (time / cfg["rise_s"]).clamp(max=1)
+    return (basis @ coefficients) * ramp[:, None]
+
+
+def rocking_cost(rates, walking, cfg):
+    free = torch.where(walking, cfg["walk_rock_free_rad_s"], cfg["stand_rock_free_rad_s"])
+    return cfg["rock"] * (rates.norm(dim=1) - free).relu().square()
 
 
 def profile():
@@ -39,7 +72,7 @@ class NativeSim:
         self.worlds = [mj.MjData(model) for _ in range(n)]
         self.data = SimpleNamespace(**{
             name: torch.zeros(n, *getattr(self.worlds[0], name).shape)
-            for name in ("qpos", "qvel", "ctrl", "sensordata", "geom_xpos")
+            for name in ("qpos", "qvel", "ctrl", "sensordata", "geom_xpos", "geom_xmat")
         })
 
     def reset(self, ids):
@@ -54,7 +87,7 @@ class NativeSim:
             for name in ("qpos", "qvel", "ctrl"):
                 getattr(world, name)[:] = getattr(self.data, name)[i].numpy()
             fn(self.model, world)
-            for name in ("qpos", "qvel", "sensordata", "geom_xpos"):
+            for name in ("qpos", "qvel", "sensordata", "geom_xpos", "geom_xmat"):
                 getattr(self.data, name)[i].copy_(torch.from_numpy(getattr(world, name)))
 
     def step(self):
@@ -100,7 +133,9 @@ class PawEnv:
                                  for name in ("imu_accel", "imu_gyro") for j in range(3)], device=device)
         pads = [m.geom(f"{s}_toe_{toe}_pad").id for s in SIDES for toe in TOES]
         self.pads = torch.tensor(pads, device=device)
-        self.radius = float(m.geom_size[pads[0], 0])
+        if any(m.geom_type[i] != mj.mjtGeom.mjGEOM_BOX for i in pads):
+            raise ValueError("Flat paw training requires box-shaped contact pads")
+        self.pad_half = torch.tensor(m.geom_size[pads], dtype=torch.float, device=device)
         self.base = m.geom("base_collision").id
         self.half_box = torch.tensor(m.geom_size[self.base], dtype=torch.float, device=device)
 
@@ -129,12 +164,35 @@ class PawEnv:
 
         self.previous, self.older, self.bias, self.gains = (zeros(6) for _ in range(4))
         self.applied_action = zeros(6)
+        gait = cfg["residual"]
+        left = tensor(gait["harmonics"])
+        if (left.shape != (5, 3) or not torch.isfinite(left).all() or gait["rise_s"] <= 0
+                or gait["frequency_hz"] <= 0 or not 0 <= gait["reference_weight"] <= 1
+                or not 0 < gait["correction_scale"] <= 1):
+            raise ValueError("Invalid walking reference or correction scale")
+        right = left.clone()
+        right[1:3].neg_()
+        right[:, 2].neg_()
+        self.coefficients = torch.cat((left, right), 1)
+        self.reference, self.policy, self.assist = zeros(6), zeros(6), zeros()
+        self.correction = zeros()
+        self.mean_velocity = zeros(2)
+        self.velocity_alpha = 1 - math.exp(-self.step_dt / cfg["rewards"]["walk_velocity_window_s"])
         self.delay = [zeros(6) for _ in range(self.act["delay_steps"])]
         self.age = zeros().long()
         self.command = zeros(3)
         self.command[:, 2] = LEGS["heights_m"][1]
         self.walk_draw, self.radar_draw, self.score, self.reward = (zeros() for _ in range(4))
         self.body_velocity, self.last_xy = zeros(3), zeros(6, 2)
+        self.last_axes = zeros(6, 2, 3)
+        self.target, self.requested, self.capacity = (zeros(6) for _ in range(3))
+        self.episode = zeros().long()
+        self.last_end = zeros(3)
+        self.step_count = zeros().long()
+        self.reward_parts, self.totals = zeros(len(REWARD_NAMES)), zeros(len(REWARD_NAMES))
+        self.pad_speeds = zeros(6)
+        self.command_used = zeros(3)
+        self.oscillation = zeros(6)
         self.swing_time = zeros(2)
         self.last_landing = zeros().long()
         self.contacts = zeros(6).bool()
@@ -143,6 +201,7 @@ class PawEnv:
         self.sim.forward()
         self._state()
         self.last_xy.copy_(self.positions[:, :, :2])
+        self.last_axes.copy_(self.pad_rotations[..., :2, :])
         self.set_iteration(iteration)
 
     def set_iteration(self, iteration):
@@ -150,6 +209,7 @@ class PawEnv:
 
     def _reset(self, ids):
         self.sim.reset(ids)
+        self.episode[ids] += 1
         count = len(ids)
         self.qvel[ids, :2] = self.cfg["control"]["start_velocity_m_s"] * torch.randn(count, 2, device=self.device)
         self.qvel[ids, 3:6] = self.cfg["control"]["start_angular_velocity_rad_s"] * torch.randn(count, 3, device=self.device)
@@ -158,8 +218,12 @@ class PawEnv:
         self.walk_draw[ids], self.radar_draw[ids] = torch.rand(2, count, device=self.device)
         self.command[ids, :2] = 0
         for field in (self.age, self.score, self.reward, self.previous, self.older, self.swing_time,
-                      self.applied_action, self.last_landing, *self.delay):
+                      self.applied_action, self.last_landing, self.step_count, self.reward_parts, self.totals,
+                      self.requested, self.capacity, self.target, self.pad_speeds, self.command_used,
+                      self.oscillation, self.reference, self.policy, self.assist, self.correction,
+                      self.mean_velocity, *self.delay):
             field[ids] = 0
+        self.command_used[ids] = self.command[ids]
 
     def _state(self):
         self.R = matrix_from_quat(self.qpos[:, 3:7])
@@ -171,8 +235,8 @@ class PawEnv:
         self.horizontal = torch.stack((heading[:, 0] * vx + heading[:, 1] * vy,
                                        heading[:, 0] * vy - heading[:, 1] * vx), 1)
         self.positions = self.data.geom_xpos[:, self.pads]
-        # Sphere/plane contact on the level training floor. Do not feed contact to the actor.
-        self.clearance = self.positions[:, :, 2] - self.radius
+        self.pad_rotations = self.data.geom_xmat[:, self.pads].reshape(-1, 6, 3, 3)
+        self.clearance, self.pad_offsets = pad_geometry(self.positions, self.pad_rotations, self.pad_half)
         self.contacts.copy_(self.clearance <= 0.0001)
         self.support = self.contacts.view(-1, 2, 3).any(-1)
 
@@ -203,6 +267,7 @@ class PawEnv:
         voltage = 1 - a["battery_sag_fraction"] * (demand.abs() / self.limit).clamp(max=1).mean(1, keepdim=True)
         available = self.limit * (voltage - speed / self.speed).clamp(min=0)
         available = torch.minimum(available, self.power / speed.clamp(min=0.01))
+        self.requested, self.capacity = demand, available
         increment = self.lag * (demand.clamp(-available, available) - self.ctrl)
         slew = a["max_slew_nm_s"] * self.dt
         self.ctrl.copy_((self.ctrl + increment.clamp(-slew, slew)).clamp(-available, available))
@@ -215,12 +280,17 @@ class PawEnv:
         upright = self.R[:, 2, 2]
         height = self.qpos[:, 2]
         v = self.horizontal
-        track = ((v - self.command[:, :2]) / (0.12 + forward[:, None] * .35)).square().sum(1)
+        # Lateral weight transfer reverses every half-cycle. Reward average
+        # walking velocity while keeping instantaneous tracking during Stand.
+        self.mean_velocity.lerp_(v, self.velocity_alpha)
+        tracked = torch.where(walking[:, None], self.mean_velocity, v)
+        track = ((tracked - self.command[:, :2]) / (0.12 + forward[:, None] * .35)).square().sum(1)
         stand = torch.exp(-self.qpos[:, :2].square().sum(1) / .04)
         both = self.support.all(1)
         one = self.support[:, 0] ^ self.support[:, 1]
-        slip = (self.positions[:, :, :2] - self.last_xy).norm(dim=2) / self.step_dt
-        slip = (slip.clamp(max=1) * self.contacts).mean(1)
+        self.pad_speeds = pad_slip(self.positions, self.pad_rotations, self.pad_offsets,
+                                   self.last_xy, self.last_axes, self.step_dt) * self.contacts
+        slip = self.pad_speeds.clamp(max=1).mean(1)
         clearance = self.clearance.view(-1, 2, 3).amin(2).amax(1)
         # A step must change the supporting leg. Bouncing on both feet or
         # repeatedly tapping the same paw cannot collect this bonus.
@@ -231,35 +301,72 @@ class PawEnv:
         self.swing_time.copy_(torch.where(self.support, 0., self.swing_time + self.step_dt))
         progress = (v[:, 0] / forward.clamp(min=.1)).clamp(0, 1)
         reach = (clearance / .025).clamp(0, 1) * one * progress
-        jerk = (action - 2 * self.previous + self.older).square().sum(1)
-        reward = (
-            c["upright"] * torch.exp(-16 * (1 - upright))
-            + c["height"] * torch.exp(-((height - self.command[:, 2]) / .035).square())
-            + c["velocity"] * torch.exp(-track)
-            + c["yaw_rate"] * torch.exp(-self.qvel[:, 5].square() * 4)
-            + c["support"] * torch.where(walking, self.support.any(1), both).float()
-            + torch.where(walking, c["swing_clearance"] * reach, c["drift"] * stand)
-            - c["slip"] * slip
-            - c["effort"] * (self.ctrl / self.limit).square().sum(1)
-            - c["action_change"] * (action - self.previous).square().sum(1)
-            - c["oscillation"] * jerk * (self.age >= 3)
-        ) * self.step_dt + c["step"] * landing * walking * progress
+        self.oscillation = (action - 2 * self.previous + self.older) * (self.age >= 3)[:, None]
+        stepped = landing & walking
+        self.step_count.add_(stepped)
+        parts = torch.stack((
+            c["upright"] * torch.exp(-16 * (1 - upright)),
+            c["height"] * torch.exp(-((height - self.command[:, 2]) / .035).square()),
+            c["velocity"] * torch.exp(-track),
+            c["yaw_rate"] * torch.exp(-self.qvel[:, 5].square() * 4),
+            c["support"] * torch.where(walking, self.support.any(1), both).float(),
+            c["swing_clearance"] * reach * walking,
+            c["drift"] * stand * ~walking,
+            -c["slip"] * slip,
+            -c["effort"] * (self.ctrl / self.limit).square().sum(1),
+            -c["action_change"] * (action - self.previous).square().sum(1),
+            -c["oscillation"] * self.oscillation.square().sum(1),
+            -rocking_cost(self.qvel[:, 3:5], walking, c),
+        ), 1) * self.step_dt
+        self.reward_parts[:, :-2] = parts
+        self.reward_parts[:, -2] = c["step"] * stepped * progress
+        reward = self.reward_parts[:, :-1].sum(1)
         low = self.data.geom_xpos[:, self.base, 2] - (self.R[:, 2].abs() * self.half_box).sum(1)
         invalid = ~(torch.isfinite(self.qpos).all(1) & torch.isfinite(self.qvel).all(1) & torch.isfinite(reward))
         fall = (low <= 0) | (upright < .64) | (height < .125) | invalid
+        self.reward_parts[:, :-1].masked_fill_(fall[:, None], 0.)
+        self.reward_parts[:, -1] = -c["fall"] * fall.float()
         self.reward.copy_(torch.where(fall, -c["fall"], reward))
+        self.totals.add_(self.reward_parts)
         self.score.add_(self.reward)
+        self.end_code = torch.where(invalid, 5, torch.where(low <= 0, 2,
+                                    torch.where(upright < .64, 3, torch.where(height < .125, 4, 1))))
+        self.walk_stats = torch.stack((
+            walking.sum(), (v[:, 0] * walking).nan_to_num().sum(), (one & walking).sum(),
+            stepped.sum(), (self.pad_speeds.mean(1) * walking).nan_to_num().sum(),
+            self.assist.sum(), (self.qvel[:, 3:5].square().sum(1) * walking).nan_to_num().sum(),
+        ))
         return fall, invalid
 
+    def compose(self, raw):
+        # PPO stores the sampled raw action and its own log-probability. Only
+        # the physical command and the previous-command sensor use the mixture.
+        cfg = self.cfg["residual"]
+        self.policy = raw.tanh()
+        walking = self.command[:, 0] > 0
+        if not cfg["enabled"] or self.stage == "Stand":
+            self.reference.zero_()
+            self.assist.zero_()
+            self.correction.fill_(1)
+            return self.policy
+        self.reference = walking_reference(self.age, self.step_dt, cfg, self.coefficients) * walking[:, None]
+        self.assist = walking.float() * cfg["reference_weight"]
+        # More authority as the requested speed exceeds the nominal gait.
+        excess = (self.command[:, 0] - cfg["speed_m_s"]).relu()
+        scale = (cfg["correction_scale"] + cfg["speed_gain"] * excess).clamp(max=1)
+        self.correction = torch.where(walking, scale, 1.)
+        return (self.reference * self.assist[:, None] + self.policy * self.correction[:, None]).clamp(-1, 1)
+
     def step(self, raw):
-        action = raw.tanh()
+        action = self.compose(raw)
         self.delay.append(action)
         drive = self.delay.pop(0)
         drive = torch.where(drive.abs() >= self.act["dead_zone"], drive, 0.)
         self.applied_action.copy_(drive)
-        target = (self.neutral + self.range * drive).clamp(self.lower, self.upper)
+        self.target = (self.neutral + self.range * drive).clamp(self.lower, self.upper)
+        self.command_used.copy_(self.command)
         for _ in range(self.substeps):
-            self._drive(target)
+            self._drive(self.target)
         self.sim.forward()
         self._state()
         self.age.add_(1)
@@ -276,14 +383,17 @@ class PawEnv:
         rewards = self.reward.clone()
         ids = done.nonzero(as_tuple=True)[0]
         if len(ids):
+            self.last_end[ids] = torch.stack((self.end_code[ids].float(), self.age[ids] * self.step_dt,
+                                              self.score[ids]), 1)
             self._reset(ids)
             self.sim.forward()
             self._state()
         self.last_xy.copy_(self.positions[:, :, :2])
+        self.last_axes.copy_(self.pad_rotations[..., :2, :])
         cfg = self.cfg["curriculum"]
         ratio = (self.walk_draw - cfg["stand_fraction"]) / (1 - cfg["stand_fraction"])
         target_speed = self.speed_cap * (.5 + .5 * ratio) * (ratio >= 0)
         self.command[:, 0] = torch.minimum(target_speed, self.age * self.step_dt * cfg["acceleration_m_s2"])
         return self.observations(), rewards, done, {
-            "time_outs": timeout, "invalid_physics": invalid, "paw_stats": stats,
+            "time_outs": timeout, "invalid_physics": invalid, "paw_stats": stats, "walk_stats": self.walk_stats,
         }

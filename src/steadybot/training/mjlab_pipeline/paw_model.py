@@ -17,7 +17,7 @@ SHANK_OFFSET_DEG = 50
 def _validate_geometry(base, toe, drop):
     for section in (base, toe):
         for key, value in section.items():
-            if key not in ("limits_deg", "azimuth_deg") and (not math.isfinite(value) or value <= 0):
+            if key not in ("limits_deg", "azimuth_deg", "pad_size_m") and (not math.isfinite(value) or value <= 0):
                 raise ValueError(f"{key} must be finite and positive")
     low, high = toe["limits_deg"]
     if low != 0 or not low < toe["rest_deg"] < high < 90:
@@ -26,8 +26,14 @@ def _validate_geometry(base, toe, drop):
     if front != 0 or not 0 < inner < 180 or not -180 < outer < 0:
         raise ValueError("Expected a forward toe and one toe on either side")
     half_hub = base["hub_height_m"] / 2
-    if drop <= half_hub or not max(half_hub, toe["radius_m"]) < toe["pad_radius_m"] < toe["length_m"]:
+    height = toe["hinge_height_m"]
+    if drop <= half_hub or not max(half_hub, toe["radius_m"]) < height < toe["length_m"]:
         raise ValueError("Pads must support a flat paw without the hub or links striking the floor")
+    size = toe["pad_size_m"]
+    if len(size) != 3 or any(not math.isfinite(v) or v <= 0 for v in size):
+        raise ValueError("pad_size_m requires three positive finite dimensions")
+    if not height - toe["radius_m"] < size[2] <= height or size[0] / 2 >= toe["length_m"]:
+        raise ValueError("Each flat pad must meet the toe link and clear the hinge")
 
 
 def _add_paw(shank, side, base, toe, drop):
@@ -43,7 +49,9 @@ def _add_paw(shank, side, base, toe, drop):
     paw.add_geom(name=f"{side}_paw_hub", type=mj.mjtGeom.mjGEOM_CYLINDER,
                  size=[radius, half_height, 0], pos=[0, 0, -drop],
                  mass=base["hub_mass_kg"], rgba=[.16, .22, .26, 1])
-    length, pad = toe["length_m"], toe["pad_radius_m"]
+    length = toe["length_m"]
+    half_pad = [size / 2 for size in toe["pad_size_m"]]
+    pad_z = half_pad[2] - toe["hinge_height_m"]
     for label, angle in zip(TOES, toe["azimuth_deg"], strict=True):
         yaw = angle if side == "right" else -angle
         a = math.radians(yaw)
@@ -58,10 +66,12 @@ def _add_paw(shank, side, base, toe, drop):
                         damping=toe["damping_nms_rad"], armature=toe["armature_kg_m2"],
                         solref_limit=[.006, 1])
         digit.add_geom(name=name + "_link", type=mj.mjtGeom.mjGEOM_CAPSULE,
-                       fromto=[0, 0, 0, length - pad, 0, 0], size=[toe["radius_m"], 0, 0],
+                       fromto=[0, 0, 0, length, 0, 0], size=[toe["radius_m"], 0, 0],
                        mass=toe["link_mass_kg"], rgba=[.72, .76, .80, 1])
-        digit.add_geom(name=name + "_pad", type=mj.mjtGeom.mjGEOM_SPHERE,
-                       pos=[length, 0, 0], size=[pad, 0, 0], mass=toe["pad_mass_kg"],
+        # A rigid pad rotates with its toe. At zero pitch its entire bottom
+        # face is horizontal and tangent to the floor at the standing pose.
+        digit.add_geom(name=name + "_pad", type=mj.mjtGeom.mjGEOM_BOX,
+                       pos=[length, 0, pad_z], size=half_pad, mass=toe["pad_mass_kg"],
                        friction=[toe["sliding_friction"], .004, .0001], priority=3,
                        rgba=[.10, .12, .14, 1])
 
@@ -92,7 +102,7 @@ def make_spec(feet=True, floor=True, *, config_path=PAW_CONFIG):
         base, toe = cfg["base"], cfg["toe"]
         # Match the configured standing height with horizontal toes and all
         # six pads tangent to the floor. No per-frame pose adjustment.
-        drop = height - root_to_mount - toe["pad_radius_m"]
+        drop = height - root_to_mount - toe["hinge_height_m"]
         _validate_geometry(base, toe, drop)
         limits = cfg["joint_limits"]
         fold, inward = limits["knee_min_deg"], limits["inward_roll_deg"]
