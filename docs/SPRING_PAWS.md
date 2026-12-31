@@ -53,6 +53,12 @@ Walk uses an exponential average of horizontal velocity with a time constant of 
 
 To compare policy alone, reference alone and combined control on the same 128 initial states, supply a Walk checkpoint and run `python scripts/evaluate_paw_gait.py <checkpoint>`. The comparison uses the current JSON files and deterministic actions. Survival, displacement and step rate measure different outcomes. A stationary robot can survive the entire episode.
 
+## Inspect a training world
+
+Viser displays 16 sampled worlds from the full training batch. Use **Prev** and **Next** to cycle through them, or **Walk** and **Stand** to select the next robot doing that task. The ID stays selected when the episode changes, even if the robot receives a different task. All connected tabs share the selection. The label above the body identifies the world, and the blue line traces its path during the current episode. During an optimizer update you can switch between robots in the last frame.
+
+**PPO rewards · selected robot** shows the reward for the combined motion and the episode total. The step graph samples published frames. Episode totals include all control steps between frames. Expand **All reward components** for the individual terms. **Residual PPO · gait and oscillation** shows the actual correction after scaling and clipping, plus the penalties for command oscillation and body rocking. To measure how much the correction improves the gait, use the paired evaluation above.
+
 ## Run
 
 From the repository root in the training environment, start a fresh run with the following PowerShell commands.

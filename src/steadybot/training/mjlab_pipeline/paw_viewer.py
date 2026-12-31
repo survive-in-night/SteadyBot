@@ -1,6 +1,7 @@
 """Display the latest spring-paw rollout in a process independent of PPO."""
 
 import argparse
+from collections import deque
 import io
 import time
 from pathlib import Path
@@ -13,6 +14,84 @@ import viser
 from .live_viewer import _body_scene
 from .paw_attention import AttentionPanel
 from .paw_metrics import MetricsPanel
+from .paw_rewards import RewardPanel
+
+
+def task_name(frame, index):
+    if frame["age"][index] == 0:
+        return "Reset"
+    return "Walk" if frame["command"][index, 0] > 0 else "Stand"
+
+
+class WorldSelection:
+    """Keep the chosen world across episode boundaries and viewer restarts."""
+
+    def __init__(self, gui, env_ids, directory):
+        self.path = directory / "selected_world.txt"
+        self.options = {f"{i}: env {world}": int(world) for i, world in enumerate(env_ids)}
+        labels = {world: label for label, world in self.options.items()}
+        try:
+            saved = int(self.path.read_text())
+        except (OSError, ValueError):
+            saved = None
+        self.dropdown = gui.add_dropdown(
+            "Training world", options=tuple(self.options), initial_value=labels.get(saved),
+            hint="Sampled worlds. Selection is shared by connected viewers.",
+        )
+        self.tasks = {}
+        self.last = None
+        gui.add_button_group("Switch", ("Prev", "Next", "Walk", "Stand"),
+                             hint="Walk and Stand select the next matching world once.").on_click(self._switch)
+        self.note = gui.add_markdown("")
+
+    async def _switch(self, event):
+        # Viser dispatches async handlers serially on its event loop.
+        choice = event.target.value
+        labels = self.dropdown.options
+        start = labels.index(self.dropdown.value)
+        step = -1 if choice == "Prev" else 1
+        tasks = self.tasks
+        for offset in range(1, len(labels)):
+            label = labels[(start + step * offset) % len(labels)]
+            if choice in ("Prev", "Next") or tasks.get(self.options[label]) == choice:
+                self.dropdown.value = label
+                return
+        if event.client is not None:
+            event.client.add_notification(
+                title="Selection unchanged",
+                body=f"No other {choice} robot in this sample." if choice in ("Walk", "Stand")
+                else "Only one robot in this sample.",
+                auto_close_seconds=3.,
+            )
+
+    def resolve(self, frame):
+        ids = frame["env_ids"].tolist()
+        self.tasks = {world: task_name(frame, i) for i, world in enumerate(ids)}
+        world = self.options[self.dropdown.value]
+        if world != self.last:
+            try:
+                self.path.write_text(str(world))
+            except OSError:
+                pass  # The viewer can still switch worlds in a read-only replay.
+            self.last = world
+        return ids.index(world)
+
+    def describe(self, frame, index):
+        world = int(frame["env_ids"][index])
+        tasks = tuple(self.tasks.values())
+        self.note.content = (
+            f"**env {world} · {self.tasks[world]}** · episode {frame['episode'][index]}  \n"
+            f"{len(tasks)} sampled · {tasks.count('Walk')} Walk · {tasks.count('Stand')} Stand"
+        )
+
+
+def ppo_reward(frame, index):
+    parts = dict(zip(frame["reward_names"], frame["terms"][index], strict=True))
+    return (
+        f"**PPO reward {frame['reward'][index]:+.5f}** this step · "
+        f"episode {frame['score'][index]:+.3f}  \n"
+        f"Action Δ² {parts['Oscillation']:+.6f} · body rocking {parts['Body rocking']:+.6f}"
+    )
 
 
 def reward_table(frame, index):
@@ -27,7 +106,6 @@ def reward_table(frame, index):
 def movement(frame, i):
     vx, vy = frame["velocity"][i]
     target = frame["command"][i, 0]
-    task = "Walk" if target > 0 else "Stand"
     left, right = frame["contacts"][i].reshape(2, 3).any(1)
     support = ("Both" if right else "Left") if left else ("Right" if right else "Air")
     code, duration, score = frame["last_end"][i]
@@ -35,7 +113,7 @@ def movement(frame, i):
     end = f"Last reset · {last} after {duration:.2f} s · {score:+.2f}" if code else "No resets yet"
     roll, pitch, yaw = np.degrees(frame["angular"][i])
     return (
-        f"**{task} · episode {frame['episode'][i]}** · {end}\n\n"
+        f"**{task_name(frame, i)}** · {end}\n\n"
         f"Forward **{vx:+.3f} / {target:.3f} m/s** · lateral {vy:+.3f} m/s\n\n"
         f"Support **{support}** · {frame['step_count'][i]} alternating steps · "
         f"reference {frame['assist'][i]:.0%}\n\n"
@@ -53,7 +131,7 @@ class PawViewer:
             for side in ("left", "right")
             for toe in ("front", "inner", "outer")
         ]
-        server.gui.configure_theme(dark_mode=True, show_share_button=False, show_logo=False)
+        server.gui.configure_theme(dark_mode=True, show_share_button=False, show_logo=False, control_width="large")
         self.scene = _body_scene(server, model, 1)
         self.scene.camera_tracking_enabled = False
         self.scene.show_only_selected = False
@@ -65,18 +143,29 @@ class PawViewer:
         server.scene.add_light_hemisphere(
             "/studio/fill", sky_color=(205, 222, 247), ground_color=(104, 98, 90), intensity=.65
         )
-        self.status = server.gui.add_markdown("Waiting for rollout")
-        options = tuple(f"{i}: env {world}" for i, world in enumerate(env_ids))
-        self.world = server.gui.add_dropdown("Training world", options=options)
+        self.selection = WorldSelection(server.gui, env_ids, directory)
+        self.label = server.scene.add_label(
+            "/live/world", "", anchor="bottom-center", font_screen_scale=.85,
+        )
+        self.trail = server.scene.add_line_segments(
+            "/live/path", points=np.zeros((1, 2, 3), dtype=np.float32),
+            colors=(88, 212, 241), line_width=2,
+        )
+        self.trails = {int(world): deque(maxlen=256) for world in env_ids}
+        self.episodes = {}
+        self.stamp = self.selected = None
         self.track = server.gui.add_checkbox("Track robot", initial_value=True)
         self.target = np.array([0., 0., .15])
         server.on_client_connect(self.focus)
         server.gui.add_button("Focus selected").on_click(lambda event: self.focus(event.client))
+        self.status = server.gui.add_markdown("Waiting for rollout")
         self.episode = server.gui.add_markdown("")
         self.motion = server.gui.add_markdown("")
+        with server.gui.add_folder("PPO rewards · selected robot", expand_by_default=True):
+            self.rewards = RewardPanel(server.gui)
+            with server.gui.add_folder("All reward components", expand_by_default=False):
+                self.breakdown = server.gui.add_markdown("")
         self.metrics = MetricsPanel(server, directory)
-        with server.gui.add_folder("Rewards · selected robot", expand_by_default=False):
-            self.breakdown = server.gui.add_markdown("")
         with server.gui.add_folder("Passive toes • simulation only", expand_by_default=False):
             self.toes = server.gui.add_markdown("")
             self.pads = server.gui.add_markdown("")
@@ -111,11 +200,40 @@ class PawViewer:
             client.camera.position = self.target + np.array([.56, -.62, .29])
             client.camera.look_at = self.target
 
+    def update_selection(self, frame, stamp):
+        # Keep the selector active even while PPO is optimizing a frozen rollout.
+        index = self.selection.resolve(frame)
+        world = int(frame["env_ids"][index])
+        if world != self.selected and self.attention.freeze.value:
+            self.attention.freeze.value = False
+        self.request_attention(world)
+        if stamp == self.stamp and world == self.selected:
+            return
+        self.selection.describe(frame, index)
+        if stamp != self.stamp:
+            for i, env in enumerate(frame["env_ids"]):
+                trail = self.trails[env]
+                if self.episodes.get(env) != frame["episode"][i]:
+                    trail.clear()
+                    self.episodes[env] = frame["episode"][i]
+                point = frame["qpos"][i, :2]
+                if not trail or np.linalg.norm(point - trail[-1]) >= .005:
+                    trail.append(point.copy())
+        self.draw(frame, index)
+        self.stamp, self.selected = stamp, world
+
     def draw(self, frame, index):
         d = self.data
         d.qpos[:] = frame["qpos"][index]
         mujoco.mj_forward(self.model, d)
         self.target = d.body("base").xpos.copy()
+        world = int(frame["env_ids"][index])
+        self.label.text = f"env {world} · {task_name(frame, index)}"
+        self.label.position = self.target + np.array([0., 0., .18])
+        trail = self.trails[world]
+        points = np.full((max(2, len(trail)), 3), .002, dtype=np.float32)
+        points[:, :2] = np.asarray(trail) if trail else self.target[:2]
+        self.trail.points = np.stack((points[:-1], points[1:]), axis=1)
         self.target[2] *= .75
         self.scene.update_from_arrays(d.xpos[None], d.xmat.reshape(1, -1, 3, 3))
         if self.track.value:
@@ -126,8 +244,8 @@ class PawViewer:
         roll, pitch = np.rad2deg(frame["roll_pitch"][index])
         x, y, z = frame["command"][index]
         self.episode.content = (
-            f"**Episode {frame['age'][index]:.2f} s** · score {frame['score'][index]:+.2f} "
-            f"· step {frame['reward'][index]:+.4f}\n\n"
+            f"**{frame['age'][index]:.2f} s** · XY ({self.target[0]:+.3f}, {self.target[1]:+.3f}) m  \n"
+            f"**PPO reward {frame['reward'][index]:+.5f}** · episode {frame['score'][index]:+.3f}\n\n"
             f"Body {d.body('base').xpos[2]*1000:.0f} mm · roll {roll:+.1f}° · pitch {pitch:+.1f}°\n\n"
             f"Command XYZ ({x:+.2f}, {y:+.2f}, {z:+.2f})"
         )
@@ -163,6 +281,7 @@ class PawViewer:
         if "reward_names" not in frame:
             return
         self.motion.content = movement(frame, index)
+        self.rewards.update(frame, index)
         self.breakdown.content = reward_table(frame, index)
         gaps = frame["clearance"][index] * 1000
         slip = frame["pad_speeds"][index]
@@ -180,16 +299,18 @@ class PawViewer:
         motors = (0, 3, 1, 4, 2, 5)
         torque = ["Final physics substep · torque in N·m\n",
                   "| Motor | Goal ° | Request | Limit | Actual |", "|---|---:|---:|---:|---:|"]
-        residual = [f"Reference weight {frame['assist'][index]:.0%} · policy scale "
-                    f"{frame['correction'][index]:.0%}. Δ² is the second difference "
-                    "of the combined command.\n",
-                    "| Motor | Gait | Policy | Sent | Δ² |", "|---|---:|---:|---:|---:|"]
+        gait = frame["reference"][index] * frame["assist"][index]
+        residual = [ppo_reward(frame, index) + "\n",
+                    f"Reference weight {frame['assist'][index]:.0%} · policy scale "
+                    f"{frame['correction'][index]:.0%}. Correction is the policy contribution "
+                    "after scaling and clipping. Δ² is the second difference of the combined command.\n",
+                    "| Motor | Gait | Policy | Correction | Sent | Δ² |", "|---|---:|---:|---:|---:|---:|"]
         for name, j, sent in zip(names, motors, obs[8:24:3], strict=True):
             torque.append(f"| {name} | {np.degrees(frame['target'][index,j]):+.1f} | "
                           f"{frame['requested'][index,j]:+.2f} | {frame['capacity'][index,j]:.2f} | "
                           f"{frame['delivered'][index,j]:+.2f} |")
-            residual.append(f"| {name} | {frame['reference'][index,j]:+.2f} | "
-                            f"{frame['policy'][index,j]:+.2f} | {sent:+.2f} | "
+            residual.append(f"| {name} | {gait[j]:+.2f} | "
+                            f"{frame['policy'][index,j]:+.2f} | {sent - gait[j]:+.3f} | {sent:+.2f} | "
                             f"{frame['oscillation'][index,j]:+.3f} |")
         self.torque.content = "\n".join(torque)
         self.residual.content = "\n".join(residual)
@@ -199,7 +320,7 @@ class PawViewer:
         phase = frame["phase"].item()
         state = "PPO update" if phase == "optimizer" else "Rollout"
         self.status.content = (
-            f"### Spring paws · {frame['stage'].item()}\n"
+            f"**Spring paws · {frame['stage'].item()} curriculum**  \n"
             f"**{state} · iteration {int(frame['iteration']):,}** · frame {age:.1f} s ago\n\n"
             f"{int(frame['num_envs']):,} robots · {int(frame['total_steps']):,} steps "
             f"· {float(frame['fps']):,.0f} steps/s"
@@ -218,7 +339,7 @@ def run(directory: Path, port: int, parent: int):
         if server.get_port() != port:
             raise RuntimeError(f"Port {port} is busy")
         viewer = None
-        timestamp = selected = None
+        timestamp = None
         status_at = 0.
         while trainer.is_running():
             time.sleep(.04)
@@ -232,13 +353,10 @@ def run(directory: Path, port: int, parent: int):
                         viewer = PawViewer(server, model, frame["env_ids"], directory)
             except (FileNotFoundError, PermissionError):
                 continue
-            index = int(viewer.world.value.split(":")[0])
-            viewer.request_attention(int(frame["env_ids"][index]))
             now = time.monotonic()
             with server.atomic():
-                if stamp != timestamp or index != selected:
-                    viewer.draw(frame, index)
-                    timestamp, selected = stamp, index
+                viewer.update_selection(frame, stamp)
+                timestamp = stamp
                 if now >= status_at:
                     viewer.update_status(frame, max(0., time.time() - stamp / 1e9))
                     status_at = now + .5
