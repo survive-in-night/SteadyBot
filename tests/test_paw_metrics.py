@@ -95,6 +95,24 @@ def test_panel_reports_completed_epochs_and_walk_metrics(tmp_path):
     np.testing.assert_allclose(weights[1], [.7, .64])
     np.testing.assert_allclose(weights[2], [.47, .47])
     assert len(panel.plots) == 9
+    assert "imitation" not in panel.optimization.content
+    imitation = dict(new, imitation_loss=.00073, hip_imitation=.02, knee_imitation=.03,
+                     roll_imitation=.04, walk_minimal_fraction=.25, walk_minimal_assist=.1,
+                     walk_regular_assist=.9, next_assistance=.88, walk_minimal_forward_m_s=.08,
+                     walk_minimal_command_m_s=.12, walk_minimal_steps_s=1.25,
+                     walk_regular_forward_m_s=.16, walk_regular_command_m_s=.17, walk_regular_steps_s=2.)
+    _append(path, dict(imitation, iteration=6), dict(imitation, iteration=7, imitation_loss=.00061))
+    panel.update({"iteration": np.array(7), "total_steps": np.array(3_500)})
+    text = panel.summary.content
+    assert "25.0% of Walk samples" in text
+    assert "actual assistance 10.0%" in text and "actual assistance 90.0%" in text
+    assert "scheduled for next update · 88.0%" in text
+    assert "Forward 0.080 / requested 0.120 m/s · 1.25 steps/s" in text
+    assert "Forward 0.160 / requested 0.170 m/s · 2.00 steps/s" in text
+    assert "Weighted imitation loss** 0.000610" in panel.optimization.content
+    assert "hip 0.020000 · knee 0.030000 · roll 0.040000" in panel.optimization.content
+    np.testing.assert_array_equal(panel.plots["Weighted imitation loss"].data[0], [6, 7])
+    np.testing.assert_allclose(panel.plots["Walk · actual assistance"].data[1:], [[.1, .1], [.9, .9]])
     path.write_bytes(b"")
     panel.update(frame)
     assert "Waiting" in panel.summary.content

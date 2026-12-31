@@ -61,6 +61,7 @@ def trial(env, actor, mode, seed, first_imu=None):
 
 def evaluate(path, device, starts):
     cfg = profile()
+    cfg["residual"]["minimal_fraction"] = 0.
     cfg.update(num_envs=starts, steps=4, minibatches=1)
     cfg["curriculum"]["stand_fraction"] = 0.
     cfg["curriculum"]["random_course"] = False  # match historical +X starts

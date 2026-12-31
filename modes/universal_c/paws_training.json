@@ -38,6 +38,9 @@
     "phase_rad": 1.775565,
     "rise_s": 0.35,
     "reference_weight": 1.0,
+    "minimal_fraction": 0.20,
+    "minimal_weight": 0.10,
+    "imitation": {"coefficient": 3.0, "minimal_multiplier": 3.0},
     "fade": {
       "start_iteration": 1525, "middle_iteration": 2025, "end_iteration": 9000,
       "middle_fraction": 0.80, "min_speed_ratio": 0.55, "min_steps_s": 2.0,

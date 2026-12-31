@@ -74,6 +74,7 @@ class Live:
                           target=env.target, requested=env.requested, delivered=env.ctrl, capacity=env.capacity,
                           oscillation=env.oscillation, terms=env.reward_parts, totals=env.totals,
                           reference=env.reference, policy=env.policy, assist=env.assist, correction=env.correction,
+                          minimal=env.minimal, teacher=env.teacher,
                           gait_hz=env.gait_hz, stride_scale=env.stride_scale, roll_scale=env.roll_scale,
                           knee_trim=env.knee_trim, steer=env.steer, route=env.route, guide=env.guide,
                           cross_track=env.cross_track, mean_cross_track=env.mean_cross_track,
@@ -149,7 +150,7 @@ def train(cfg, path, device, port, resume=None):
             for group in algo.optimizer.param_groups:
                 group["lr"] = lr
             stats = torch.zeros(7, device=device)
-            walk = torch.zeros(12, device=device)
+            walk = torch.zeros(17, device=device)
             with torch.inference_mode():
                 for step in range(cfg["steps"]):
                     if step:
@@ -164,9 +165,10 @@ def train(cfg, path, device, port, resume=None):
                 algo.compute_returns(obs)
                 live.publish(env, obs, iteration, total, total - initial, "optimizer")
             reward_sum, episodes, timeouts, supported, forward, command, height = stats.tolist()
-            (walks, vx, single, steps, slip, assistance, rock, drift, heading,
-             overspeed, over_count, correction) = walk.tolist()
+            (walks, vx, single, steps, slip, assist_sum, rock, drift, heading,
+             overspeed, over_count, correction, minimal, min_vx, min_steps, min_cmd, min_assist) = walk.tolist()
             divisor = max(1, walks)
+            small, regular = max(1, minimal), max(1, walks - minimal)
             rollout_seconds = time.monotonic() - start
             metrics = algo.update()
             elapsed = time.monotonic() - start
@@ -178,14 +180,22 @@ def train(cfg, path, device, port, resume=None):
                        walk_fraction=walks / batch, walk_command_m_s=command / divisor,
                        walk_forward_m_s=vx / divisor, walk_single_support=single / divisor,
                        walk_steps_s=steps / (divisor * env.step_dt), walk_slip_m_s=slip / divisor,
-                       walk_assist=assistance / divisor, walk_rock_rad_s=math.sqrt(rock / divisor),
+                       walk_assist=assist_sum / divisor, walk_rock_rad_s=math.sqrt(rock / divisor),
+                       walk_minimal_fraction=minimal / divisor,
+                       walk_minimal_assist=min_assist / small, walk_regular_assist=(assist_sum - min_assist) / regular,
+                       walk_minimal_forward_m_s=min_vx / small, walk_regular_forward_m_s=(vx - min_vx) / regular,
+                       walk_minimal_command_m_s=min_cmd / small, walk_regular_command_m_s=(command - min_cmd) / regular,
+                       walk_minimal_steps_s=min_steps / (small * env.step_dt),
+                       walk_regular_steps_s=(steps - min_steps) / (regular * env.step_dt),
                        walk_overspeed_m_s=overspeed / divisor, walk_overspeed_fraction=over_count / divisor,
                        walk_correction=correction / divisor,
                        walk_abs_y_m=drift / divisor, walk_abs_yaw_deg=math.degrees(heading / divisor),
                        gpu_peak_mb=torch.cuda.max_memory_reserved(device) / 2**20 if device != "cpu" else 0,
                        **metrics)
-            assistance = next_assist(cfg["residual"], iteration, env.assistance, row["walk_forward_m_s"],
-                                     row["walk_command_m_s"], row["walk_steps_s"])
+            # The low-assistance cohort is deliberately challenged. Its slower
+            # starts must not cause the main group's fade to reverse.
+            assistance = next_assist(cfg["residual"], iteration, env.assistance, row["walk_regular_forward_m_s"],
+                                     row["walk_regular_command_m_s"], row["walk_regular_steps_s"])
             row["next_assistance"] = assistance
             line = json.dumps(row, allow_nan=False)
             with (path / "metrics.jsonl").open("a", encoding="utf-8") as log:

@@ -308,6 +308,9 @@ class SteadyBotPPO(PPO):
             )
             loss = surrogate + self.value_loss_coef * value_loss
             aux = self.imitation.weights.new_zeros(6)
+        elif hasattr(self.imitation, "policy_loss"):
+            aux = self.imitation.policy_loss(self.actor.output_mean[keep], b.demo[keep])
+            loss = loss + aux[0]
         elif self.imitation is not None:
             from .jump_imitation import losses
             aux = losses(self.actor.output_mean[keep], b.demo[keep],
@@ -343,7 +346,9 @@ class SteadyBotPPO(PPO):
         completed_batches = 0
         totals = dict(value=0., surrogate=0., entropy=0.)
         if self.imitation is not None:
-            if self.imitation.combined:
+            if hasattr(self.imitation, "policy_loss"):
+                totals.update(dict.fromkeys(self.imitation.metric_names, 0.))
+            elif self.imitation.combined:
                 totals.update(hip_imitation=0., knee_imitation=0., roll_imitation=0.,
                               imitation_angles=0., imitation_height=0., movement_anchor=0.)
             elif self.imitation.legs_cfg is not None:

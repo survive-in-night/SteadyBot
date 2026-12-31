@@ -17,9 +17,12 @@ SPEEDS = (.12, .22)
 SEED = 42
 STEP_SEED = 2026
 FIELDS = ("fall", "vx", "x", "y", "yaw", "tilt", "rocking")
+WALK_SPEED_RATIO, WALK_STEPS_S = .5, 2.
 
 
 def _reset(env):
+    # Compare one assistance level across every world, including direct callers.
+    env.minimal_worlds.zero_()
     torch.manual_seed(SEED)
     env._reset(env.env_ids)
     env.sim.forward()
@@ -41,6 +44,9 @@ def _baseline(path, initial):
         if not np.array_equal(initial, archive["initial"]):
             raise ValueError("The baseline has different initial states, gains, biases or task draws")
         data = {field: archive[field] for field in FIELDS}
+        # Older traces have no contact history from which to recover cadence.
+        if "step_count" in archive:
+            data["step_count"] = archive["step_count"]
     if any(v.shape != (STEPS, len(initial)) for v in data.values()):
         raise ValueError("Expected one baseline sample per world and control step")
     return data
@@ -57,6 +63,7 @@ def trial(env, actor, baseline=None):
     env.episode_steps = STEPS + 1
     data = {k: np.empty((STEPS, env.num_envs), dtype=bool if k == "fall" else np.float32)
             for k in FIELDS}
+    data["step_count"] = np.empty((STEPS, env.num_envs), dtype=np.int32)
     for t in range(STEPS):
         raw = actor(obs)
         torch.manual_seed(STEP_SEED + t)
@@ -64,6 +71,7 @@ def trial(env, actor, baseline=None):
         actor.reset(done)
         rotation = env.R
         data["fall"][t] = done.numpy()
+        data["step_count"][t] = env.step_count.numpy()
         # Report route-relative axes even for randomized headings.
         xy = route_coordinates(env.qpos[:, :2], env.route)
         data["vx"][t] = (env.qvel[:, :2] * env.route).sum(1).numpy()
@@ -78,9 +86,14 @@ def trial(env, actor, baseline=None):
 def _metrics(data, mask):
     if not mask.any():
         return None
-    return dict(
+    # Match each surviving world to its own command even in the combined row.
+    targets = np.asarray(SPEEDS, dtype=data["vx"].dtype)[np.flatnonzero(mask) % 2]
+    speed = data["vx"][HZ:, mask].mean(axis=0, dtype=np.float64)
+    metrics = dict(
         speed_x_after_1s_m_s=float(data["vx"][HZ:, mask].mean()),
+        mean_absolute_speed_error_m_s=float(np.abs(speed - targets).mean()),
         mean_final_x_m=float(data["x"][-1, mask].mean()),
+        median_final_x_m=float(np.median(data["x"][-1, mask])),
         mean_absolute_y_m=float(np.abs(data["y"][:, mask]).mean()),
         mean_signed_final_y_m=float(data["y"][-1, mask].mean()),
         mean_absolute_final_y_m=float(np.abs(data["y"][-1, mask]).mean()),
@@ -88,6 +101,14 @@ def _metrics(data, mask):
         rms_body_tilt_deg=float(np.sqrt(np.square(data["tilt"][:, mask]).mean())),
         rms_body_rock_rad_s=float(np.sqrt(np.square(data["rocking"][:, mask]).mean())),
     )
+    if "step_count" in data:
+        # The cumulative alternating-landing counter resets on done. Only
+        # survivors enter this calculation, over the same interval as speed.
+        counts = data["step_count"]
+        cadence = (counts[-1, mask] - counts[HZ - 1, mask]) / ((STEPS - HZ) / HZ)
+        walking = (speed >= WALK_SPEED_RATIO * targets) & (cadence >= WALK_STEPS_S)
+        metrics.update(steps_s=float(cadence.mean()), walking_count=int(walking.sum()))
+    return metrics
 
 
 def summarize(data, previous=None):
@@ -115,6 +136,7 @@ def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, basel
     cfg.update(num_envs=STARTS, steps=4, minibatches=1)
     cfg["curriculum"]["stand_fraction"] = 0.
     cfg["curriculum"]["random_course"] = random_course
+    cfg["residual"]["minimal_fraction"] = 0.
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if state.get("profile") != "spring-paws":
         raise ValueError("A spring-paws checkpoint is required")
@@ -142,6 +164,7 @@ def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, basel
         np.savez(trace, **data)
     return dict(checkpoint=str(checkpoint), baseline=str(baseline) if baseline else None,
                 seed=SEED, step_seed=STEP_SEED, duration_s=STEPS / HZ, toe=model["toe"],
+                walking_criteria=dict(after_s=1., min_speed_ratio=WALK_SPEED_RATIO, min_steps_s=WALK_STEPS_S),
                 residual=cfg["residual"], assistance=env.assistance, random_course=random_course,
                 results=summarize(data, previous))
 

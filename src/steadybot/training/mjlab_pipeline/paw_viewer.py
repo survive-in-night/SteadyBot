@@ -17,6 +17,10 @@ from .paw_metrics import MetricsPanel
 from .paw_rewards import RewardPanel
 
 
+# Observations pair left/right by joint. Actions group motors by side.
+_MOTORS = (("Hip L", 0), ("Hip R", 3), ("Knee L", 1), ("Knee R", 4), ("Roll L", 2), ("Roll R", 5))
+
+
 def task_name(frame, index):
     if frame["age"][index] == 0:
         return "Reset"
@@ -160,7 +164,33 @@ def control_weights(frame, i):
     scales = f"Reference weight {frame['assist'][i]:.2%}"
     if "correction" in frame:
         scales += f" · policy scale {frame['correction'][i]:.2%}"
+    if "minimal" in frame and task_name(frame, i) == "Walk":
+        group = "Minimal" if frame["minimal"][i] else "Regular"
+        scales = f"**{group} assistance group**  \n{scales}"
     return scales
+
+
+def residual_table(frame, i):
+    if task_name(frame, i) == "Reset":
+        return "Waiting for first command"
+    rows = [ppo_reward(frame, i) + "\n", control_weights(frame, i) + "\n"]
+    if "knee_trim" in frame:
+        rows.append(f"Gyro knee trim {frame['knee_trim'][i]:+.3f} · included in gait\n")
+    columns = ["Motor", "Gait", "Policy", "Corr.", "Sent", "Δ²"]
+    show_teacher = "teacher" in frame and task_name(frame, i) == "Walk"
+    if show_teacher:
+        columns.insert(2, "Teacher")
+        rows.append("Teacher is the normalized imitation target. Gait is the weighted reference.\n")
+    rows.append("Corr. is the policy contribution after scaling and clipping. "
+                "Δ² is the second difference of the combined command.\n")
+    rows.extend(["| " + " | ".join(columns) + " |", "|---|" + "---:|" * (len(columns) - 1)])
+    gait = frame["reference"][i] * frame["assist"][i]
+    for (name, j), sent in zip(_MOTORS, frame["actor"][i, 8:24:3], strict=True):
+        teacher = f" {frame['teacher'][i, j]:+.2f} |" if show_teacher else ""
+        rows.append(f"| {name} | {gait[j]:+.2f} |{teacher} "
+                    f"{frame['policy'][i, j]:+.2f} | {sent - gait[j]:+.3f} | {sent:+.2f} | "
+                    f"{frame['oscillation'][i, j]:+.3f} |")
+    return "\n".join(rows)
 
 
 def movement(frame, i):
@@ -369,16 +399,14 @@ class PawViewer:
             f"Radar ({obs[24]:+.2f}, {obs[25]:+.2f}) m/s · {obs[26]:.0%} confidence\n\n"
             f"Next actor input · body XY ({obs[27]:+.3f}, {obs[28]:+.3f}) m/s · Z {obs[29]:.3f} m"
         )
-        # Actor observations pair left/right by joint. Actions group motors by side.
         rows = [
             "Normalized commands (−1 to +1). Prev is the previous action in the actor input. "
             "MIT is the command applied after delay, before conversion to a target angle.\n",
             "| Motor | ° | rad/s | Prev | MIT |",
             "|---|---:|---:|---:|---:|",
         ]
-        actions = frame["action"][index].reshape(2, 3).T.flatten()
-        names = ("Hip L", "Hip R", "Knee L", "Knee R", "Roll L", "Roll R")
-        for name, (q, dq, prev), action in zip(names, obs[6:24].reshape(6, 3), actions, strict=True):
+        for (name, j), (q, dq, prev) in zip(_MOTORS, obs[6:24].reshape(6, 3), strict=True):
+            action = frame["action"][index, j]
             rows.append(f"| {name} | {np.rad2deg(q):+.1f} | {dq:+.2f} | {prev:+.2f} | {action:+.2f} |")
         self.motors.content = "\n".join(rows)
         self.attention.update(frame, int(frame["env_ids"][index]))
@@ -400,25 +428,14 @@ class PawViewer:
             + "\n".join(f"| {name} | {a:+.3f} | {b:+.3f} | {c:+.3f} |"
                          for name, (a, b, c) in zip(("Predicted", "True"), pair, strict=True))
             if frame["age"][index] > 0 else "Waiting for first command")
-        motors = (0, 3, 1, 4, 2, 5)
         torque = ["Final physics substep · torque in N·m\n",
                   "| Motor | Goal ° | Request | Limit | Actual |", "|---|---:|---:|---:|---:|"]
-        gait = frame["reference"][index] * frame["assist"][index]
-        residual = [ppo_reward(frame, index) + "\n",
-                    f"{control_weights(frame, index)}. Correction is the policy contribution "
-                    "after scaling and clipping. Δ² is the second difference of the combined command.\n",
-                    "| Motor | Gait | Policy | Correction | Sent | Δ² |", "|---|---:|---:|---:|---:|---:|"]
-        if "knee_trim" in frame:
-            residual.insert(1, f"Gyro knee trim {frame['knee_trim'][index]:+.3f} · included in gait\n")
-        for name, j, sent in zip(names, motors, obs[8:24:3], strict=True):
+        for name, j in _MOTORS:
             torque.append(f"| {name} | {np.degrees(frame['target'][index,j]):+.1f} | "
                           f"{frame['requested'][index,j]:+.2f} | {frame['capacity'][index,j]:.2f} | "
                           f"{frame['delivered'][index,j]:+.2f} |")
-            residual.append(f"| {name} | {gait[j]:+.2f} | "
-                            f"{frame['policy'][index,j]:+.2f} | {sent - gait[j]:+.3f} | {sent:+.2f} | "
-                            f"{frame['oscillation'][index,j]:+.3f} |")
         self.torque.content = "\n".join(torque)
-        self.residual.content = "\n".join(residual)
+        self.residual.content = residual_table(frame, index)
 
     def update_status(self, frame, age):
         self.metrics.update(frame)

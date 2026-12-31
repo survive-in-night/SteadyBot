@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from steadybot.training.mjlab_pipeline.paw_viewer import (
-    PawViewer, WorldSelection, movement, ppo_reward, walk_course, world_target,
+    PawViewer, WorldSelection, movement, ppo_reward, residual_table, walk_course, world_target,
 )
 
 
@@ -87,6 +87,29 @@ def test_ppo_summary_uses_real_step_costs_and_episode_total():
     text = ppo_reward(frame, 0)
     assert "+0.08600" in text and "+2.500" in text
     assert "-0.001000" in text and "-0.003000" in text
+
+
+def test_residual_details_use_selected_group_and_unscaled_teacher_in_motor_order():
+    frame = _frame()
+    frame.update(
+        reward_names=["Oscillation", "Body rocking"], terms=np.zeros((3, 2)),
+        score=np.zeros(3), reward=np.zeros(3), assist=np.array([.8, 0., .1]),
+        actor=np.zeros((3, 30)), reference=np.full((3, 6), .5),
+        policy=np.zeros((3, 6)), oscillation=np.zeros((3, 6)),
+    )
+    assert "Teacher" not in residual_table(frame, 2)
+    frame.update(minimal=np.array([False, True, True]), teacher=np.zeros((3, 6)))
+    frame["teacher"][2, 3] = -.45  # Motor order starts with the entire left leg.
+    frame["policy"][2, 3] = -.25
+    frame["actor"][2, 11] = -.15  # Observations pair left/right by joint.
+    text = residual_table(frame, 2)
+    assert "Minimal assistance group" in text and "Reference weight 10.00%" in text
+    assert "| Hip R | +0.05 | -0.45 | -0.25 | -0.200 | -0.15 |" in text
+    assert "Regular assistance group" in residual_table(frame, 0)
+    stand = residual_table(frame, 1)
+    assert "Teacher" not in stand and "assistance group" not in stand
+    frame["age"][2] = 0
+    assert "Waiting" in residual_table(frame, 2)
 
 
 def test_walk_course_uses_world_speed_and_the_selected_robots_gait():

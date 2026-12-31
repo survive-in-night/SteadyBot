@@ -253,6 +253,8 @@ class PawEnv:
                 or not 0 <= gait["steer_gain"] < math.inf or not 0 <= gait["steer_limit"] < 1
                 or not 0 < gait["steer_alpha"] <= 1
                 or not 0 <= gait["reference_weight"] <= 1 or gait["speed_gain"] < 0
+                or not 0 <= gait.get("minimal_fraction", 0.) < 1
+                or not 0 <= gait.get("minimal_weight", 0.) <= 1
                 or not 0 < gait["correction_scale"] <= 1):
             raise ValueError("Invalid walking reference or correction scale")
         right = left.clone()
@@ -260,6 +262,13 @@ class PawEnv:
         right[:, 2].neg_()
         self.coefficients = torch.cat((left, right), 1)
         self.reference, self.policy, self.assist = zeros(6), zeros(6), zeros()
+        # Spread the fixed cohort across contiguous world batches without
+        # consuming any random numbers or changing the distribution of Stand.
+        count = round(n * gait.get("minimal_fraction", 0.))
+        self.env_ids = torch.arange(n, device=device)
+        self.minimal_worlds = (self.env_ids * count) % n < count
+        self.minimal = self.minimal_worlds.clone()
+        self.teacher = zeros(6)
         self.correction = zeros()
         self.phase = zeros()
         self.gait_hz, self.stride_scale, self.roll_scale = zeros(), zeros(), zeros()
@@ -297,7 +306,6 @@ class PawEnv:
         self.swing_time = zeros(2)
         self.last_landing = zeros().long()
         self.contacts = zeros(6).bool()
-        self.env_ids = torch.arange(n, device=device)
         self.set_iteration(iteration)
         self._reset(self.env_ids)
         self.sim.forward()
@@ -343,6 +351,7 @@ class PawEnv:
                       self.applied_action, self.last_landing, self.step_count, self.reward_parts, self.totals,
                       self.requested, self.capacity, self.target, self.pad_speeds, self.command_used,
                       self.oscillation, self.reference, self.policy, self.assist, self.correction,
+                      self.teacher, self.minimal,
                       self.pitch_rate, self.pitch_motion, self.knee_trim,
                       self.steer_error, self.steer_filtered, self.steer,
                       self.mean_velocity, self.mean_cross_track, self.gait_hz, self.stride_scale,
@@ -490,6 +499,9 @@ class PawEnv:
             (torch.atan2(self.route_heading[:, 1], self.route_heading[:, 0]).abs() * walking).nan_to_num().sum(),
             excess_speed.nan_to_num().sum(), (excess_speed > c["overspeed_free_m_s"]).sum(),
             (self.correction * walking).sum(),
+            self.minimal.sum(), (v[:, 0] * self.minimal).nan_to_num().sum(),
+            (stepped & self.minimal).sum(), (forward * self.minimal).sum(),
+            (self.assist * self.minimal).sum(),
         ))
         return fall, invalid
 
@@ -499,8 +511,10 @@ class PawEnv:
         cfg = self.cfg["residual"]
         self.policy = raw.tanh()
         walking = self.command[:, 0] > 0
+        self.minimal = walking & self.minimal_worlds
         if not cfg["enabled"] or self.stage == "Stand" or self.assistance == 0:
             self.reference.zero_()
+            self.teacher.zero_()
             self.assist.zero_()
             self.correction.fill_(1)
             self.gait_hz.zero_()
@@ -527,12 +541,16 @@ class PawEnv:
         nominal[:, 1] += self.knee_trim
         self.reference[:, :2] -= (self.reference[:, :2] - nominal) * self.steer[:, None]
         self.reference[:, 3:5] += (self.reference[:, 3:5] - nominal) * self.steer[:, None]
-        self.assist = walking.float() * self.assistance
+        # This is the independent command to learn, before sampling noise,
+        # assistance scaling, action delay or a possible episode reset.
+        self.teacher = self.reference.clamp(-1, 1)
+        self.assist = torch.where(self.minimal, min(self.assistance, cfg.get("minimal_weight", 0.)),
+                                  walking.float() * self.assistance)
         # Fade the entire reference, including steering and gyro trim. Restore
         # the policy's full range continuously as the reference disappears.
         excess = (self.command[:, 0] - cfg["speed_m_s"]).relu()
         scale = (cfg["correction_scale"] + cfg["speed_gain"] * excess).clamp(max=1)
-        self.correction = torch.where(walking, (1 - self.assistance) + self.assistance * scale, 1.)
+        self.correction = (1 - self.assist) + self.assist * scale
         return (self.reference * self.assist[:, None] + self.policy * self.correction[:, None]).clamp(-1, 1)
 
     def step(self, raw):

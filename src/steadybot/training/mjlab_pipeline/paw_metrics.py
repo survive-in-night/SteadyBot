@@ -107,10 +107,25 @@ def _summary(r):
             f"Pad slip {_fmt(r, 'walk_slip_m_s')} m/s · lifted pads count as zero",
         ])
     if _number(r, "walk_assist") is not None:
-        scales = f"Walk residual PPO · {_fmt(r, 'walk_assist', '.1%')} of reference"
+        scales = f"Walk residual PPO · actual mean {_fmt(r, 'walk_assist', '.1%')} of reference"
         if _number(r, "walk_correction") is not None:
             scales += f" · policy scale {_fmt(r, 'walk_correction', '.1%')}"
         summary.append(scales)
+    minimal = _number(r, "walk_minimal_fraction")
+    if _number(r, "walk_fraction") and minimal is not None:
+        summary.append(f"**Minimal assistance** · {minimal:.1%} of Walk samples")
+        for group, fraction in (("minimal", minimal), ("regular", 1 - minimal)):
+            if fraction <= 0:
+                continue
+            prefix = f"walk_{group}_"
+            summary.append(
+                f"**{group.title()}** · actual assistance {_fmt(r, prefix + 'assist', '.1%')}  \n"
+                f"Forward {_fmt(r, prefix + 'forward_m_s', '.3f')} / "
+                f"requested {_fmt(r, prefix + 'command_m_s', '.3f')} m/s · "
+                f"{_fmt(r, prefix + 'steps_s', '.2f')} steps/s"
+            )
+        if _number(r, "next_assistance") is not None:
+            summary.append(f"Regular assistance scheduled for next update · {_fmt(r, 'next_assistance', '.1%')}")
     if _number(r, "walk_overspeed_m_s") is not None:
         summary.append(f"Mean positive speed excess {_fmt(r, 'walk_overspeed_m_s')} m/s · "
                        f"{_fmt(r, 'walk_overspeed_fraction', '.1%')} of Walk steps above tolerance")
@@ -129,17 +144,26 @@ def _optimization(r, cfg):
     if steps is not None and batches and epochs:
         detail = (f"**{steps // batches}/{epochs} full epochs** · "
                   f"{steps:,}/{batches * epochs:,} minibatches")
-    return "\n\n".join([
+    lines = [
         f"Update {r['iteration']:,} · {detail}",
         f"LR {_fmt(r, 'lr', '.3e')} · KL {_fmt(r, 'policy_kl', '.6f')} · "
         f"clipped {_fmt(r, 'policy_clip_fraction', '.1%')}",
         f"PPO surrogate {_fmt(r, 'surrogate', '+.6f')} · value loss {_fmt(r, 'value', '.6f')}",
         f"Velocity loss {_fmt(r, 'velocity_loss', '.6f')} · RMSE {_fmt(r, 'velocity_rmse')} m/s",
+    ]
+    if _number(r, "imitation_loss") is not None:
+        lines.extend([
+            f"**Weighted imitation loss** {_fmt(r, 'imitation_loss', '.6f')}",
+            f"Raw imitation MSE · hip {_fmt(r, 'hip_imitation', '.6f')} · "
+            f"knee {_fmt(r, 'knee_imitation', '.6f')} · roll {_fmt(r, 'roll_imitation', '.6f')}",
+        ])
+    lines.extend([
         f"{_fmt(r, 'steps_per_second', ',.0f')} steps/s · {_fmt(r, 'seconds', '.2f')} s/update "
         f"· {_fmt(r, 'rollout_seconds', '.2f')} s rollout",
         f"Torch peak reserved {_fmt(r, 'gpu_peak_mb', ',.0f')} MiB "
         f"· excluded transitions {_fmt(r, 'excluded_transitions', ',')}",
     ])
+    return "\n\n".join(lines)
 
 
 class MetricsPanel:
@@ -204,9 +228,14 @@ class MetricsPanel:
             self._chart("Mean reward per step", {"mean_reward": "Reward"})
             self._chart("Walk · alternating steps/s", {"walk_steps_s": "Cadence"})
             self._chart("Walk · control weights", {"walk_assist": "Reference", "walk_correction": "Policy scale"})
+            self._chart("Walk · actual assistance", {"walk_minimal_assist": "Minimal", "walk_regular_assist": "Regular"})
+            self._chart("Walk · forward speed · m/s", {
+                "walk_minimal_forward_m_s": "Minimal", "walk_regular_forward_m_s": "Regular",
+            })
             self._chart("Walk · rocking RMS · rad/s", {"walk_rock_rad_s": "Roll and pitch"})
             self._chart("Walk · mean positive speed excess · m/s", {"walk_overspeed_m_s": "Overspeed"})
         with self.ppo:
             self._chart("Policy KL", {"policy_kl": "KL"})
             self._chart("PPO surrogate loss", {"surrogate": "Loss"})
+            self._chart("Weighted imitation loss", {"imitation_loss": "Loss"})
             self._chart("Velocity loss", {"velocity_loss": "Loss"})

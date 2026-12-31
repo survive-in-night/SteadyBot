@@ -1,5 +1,7 @@
 """Reset-aware PPO for the single-IMU paw and wheel policies."""
 
+import math
+
 import torch
 from rsl_rl.models import MLPModel
 from rsl_rl.storage import RolloutStorage
@@ -8,6 +10,49 @@ from .ppo_returns import SteadyBotPPO
 from .precision import configure_precision
 from .universal_model import BodyIMUUniversal
 from .velocity import DEFAULTS, Rollout
+
+
+class WalkImitation:
+    """Supervise the standalone policy on its own trajectories, never the mixed action."""
+
+    metric_names = ("imitation_loss", "hip_imitation", "knee_imitation", "roll_imitation")
+
+    def __init__(self, env, steps, cfg):
+        self.env = env
+        self.coefficient = cfg["coefficient"]
+        self.multiplier = cfg["minimal_multiplier"]
+        if not (0 <= self.coefficient < math.inf and 0 < self.multiplier < math.inf):
+            raise ValueError("Invalid Walk imitation weights")
+        self.targets = torch.zeros(steps, env.num_envs, 7, device=env.device)
+
+    def before_step(self, t, obs):
+        # compose() generates the teacher for this exact step during env.step().
+        pass
+
+    @torch.no_grad()
+    def after_step(self, t, dones, valid):
+        env = self.env
+        # Terminal observations already belong to a new episode. Exclude both
+        # those rows and invalid transitions, even if a teacher value was NaN.
+        use = valid.reshape(-1) & ~dones.reshape(-1).bool() & (env.command_used[:, 0] > 0)
+        use = use & torch.isfinite(env.teacher).all(dim=1)
+        self.targets[t, :, :6].copy_(torch.where(use[:, None], env.teacher, 0.))
+        # Save changing weights with the rollout so captured replay graphs
+        # see the fade too. A small-assist world still learns the full gait.
+        weight = env.assistance if env.cfg["residual"]["enabled"] else 0.
+        self.targets[t, :, 6].copy_(torch.where(env.minimal, self.multiplier, 1.) * weight * use)
+
+    def policy_loss(self, mean, demo):
+        # Both operands use normalized actuator coordinates. PPO still uses
+        # the log probability of the original unsquashed Gaussian sample.
+        target = demo.detach().reshape(-1, 7)
+        mse = (mean.float().reshape(-1, 6).tanh() - target[:, :6]).square().view(-1, 2, 3).mean(1)
+        weight = target[:, 6]
+        active = (weight > 0).float()
+        count = active.sum().clamp_min(1.)
+        loss = self.coefficient * (mse.mean(1) * weight).sum() / count
+        per_joint = (mse * active[:, None]).sum(0) / count
+        return torch.cat((loss[None], per_joint))
 
 
 class _BodyVelocity(Rollout):
@@ -70,4 +115,7 @@ def make_ppo(env, obs, cfg):
     algo.replay_initial_context = True
     algo.enable_world_replay(capture=True)
     algo.velocity = _BodyVelocity(algo, env, velocity)
+    imitation = cfg.get("residual", {}).get("imitation")
+    if outputs == 6 and imitation:
+        algo.imitation = WalkImitation(env, cfg["steps"], imitation)
     return algo
