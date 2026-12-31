@@ -36,6 +36,14 @@ def test_course_and_cross_track_terms_only_change_motion():
     np.testing.assert_allclose(values[:, :, :-1].sum(-1), values[:, :, -1])
 
 
+def test_overspeed_charges_motion_and_rocking_charges_balance():
+    frame = _frame()
+    frame["reward_names"] = np.array(["Velocity", "Body rocking", "Upright", "Overspeed"])
+    values = _values(frame)
+    np.testing.assert_allclose(values[0, 0], [.5, .05, 0., .55])
+    np.testing.assert_allclose(values[:, :, :-1].sum(-1), values[:, :, -1])
+
+
 def test_switch_robot_on_same_frame_without_mixing_or_recounting_samples():
     panel, frame = _panel(), _frame()
     panel.update(frame, 0)

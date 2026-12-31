@@ -110,6 +110,27 @@ def test_walk_course_uses_world_speed_and_the_selected_robots_gait():
     assert "Along +X" not in movement(frame, 2)
 
 
+def test_walk_shows_selected_filtered_speed_actual_step_costs_and_weights():
+    frame = _frame()
+    frame.update(
+        qpos=np.zeros((3, 7)), velocity=np.array([[.15, 0.], [0., 0.], [.08, .03]]),
+        tracked_speed=np.array([.14, 0., .124]), route=np.tile([1., 0.], (3, 1)),
+        cross_track=np.zeros(3), mean_cross_track=np.zeros(3), contacts=np.ones((3, 6)),
+        gait_hz=np.ones(3), stride_scale=np.ones(3), roll_scale=np.ones(3),
+        angular=np.zeros((3, 3)), last_end=np.zeros((3, 3)), end_reasons=["None"],
+        step_count=np.zeros(3), assist=np.array([1., 0., .9875]), correction=np.array([.3, 1., .42]),
+        reward_names=["Overspeed", "Body rocking", "Oscillation", "Line drift", "Course", "Cross-track"],
+        terms=np.array([[0.] * 6, [0.] * 6, [-.001234, -.001998, 0., 0., 0., 0.]]),
+        reward=np.zeros(3), score=np.zeros(3),
+    )
+    text = movement(frame, 2)
+    assert "Filtered speed +0.124 m/s" in text
+    assert "Reference weight 98.75% · policy scale 42.00%" in text
+    for panel in (text, ppo_reward(frame, 2)):
+        assert "overspeed -0.001234" in panel.lower() and "body rocking -0.001998" in panel
+    assert "Overspeed" not in movement(frame, 1)
+
+
 def test_random_route_and_return_arrow_match_selected_world_and_reward():
     frame = _frame()
     frame.update(

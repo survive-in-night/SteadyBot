@@ -78,12 +78,23 @@ def test_panel_reports_completed_epochs_and_walk_metrics(tmp_path):
     assert "10 falls" in panel.summary.content
     assert "82.5%" in panel.summary.content and "1.50 alternating" in panel.summary.content
     assert "70.0% of reference" in panel.summary.content and "0.8700 rad/s" in panel.summary.content
-    assert len(panel.plots) == 6
+    assert len(panel.plots) == 7
     _append(path, dict(row, iteration=3, walk_assist=0))
     panel.update(frame)
     assert "0.0% of reference" in panel.summary.content
     for chart in panel.plots.values():
         np.testing.assert_array_equal(chart.data[0], [1, 2, 3])
+    # A resumed run can start with historical rows that predate the new metrics.
+    new = dict(row, walk_correction=.47, walk_overspeed_fraction=.125, walk_overspeed_m_s=.0143)
+    _append(path, dict(new, iteration=4), dict(new, iteration=5, walk_assist=.64))
+    panel.update({"iteration": np.array(5), "total_steps": np.array(2_500)})
+    assert "policy scale 47.0%" in panel.summary.content
+    assert "0.0143 m/s" in panel.summary.content and "12.5% of Walk steps" in panel.summary.content
+    weights = panel.plots["Walk · control weights"].data
+    np.testing.assert_array_equal(weights[0], [4, 5])
+    np.testing.assert_allclose(weights[1], [.7, .64])
+    np.testing.assert_allclose(weights[2], [.47, .47])
+    assert len(panel.plots) == 9
     path.write_bytes(b"")
     panel.update(frame)
     assert "Waiting" in panel.summary.content

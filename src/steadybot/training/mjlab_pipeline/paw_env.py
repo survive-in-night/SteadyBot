@@ -18,7 +18,7 @@ from .universal_model import pack_body_imu
 PROFILE = ROOT / "modes/universal_c/paws_training.json"
 REWARD_NAMES = ("Upright", "Height", "Velocity", "Yaw rate", "Support", "Clearance",
                 "Stand drift", "Slip", "Effort", "Action change", "Oscillation", "Body rocking",
-                "Course", "Cross-track", "Line drift", "Step", "Fall")
+                "Course", "Cross-track", "Line drift", "Overspeed", "Step", "Fall")
 END_REASONS = ("None", "Time limit", "Body contact", "Excessive tilt", "Low body", "Invalid physics")
 
 
@@ -88,6 +88,44 @@ def rocking_cost(rates, walking, cfg):
     free = torch.where(walking, cfg["walk_rock_free_rad_s"], cfg["stand_rock_free_rad_s"])
     weight = torch.where(walking, cfg["walk_rock"], cfg["rock"])
     return weight * (rates.norm(dim=1) - free).relu().square()
+
+
+def overspeed_cost(excess, cfg):
+    """Bound the extra cost of sustained forward overspeed after the free margin."""
+    relative = (excess - cfg["overspeed_free_m_s"]).relu() / cfg["overspeed_scale_m_s"]
+    return cfg["overspeed"] * (1 - torch.exp(-relative.square()))
+
+
+def scheduled_assist(gait, iteration):
+    """Target weight, before slowing the fade for a struggling walker."""
+    f = gait["fade"]
+    start, middle, end = f["start_iteration"], f["middle_iteration"], f["end_iteration"]
+    fraction = f["middle_fraction"]
+    if not (0 <= start < middle < end and 0 < fraction < 1 and
+            0 < f["min_speed_ratio"] <= 1 and 0 < f["min_steps_s"] < math.inf and
+            0 <= f["recovery_per_update"] <= 1):
+        raise ValueError("Invalid Walk assistance schedule")
+    if iteration <= middle:
+        progress = max(0, iteration - start) / (middle - start)
+        return gait["reference_weight"] * (1 - (1 - fraction) * progress)
+    return gait["reference_weight"] * fraction * max(0, end - iteration) / (end - middle)
+
+
+def next_assist(gait, iteration, current, forward, command, steps_s):
+    """Limit each decrease to one scheduled step, including after a pause."""
+    f = gait["fade"]
+    if not gait["enabled"] or command <= 0 or iteration < f["start_iteration"]:
+        return current
+    quality = min(forward / (command * f["min_speed_ratio"]), steps_s / f["min_steps_s"])
+    if quality < .7:
+        return min(gait["reference_weight"], current + f["recovery_per_update"])
+    if quality < 1:
+        return current
+    target = scheduled_assist(gait, iteration + 1)
+    # Keep making up lost ground after the planned end, without a sudden cut.
+    i = min(iteration, f["end_iteration"] - 1)
+    drop = scheduled_assist(gait, i) - scheduled_assist(gait, i + 1)
+    return min(current, max(target, current - drop))
 
 
 def profile():
@@ -231,9 +269,12 @@ class PawEnv:
         self.mean_velocity = zeros(2)
         rewards = cfg["rewards"]
         for key in ("walk_velocity_window_s", "speed_tolerance_m_s", "lateral_tolerance_m_s",
-                    "cross_track_scale_m", "line_drift_scale_m", "line_drift_window_s"):
+                    "cross_track_scale_m", "line_drift_scale_m", "line_drift_window_s", "overspeed_scale_m_s"):
             if not math.isfinite(rewards[key]) or rewards[key] <= 0:
                 raise ValueError(f"{key} must be finite and positive")
+        for key in ("overspeed", "overspeed_free_m_s", "walk_rock", "walk_rock_free_rad_s"):
+            if not 0 <= rewards[key] < math.inf:
+                raise ValueError(f"{key} must be finite and nonnegative")
         self.velocity_alpha = 1 - math.exp(-self.step_dt / rewards["walk_velocity_window_s"])
         self.drift_alpha = 1 - math.exp(-self.step_dt / rewards["line_drift_window_s"])
         self.mean_cross_track = zeros()
@@ -264,8 +305,13 @@ class PawEnv:
         self.last_xy.copy_(self.positions[:, :, :2])
         self.last_axes.copy_(self.pad_rotations[..., :2, :])
 
-    def set_iteration(self, iteration):
+    def set_iteration(self, iteration, *, assistance=None):
         self.stage, self.speed_cap = curriculum(self.cfg["curriculum"], iteration)
+        gait = self.cfg["residual"]
+        scheduled = scheduled_assist(gait, iteration)
+        self.assistance = scheduled if assistance is None else float(assistance)
+        if not 0 <= self.assistance <= 1:
+            raise ValueError("Walk assistance must be between zero and one")
 
     def _reset(self, ids):
         self.sim.reset(ids)
@@ -381,7 +427,8 @@ class PawEnv:
         persistent = (self.mean_cross_track * self.cross_track.sign() - c["cross_track_free_m"]).relu()
         persistent = torch.minimum(persistent, deviation)
         # Keep a gradient in the reward curve even far below the requested pace.
-        # Overspeed loses tracking credit and cannot collect extra progress.
+        # Compare with the commanded pace, without counting lateral weight transfer.
+        excess_speed = (self.mean_velocity[:, 0] - forward).relu() * walking
         progress = (self.mean_velocity[:, 0] / forward.clamp(min=.1)).clamp(0, 1)
         speed_reward = torch.where(
             walking, c["walk_velocity"] * torch.exp(-walk_track) + c["progress"] * progress,
@@ -420,6 +467,7 @@ class PawEnv:
             -c["course"] * (1 - torch.exp(-c["course_sharpness"] * course)) * walking,
             -c["cross_track"] * (1 - torch.exp(-(deviation / c["cross_track_scale_m"]).square())) * walking,
             -c["line_drift"] * (1 - torch.exp(-(persistent / c["line_drift_scale_m"]).square())) * walking,
+            -overspeed_cost(excess_speed, c),
         ), 1) * self.step_dt
         self.reward_parts[:, :-2] = parts
         self.reward_parts[:, -2] = c["step"] * stepped * progress
@@ -440,6 +488,8 @@ class PawEnv:
             self.assist.sum(), (self.qvel[:, 3:5].square().sum(1) * walking).nan_to_num().sum(),
             (self.cross_track.abs() * walking).nan_to_num().sum(),
             (torch.atan2(self.route_heading[:, 1], self.route_heading[:, 0]).abs() * walking).nan_to_num().sum(),
+            excess_speed.nan_to_num().sum(), (excess_speed > c["overspeed_free_m_s"]).sum(),
+            (self.correction * walking).sum(),
         ))
         return fall, invalid
 
@@ -449,7 +499,7 @@ class PawEnv:
         cfg = self.cfg["residual"]
         self.policy = raw.tanh()
         walking = self.command[:, 0] > 0
-        if not cfg["enabled"] or self.stage == "Stand":
+        if not cfg["enabled"] or self.stage == "Stand" or self.assistance == 0:
             self.reference.zero_()
             self.assist.zero_()
             self.correction.fill_(1)
@@ -477,11 +527,12 @@ class PawEnv:
         nominal[:, 1] += self.knee_trim
         self.reference[:, :2] -= (self.reference[:, :2] - nominal) * self.steer[:, None]
         self.reference[:, 3:5] += (self.reference[:, 3:5] - nominal) * self.steer[:, None]
-        self.assist = walking.float() * cfg["reference_weight"]
-        # More authority as the requested speed exceeds the nominal gait.
+        self.assist = walking.float() * self.assistance
+        # Fade the entire reference, including steering and gyro trim. Restore
+        # the policy's full range continuously as the reference disappears.
         excess = (self.command[:, 0] - cfg["speed_m_s"]).relu()
         scale = (cfg["correction_scale"] + cfg["speed_gain"] * excess).clamp(max=1)
-        self.correction = torch.where(walking, scale, 1.)
+        self.correction = torch.where(walking, (1 - self.assistance) + self.assistance * scale, 1.)
         return (self.reference * self.assist[:, None] + self.policy * self.correction[:, None]).clamp(-1, 1)
 
     def step(self, raw):

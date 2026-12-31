@@ -38,6 +38,11 @@
     "phase_rad": 1.775565,
     "rise_s": 0.35,
     "reference_weight": 1.0,
+    "fade": {
+      "start_iteration": 1525, "middle_iteration": 2025, "end_iteration": 9000,
+      "middle_fraction": 0.80, "min_speed_ratio": 0.55, "min_steps_s": 2.0,
+      "recovery_per_update": 0.001
+    },
     "correction_scale": 0.30,
     "speed_m_s": 0.105,
     "speed_gain": 0.65,
@@ -66,7 +71,8 @@
     "upright": 1.6, "height": 0.6, "velocity": 2.4, "yaw_rate": 0.25,
     "support": 0.4, "swing_clearance": 0.6, "step": 0.10, "slip": 0.4,
     "drift": 0.65, "effort": 0.035, "action_change": 0.05, "oscillation": 0.015,
-    "rock": 0.12, "walk_rock": 0.28, "walk_rock_free_rad_s": 0.55, "stand_rock_free_rad_s": 0.18,
+    "rock": 0.12, "walk_rock": 0.56, "walk_rock_free_rad_s": 0.55, "stand_rock_free_rad_s": 0.18,
+    "overspeed": 1.6, "overspeed_free_m_s": 0.01, "overspeed_scale_m_s": 0.06,
     "walk_velocity_window_s": 0.25, "walk_velocity": 3.6, "progress": 0.9,
     "speed_tolerance_m_s": 0.065, "speed_tolerance_ratio": 0.22,
     "lateral_tolerance_m_s": 0.14,

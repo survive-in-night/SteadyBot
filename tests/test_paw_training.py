@@ -4,7 +4,8 @@ import torch
 
 from steadybot.training.mjlab_pipeline.paw_env import (
     END_REASONS, REWARD_NAMES, PawEnv, course_command, course_direction, curriculum, gait_parameters,
-    pad_geometry, pad_slip, profile, rocking_cost, route_coordinates, world_coordinates,
+    next_assist, overspeed_cost, pad_geometry, pad_slip, profile, rocking_cost, route_coordinates,
+    scheduled_assist, world_coordinates,
 )
 
 
@@ -150,6 +151,71 @@ def test_adaptive_gait_is_bounded_and_integrates_phase_per_world():
     assert env.phase[0].item() == pytest.approx(cfg["phase_rad"])
     assert env.gait_hz[0] == env.stride_scale[0] == env.roll_scale[0] == 0
     torch.testing.assert_close(env.phase[1], right)
+
+
+def test_fading_reference_yields_full_policy_authority_without_changing_samples():
+    env = _environment()
+    gait = env.cfg["residual"]
+    env.command[1, 0] = .2
+    env.age.fill_(40)
+    sample = torch.full((2, 6), .25)
+    original = sample.clone()
+    env.set_iteration(1525)
+    env.compose(sample)
+    base = env.correction[1].item()
+    env.set_iteration(2025)
+    sent = env.compose(sample)
+    assert env.assist.tolist() == pytest.approx([0., .8])
+    assert env.correction.tolist() == pytest.approx([1., .2 + .8 * base])
+    torch.testing.assert_close(sent[0], sample[0].tanh())
+    torch.testing.assert_close(sent[1], (.8 * env.reference[1] + (.2 + .8 * base) * sample[1].tanh()).clamp(-1, 1))
+    env.set_iteration(gait["fade"]["end_iteration"])
+    torch.testing.assert_close(env.compose(sample), sample.tanh())
+    assert not env.assist.any() and not env.reference.any()
+    torch.testing.assert_close(sample, original)
+
+
+def test_fade_holds_or_recovers_if_walking_stops_and_resumes_gradually():
+    gait = profile()["residual"]
+    assert [scheduled_assist(gait, i) for i in [1, 1525, 1775, 2025, 9000, 10000]] == pytest.approx(
+        [1., 1., .90, .80, 0., 0.])
+    assert next_assist(gait, 1550, .99, .18, .22, 4.) == pytest.approx(.9896)
+    assert next_assist(gait, 1550, .99, .11, .22, 4.) == .99
+    assert next_assist(gait, 1550, .99, .18, .22, 1.8) == .99
+    assert next_assist(gait, 1550, .99, 0., .22, 0.) > .99
+    assert next_assist(gait, 1550, .99, 0., 0., 0.) == .99
+    assert .999 < next_assist(gait, 2000, 1., .18, .22, 4.) < 1.
+    assert 0 < next_assist(gait, 9100, .01, .18, .22, 4.) < .01
+    env = _environment()
+    env.set_iteration(9001, assistance=.04)
+    assert env.assistance == .04
+    with pytest.raises(ValueError):
+        env.set_iteration(1551, assistance=-.01)
+
+
+def test_walk_overspeed_only_charges_filtered_positive_excess_along_course():
+    env = _environment()
+    cfg = env.cfg["rewards"]
+    free = cfg["overspeed_free_m_s"]
+    costs = overspeed_cost(torch.tensor([0., free, free + .02, free + .05, 2.]), cfg)
+    assert costs[0] == costs[1] == 0 < costs[2] < costs[3] < costs[4] <= cfg["overspeed"]
+    env.route[:] = torch.tensor([0., 1.])
+    env.qvel[:, :2] = torch.tensor([[.8, .15], [.8, .06]])
+    env.command[:, 0] = .12
+    env._state()
+    raw = torch.zeros_like(env.previous)
+    index = REWARD_NAMES.index("Overspeed")
+    env._outcome(raw)
+    assert not env.reward_parts[:, index].any()  # initial transient
+    env.mean_velocity[:] = route_coordinates(env.qvel[:, :2], env.route)
+    env._outcome(raw)
+    assert env.reward_parts[0, index] < 0 == env.reward_parts[1, index]
+    assert env.walk_stats[9].item() == pytest.approx(.03)
+    assert env.walk_stats[10] == 1
+    torch.testing.assert_close(env.reward, env.reward_parts.sum(1))
+    env.command.zero_()
+    env._outcome(raw)
+    assert not env.reward_parts[:, index].any()
 
 
 def test_xy_command_corrects_course_and_lateral_error_without_changing_speed_or_z():

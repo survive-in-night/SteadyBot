@@ -46,7 +46,11 @@ The Walk controller generates a periodic reference from the first two harmonics 
 
 The controller integrates the measured body pitch rate with a 1.42 s decay time and a ±0.25 rad limit. During Walk it multiplies this estimate by 0.45 and adds the result to both normalized knee references. This uses the same noisy gyro sample as the actor. The gait and pitch settings are under `residual` in the training profile.
 
-The actuator command is `clip(reference_weight × gait + correction_scale × tanh(policy), −1, 1)`. The reference weight is 1. The correction scale starts at 0.30 and increases by 0.65 per m/s above 0.105 m/s, up to 1. The reference remains part of the controller during Walk. Stand sends the policy command directly. PPO uses the original policy sample and its log probability. The motor delay, previous-command sensor and reward use the combined command.
+The actuator command is `clip(a × gait + (1 − a + a × s) × tanh(policy), −1, 1)`. The reference weight is `a`. The initial correction scale `s` starts at 0.30 and increases by 0.65 per m/s above 0.105 m/s, up to 1. As the reference fades, the policy gains the full command range. At zero assistance and during Stand, the controller sends the policy command directly. PPO uses the original policy sample and its log probability. The motor delay, previous-command sensor and reward use the combined command.
+
+The `residual.fade` schedule targets 100% reference weight through iteration 1,525, 80% at 2,025 and 0% at 9,000. It interpolates linearly between milestones. The gait, steering and gyro trim fade together. At each update, the trainer checks forward speed against 55% of the requested pace and alternating landings against 2 per second, averaged over Walk samples. Missing either threshold pauses the fade. Below 70% of either threshold the trainer restores 0.1 percentage point per update, capped at the original weight. After a pause the trainer reduces the weight one scheduled step at a time. Full independence can therefore come later than iteration 9,000.
+
+Checkpoints store both the weight used during the rollout and the weight for the next update. `evaluate_paw_walk.py` reproduces the saved weight, including the fixed reference in older checkpoints. Use `--assistance 0` for policy-only evaluation or `--assistance 1` for the full reference. Always compare forward travel as well as survival. A policy can stay upright without taking a step.
 
 Each Walk episode starts at the origin facing along a straight line sampled uniformly over 360°. The line stays fixed until reset. Set `curriculum.random_course` to false for the original +X course. The simulated navigation controller uses the current heading and signed perpendicular offset to steer back toward the line. It rotates the request into the body frame and preserves its speed. Deployment requires an external course estimate or an equivalent body-frame command. The actor interface stays at 30 inputs.
 
@@ -59,7 +63,9 @@ Viser shows the original course in gold, the current steering command in green a
 Two penalties address different types of oscillation.
 
 - Command oscillation uses the squared second difference of the six combined commands at 50 Hz. It starts on the third sample of each episode.
-- Body rocking uses the squared excess of the roll and pitch rate magnitude above 0.55 rad/s during Walk or 0.18 rad/s during Stand. Yaw has a separate reward.
+- Body rocking uses the squared excess of the roll and pitch rate magnitude above 0.55 rad/s during Walk or 0.18 rad/s during Stand. The weight is 0.56 during Walk and 0.12 during Stand. Yaw has a separate reward.
+
+Walk also penalizes forward speed above the request plus 0.01 m/s. The `Overspeed` term uses the same 0.25 s filtered speed along the original line as velocity tracking. For excess `e` beyond the margin, the cost per second is `1.6 × (1 − exp(−(e / 0.06)²))`. The reward multiplies both costs by the control interval. Viser displays the signed filtered speed and both costs per step. The training summary reports mean positive excess before the margin and the fraction of Walk steps above the margin.
 
 To compare policy alone, reference alone and combined control on the same 128 initial states, supply a Walk checkpoint and run `python scripts/evaluate_paw_gait.py <checkpoint>`. The comparison uses the current JSON files and deterministic actions. Survival, displacement and step rate measure different outcomes. A stationary robot can survive the entire episode.
 

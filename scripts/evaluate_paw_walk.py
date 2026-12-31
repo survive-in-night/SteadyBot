@@ -109,7 +109,7 @@ def summarize(data, previous=None):
 
 
 def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, baseline=None, trace=None,
-             random_course=False):
+             random_course=False, assistance=None):
     torch.set_num_threads(1)
     cfg = profile()
     cfg.update(num_envs=STARTS, steps=4, minibatches=1)
@@ -127,6 +127,12 @@ def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, basel
         path = Path(directory) / "paws.json"
         path.write_text(json.dumps(model), encoding="utf-8")
         env = PawEnv(cfg, "cpu", state["iter"], paws_config=path)
+    if assistance is None:
+        # Older paw checkpoints used a fixed reference for every update.
+        assistance = state.get("assistance")
+        if assistance is None and "fade" not in state["config"]["residual"]:
+            assistance = state["config"]["residual"]["reference_weight"]
+    env.set_iteration(state["iter"], assistance=assistance)
     if env.stage != "Walk":
         raise ValueError("Choose a checkpoint from Walk")
     algo = make_ppo(env, env.observations(), cfg)
@@ -136,7 +142,8 @@ def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, basel
         np.savez(trace, **data)
     return dict(checkpoint=str(checkpoint), baseline=str(baseline) if baseline else None,
                 seed=SEED, step_seed=STEP_SEED, duration_s=STEPS / HZ, toe=model["toe"],
-                residual=cfg["residual"], random_course=random_course, results=summarize(data, previous))
+                residual=cfg["residual"], assistance=env.assistance, random_course=random_course,
+                results=summarize(data, previous))
 
 
 if __name__ == "__main__":
@@ -148,6 +155,7 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, help="Verify starts and compare against an earlier NPZ trace")
     parser.add_argument("--trace", type=Path, help="Save an NPZ trace for future comparisons")
     parser.add_argument("--random-course", action="store_true", help="Rotate each start and measure along its route")
+    parser.add_argument("--assistance", type=float, help="Override the saved reference weight (0 to 1)")
     parser.add_argument("--output", type=Path, help="Write the JSON summary")
     args = vars(parser.parse_args())
     output = args.pop("output")

@@ -76,6 +76,10 @@ def evaluate(path, device, starts):
     previous = first_imu = None
     results = []
     for mode in ("policy", "gait", "residual"):
+        weight = state.get("assistance")
+        if weight is None:
+            weight = state["config"]["residual"]["reference_weight"]
+        env.set_iteration(state["iter"], assistance=weight if mode == "residual" else 1.)
         initial, row = trial(env, algo.actor, mode, cfg["seed"], first_imu)
         first_imu = initial[:, -30:-24]
         if previous is not None:

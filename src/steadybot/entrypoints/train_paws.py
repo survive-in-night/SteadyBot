@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from steadybot.training.mjlab_pipeline.hardware import ROBOT, ROOT
-from steadybot.training.mjlab_pipeline.paw_env import END_REASONS, REWARD_NAMES, PawEnv, profile
+from steadybot.training.mjlab_pipeline.paw_env import END_REASONS, REWARD_NAMES, PawEnv, next_assist, profile
 from steadybot.training.mjlab_pipeline.paw_model import PAW_CONFIG
 from steadybot.training.mjlab_pipeline.paw_ppo import make_ppo
 
@@ -76,7 +76,8 @@ class Live:
                           reference=env.reference, policy=env.policy, assist=env.assist, correction=env.correction,
                           gait_hz=env.gait_hz, stride_scale=env.stride_scale, roll_scale=env.roll_scale,
                           knee_trim=env.knee_trim, steer=env.steer, route=env.route, guide=env.guide,
-                          cross_track=env.cross_track, mean_cross_track=env.mean_cross_track)
+                          cross_track=env.cross_track, mean_cross_track=env.mean_cross_track,
+                          tracked_speed=env.mean_velocity[:, 0])
             payload = {k: v[ids].cpu().numpy() for k, v in fields.items()}
             payload["age"] = payload["age"] * env.step_dt
             tmp = self.path / "frame.tmp.npz"
@@ -95,9 +96,10 @@ class Live:
             self.proc.terminate()
 
 
-def checkpoint(path, algo, iteration, cfg):
+def checkpoint(path, algo, iteration, cfg, *, assistance=None, next_assistance=None):
     tmp = path / "checkpoint.tmp"
-    torch.save({**algo.save(), "iter": iteration, "profile": "spring-paws", "config": cfg}, tmp)
+    torch.save({**algo.save(), "iter": iteration, "profile": "spring-paws", "config": cfg,
+                "assistance": assistance, "next_assistance": next_assistance}, tmp)
     tmp.replace(path / f"model_{iteration}.pt")
 
 
@@ -125,6 +127,7 @@ def train(cfg, path, device, port, resume=None):
                   resume=str(resume) if resume else None, device=device, port=port)
     (path / "training.json").write_text(json.dumps(params, indent=2), encoding="utf-8")
     env = PawEnv(cfg, device, first)
+    assistance = saved.get("next_assistance") if saved else None
     mujoco.mj_saveModel(env.model, str(path / "model.mjb"), None)
     obs = env.observations()
     algo = make_ppo(env, obs, cfg)
@@ -139,14 +142,14 @@ def train(cfg, path, device, port, resume=None):
     try:
         for iteration in range(first, cfg["iterations"] + 1):
             start = time.monotonic()
-            env.set_iteration(iteration)
+            env.set_iteration(iteration, assistance=assistance)
             progress = (iteration - 1) / max(1, cfg["iterations"] - 1)
             lr = cfg["lr_end"] + (cfg["lr"] - cfg["lr_end"]) * .5 * (1 + math.cos(math.pi * progress))
             algo.learning_rate = lr
             for group in algo.optimizer.param_groups:
                 group["lr"] = lr
             stats = torch.zeros(7, device=device)
-            walk = torch.zeros(9, device=device)
+            walk = torch.zeros(12, device=device)
             with torch.inference_mode():
                 for step in range(cfg["steps"]):
                     if step:
@@ -161,7 +164,8 @@ def train(cfg, path, device, port, resume=None):
                 algo.compute_returns(obs)
                 live.publish(env, obs, iteration, total, total - initial, "optimizer")
             reward_sum, episodes, timeouts, supported, forward, command, height = stats.tolist()
-            walks, vx, single, steps, slip, assistance, rock, drift, heading = walk.tolist()
+            (walks, vx, single, steps, slip, assistance, rock, drift, heading,
+             overspeed, over_count, correction) = walk.tolist()
             divisor = max(1, walks)
             rollout_seconds = time.monotonic() - start
             metrics = algo.update()
@@ -175,15 +179,20 @@ def train(cfg, path, device, port, resume=None):
                        walk_forward_m_s=vx / divisor, walk_single_support=single / divisor,
                        walk_steps_s=steps / (divisor * env.step_dt), walk_slip_m_s=slip / divisor,
                        walk_assist=assistance / divisor, walk_rock_rad_s=math.sqrt(rock / divisor),
+                       walk_overspeed_m_s=overspeed / divisor, walk_overspeed_fraction=over_count / divisor,
+                       walk_correction=correction / divisor,
                        walk_abs_y_m=drift / divisor, walk_abs_yaw_deg=math.degrees(heading / divisor),
                        gpu_peak_mb=torch.cuda.max_memory_reserved(device) / 2**20 if device != "cpu" else 0,
                        **metrics)
+            assistance = next_assist(cfg["residual"], iteration, env.assistance, row["walk_forward_m_s"],
+                                     row["walk_command_m_s"], row["walk_steps_s"])
+            row["next_assistance"] = assistance
             line = json.dumps(row, allow_nan=False)
             with (path / "metrics.jsonl").open("a", encoding="utf-8") as log:
                 log.write(line + "\n")
             print(line, flush=True)
             if iteration in (first, cfg["iterations"]) or iteration % cfg["save_interval"] == 0:
-                checkpoint(path, algo, iteration, cfg)
+                checkpoint(path, algo, iteration, cfg, assistance=env.assistance, next_assistance=assistance)
     finally:
         live.close()
 

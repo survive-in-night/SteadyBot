@@ -87,10 +87,11 @@ class WorldSelection:
 
 def ppo_reward(frame, index):
     parts = dict(zip(frame["reward_names"], frame["terms"][index], strict=True))
+    overspeed = f" · overspeed {parts['Overspeed']:+.6f}" if "Overspeed" in parts else ""
     return (
         f"**PPO reward {frame['reward'][index]:+.5f}** this step · "
         f"episode {frame['score'][index]:+.3f}  \n"
-        f"Action Δ² {parts['Oscillation']:+.6f} · body rocking {parts['Body rocking']:+.6f}"
+        f"Action Δ² {parts['Oscillation']:+.6f} · body rocking {parts['Body rocking']:+.6f}{overspeed}"
     )
 
 
@@ -131,8 +132,15 @@ def walk_course(frame, i):
         speed = np.cos(error) * forward - np.sin(error) * lateral
         error = np.degrees(np.arctan2(np.sin(error), np.cos(error)))
         parts = dict(zip(frame["reward_names"], frame["terms"][i], strict=True))
+        tracking = ""
+        if "tracked_speed" in frame and "Overspeed" in parts:
+            tracking = (
+                f"Filtered speed {frame['tracked_speed'][i]:+.3f} m/s  \n"
+                f"Overspeed {parts['Overspeed']:+.6f} · body rocking {parts['Body rocking']:+.6f} per step  \n"
+            )
         return (
             f"Along course **{speed:+.3f} m/s** · target {frame['command'][i, 0]:.3f} m/s  \n"
+            f"{tracking}"
             f"Course {np.degrees(bearing):+.1f}° · heading error {error:+.1f}°  \n"
             f"**Offset {frame['cross_track'][i] * 100:+.1f} cm** · "
             f"filtered {frame['mean_cross_track'][i] * 100:+.1f} cm  \n"
@@ -146,6 +154,13 @@ def walk_course(frame, i):
         f"Heading {np.degrees(yaw):+.1f}° · cross-track Y {qpos[1] * 100:+.1f} cm  \n"
         "Gold course · blue trail\n\n"
     )
+
+
+def control_weights(frame, i):
+    scales = f"Reference weight {frame['assist'][i]:.2%}"
+    if "correction" in frame:
+        scales += f" · policy scale {frame['correction'][i]:.2%}"
+    return scales
 
 
 def movement(frame, i):
@@ -170,8 +185,8 @@ def movement(frame, i):
         f"**{task}** · {end}\n\n"
         f"{course}{gait}"
         f"Body forward {vx:+.3f} · lateral {vy:+.3f} m/s\n\n"
-        f"Support **{support}** · {frame['step_count'][i]} alternating steps · "
-        f"reference {frame['assist'][i]:.0%}\n\n"
+        f"Support **{support}** · {frame['step_count'][i]} alternating steps  \n"
+        f"{control_weights(frame, i)}\n\n"
         f"Roll {roll:+.1f} · pitch {pitch:+.1f} · yaw {yaw:+.1f} °/s"
     )
 
@@ -390,8 +405,7 @@ class PawViewer:
                   "| Motor | Goal ° | Request | Limit | Actual |", "|---|---:|---:|---:|---:|"]
         gait = frame["reference"][index] * frame["assist"][index]
         residual = [ppo_reward(frame, index) + "\n",
-                    f"Reference weight {frame['assist'][index]:.0%} · policy scale "
-                    f"{frame['correction'][index]:.0%}. Correction is the policy contribution "
+                    f"{control_weights(frame, index)}. Correction is the policy contribution "
                     "after scaling and clipping. Δ² is the second difference of the combined command.\n",
                     "| Motor | Gait | Policy | Correction | Sent | Δ² |", "|---|---:|---:|---:|---:|---:|"]
         if "knee_trim" in frame:

@@ -107,7 +107,13 @@ def _summary(r):
             f"Pad slip {_fmt(r, 'walk_slip_m_s')} m/s · lifted pads count as zero",
         ])
     if _number(r, "walk_assist") is not None:
-        summary.append(f"Walk residual PPO · {_fmt(r, 'walk_assist', '.1%')} of reference")
+        scales = f"Walk residual PPO · {_fmt(r, 'walk_assist', '.1%')} of reference"
+        if _number(r, "walk_correction") is not None:
+            scales += f" · policy scale {_fmt(r, 'walk_correction', '.1%')}"
+        summary.append(scales)
+    if _number(r, "walk_overspeed_m_s") is not None:
+        summary.append(f"Mean positive speed excess {_fmt(r, 'walk_overspeed_m_s')} m/s · "
+                       f"{_fmt(r, 'walk_overspeed_fraction', '.1%')} of Walk steps above tolerance")
     if _number(r, "walk_rock_rad_s") is not None:
         summary.append(f"Walk roll / pitch rate RMS · {_fmt(r, 'walk_rock_rad_s')} rad/s")
     if _number(r, "walk_abs_y_m") is not None:
@@ -197,6 +203,9 @@ class MetricsPanel:
             self._chart("Forward speed · all worlds · m/s", {"forward_m_s": "Actual", "command_m_s": "Target"})
             self._chart("Mean reward per step", {"mean_reward": "Reward"})
             self._chart("Walk · alternating steps/s", {"walk_steps_s": "Cadence"})
+            self._chart("Walk · control weights", {"walk_assist": "Reference", "walk_correction": "Policy scale"})
+            self._chart("Walk · rocking RMS · rad/s", {"walk_rock_rad_s": "Roll and pitch"})
+            self._chart("Walk · mean positive speed excess · m/s", {"walk_overspeed_m_s": "Overspeed"})
         with self.ppo:
             self._chart("Policy KL", {"policy_kl": "KL"})
             self._chart("PPO surrogate loss", {"surrogate": "Loss"})
