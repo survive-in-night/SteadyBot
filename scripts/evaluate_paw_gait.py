@@ -63,6 +63,7 @@ def evaluate(path, device, starts):
     cfg = profile()
     cfg.update(num_envs=starts, steps=4, minibatches=1)
     cfg["curriculum"]["stand_fraction"] = 0.
+    cfg["curriculum"]["random_course"] = False  # match historical +X starts
     state = torch.load(path, map_location="cpu", weights_only=False)
     if state.get("profile") != "spring-paws":
         raise ValueError("A spring-paws checkpoint is required")

@@ -6,7 +6,7 @@ import numpy as np
 
 _GROUPS = {
     "Balance": ("Upright", "Height", "Yaw rate", "Support", "Stand drift", "Body rocking", "Fall"),
-    "Motion": ("Velocity", "Clearance", "Slip", "Step", "Course", "Cross-track"),
+    "Motion": ("Velocity", "Clearance", "Slip", "Step", "Course", "Cross-track", "Line drift"),
     "Motors": ("Effort", "Action change", "Oscillation"),
 }
 _LABELS = (*_GROUPS, "Total")

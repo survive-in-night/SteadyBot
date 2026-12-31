@@ -75,7 +75,8 @@ class Live:
                           oscillation=env.oscillation, terms=env.reward_parts, totals=env.totals,
                           reference=env.reference, policy=env.policy, assist=env.assist, correction=env.correction,
                           gait_hz=env.gait_hz, stride_scale=env.stride_scale, roll_scale=env.roll_scale,
-                          knee_trim=env.knee_trim, steer=env.steer)
+                          knee_trim=env.knee_trim, steer=env.steer, route=env.route, guide=env.guide,
+                          cross_track=env.cross_track, mean_cross_track=env.mean_cross_track)
             payload = {k: v[ids].cpu().numpy() for k, v in fields.items()}
             payload["age"] = payload["age"] * env.step_dt
             tmp = self.path / "frame.tmp.npz"

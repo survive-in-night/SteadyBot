@@ -111,8 +111,8 @@ def _summary(r):
     if _number(r, "walk_rock_rad_s") is not None:
         summary.append(f"Walk roll / pitch rate RMS · {_fmt(r, 'walk_rock_rad_s')} rad/s")
     if _number(r, "walk_abs_y_m") is not None:
-        summary.append(f"Walk mean |Y| {_fmt(r, 'walk_abs_y_m')} m · "
-                       f"mean |yaw| {_fmt(r, 'walk_abs_yaw_deg', '.2f')}°")
+        summary.append(f"Mean absolute offset {_fmt(r, 'walk_abs_y_m')} m · "
+                       f"heading error {_fmt(r, 'walk_abs_yaw_deg', '.2f')}°")
     return "\n\n".join(summary)
 
 

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 
-from steadybot.training.mjlab_pipeline.paw_env import PawEnv, profile
+from steadybot.training.mjlab_pipeline.paw_env import PawEnv, profile, route_coordinates
 from steadybot.training.mjlab_pipeline.paw_model import PAW_CONFIG
 from steadybot.training.mjlab_pipeline.paw_ppo import make_ppo
 
@@ -64,10 +64,12 @@ def trial(env, actor, baseline=None):
         actor.reset(done)
         rotation = env.R
         data["fall"][t] = done.numpy()
-        data["vx"][t] = env.qvel[:, 0].numpy()
-        data["x"][t] = env.qpos[:, 0].numpy()
-        data["y"][t] = env.qpos[:, 1].numpy()
-        data["yaw"][t] = torch.rad2deg(torch.atan2(rotation[:, 1, 0], rotation[:, 0, 0])).numpy()
+        # Report route-relative axes even for randomized headings.
+        xy = route_coordinates(env.qpos[:, :2], env.route)
+        data["vx"][t] = (env.qvel[:, :2] * env.route).sum(1).numpy()
+        data["x"][t] = xy[:, 0].numpy()
+        data["y"][t] = xy[:, 1].numpy()
+        data["yaw"][t] = torch.rad2deg(torch.atan2(env.route_heading[:, 1], env.route_heading[:, 0])).numpy()
         data["tilt"][t] = torch.rad2deg(torch.acos(rotation[:, 2, 2].clamp(-1, 1))).numpy()
         data["rocking"][t] = torch.linalg.norm(env.qvel[:, 3:5], dim=1).numpy()
     return dict(initial=initial, **data), previous
@@ -106,11 +108,13 @@ def summarize(data, previous=None):
     return rows
 
 
-def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, baseline=None, trace=None):
+def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, baseline=None, trace=None,
+             random_course=False):
     torch.set_num_threads(1)
     cfg = profile()
     cfg.update(num_envs=STARTS, steps=4, minibatches=1)
     cfg["curriculum"]["stand_fraction"] = 0.
+    cfg["curriculum"]["random_course"] = random_course
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if state.get("profile") != "spring-paws":
         raise ValueError("A spring-paws checkpoint is required")
@@ -132,7 +136,7 @@ def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, basel
         np.savez(trace, **data)
     return dict(checkpoint=str(checkpoint), baseline=str(baseline) if baseline else None,
                 seed=SEED, step_seed=STEP_SEED, duration_s=STEPS / HZ, toe=model["toe"],
-                residual=cfg["residual"], results=summarize(data, previous))
+                residual=cfg["residual"], random_course=random_course, results=summarize(data, previous))
 
 
 if __name__ == "__main__":
@@ -143,6 +147,7 @@ if __name__ == "__main__":
     parser.add_argument("--damping", type=float, help="Toe damping in Nm s/rad")
     parser.add_argument("--baseline", type=Path, help="Verify starts and compare against an earlier NPZ trace")
     parser.add_argument("--trace", type=Path, help="Save an NPZ trace for future comparisons")
+    parser.add_argument("--random-course", action="store_true", help="Rotate each start and measure along its route")
     parser.add_argument("--output", type=Path, help="Write the JSON summary")
     args = vars(parser.parse_args())
     output = args.pop("output")

@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from steadybot.training.mjlab_pipeline.paw_viewer import PawViewer, WorldSelection, movement, ppo_reward
+from steadybot.training.mjlab_pipeline.paw_viewer import (
+    PawViewer, WorldSelection, movement, ppo_reward, walk_course, world_target,
+)
 
 
 class Gui:
@@ -106,3 +108,43 @@ def test_walk_course_uses_world_speed_and_the_selected_robots_gait():
     assert "Gait" not in movement(frame, 1)
     frame["age"][2] = 0.
     assert "Along +X" not in movement(frame, 2)
+
+
+def test_random_route_and_return_arrow_match_selected_world_and_reward():
+    frame = _frame()
+    frame.update(
+        command=np.array([[.15, 0., .2], [0., 0., .2], [.20, 0., .2]]),
+        gait_hz=np.array([2.2, 0., 2.4]), qpos=np.zeros((3, 7)),
+        route=np.array([[1., 0.], [1., 0.], [0., 1.]]),
+        guide=np.array([[1., 0.], [1., 0.], [.28, .96]]),
+        cross_track=np.array([0., 0., .12]), mean_cross_track=np.array([0., 0., .08]),
+        reward_names=["Line drift", "Course", "Cross-track"],
+        terms=np.array([[0.] * 3, [0.] * 3, [-.007, -.05, -.003]]),
+        velocity=np.array([[.1, 0.], [0., 0.], [.04, -.11]]),
+    )
+    # Facing -X on a +Y route, so local -Y is forward along the route.
+    frame["qpos"][2, 6] = 1.
+    text = walk_course(frame, 2)
+    assert "Along course **+0.110 m/s**" in text
+    assert "Course +90.0° · heading error +90.0°" in text
+    assert "Offset +12.0 cm" in text and "filtered +8.0 cm" in text
+    assert "Cross-track -0.00300 · line drift -0.00700" in text
+    np.testing.assert_allclose(world_target(frame, 2), [.056, .192, .2])
+
+    viewer = PawViewer.__new__(PawViewer)
+    viewer.course, viewer.arrow = SimpleNamespace(), SimpleNamespace()
+    viewer.target = np.array([-.12, .65, .20])
+    viewer.guide_height = .20
+    viewer.update_course(frame, 2)
+    assert viewer.course.visible and viewer.arrow.visible
+    np.testing.assert_allclose(viewer.arrow.position, [-.12, .65, .40])
+    for handle, field in ((viewer.course, "route"), (viewer.arrow, "guide")):
+        w, _, _, z = handle.wxyz
+        np.testing.assert_allclose([1 - 2 * z * z, 2 * w * z], frame[field][2], atol=1e-6)
+    viewer.update_course(frame, 1)
+    assert not viewer.course.visible and not viewer.arrow.visible
+    viewer.update_course(frame, 0)
+    np.testing.assert_allclose(viewer.arrow.wxyz, [1., 0., 0., 0.])
+    frame["age"][0] = 0.
+    viewer.update_course(frame, 0)
+    assert not viewer.course.visible and not viewer.arrow.visible

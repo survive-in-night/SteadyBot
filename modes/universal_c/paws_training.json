@@ -17,6 +17,7 @@
     "start_speed_m_s": 0.10,
     "max_speed_m_s": 0.80,
     "stand_fraction": 0.15,
+    "random_course": true,
     "acceleration_m_s2": 0.6,
     "episode_seconds": 10
   },
@@ -71,6 +72,7 @@
     "lateral_tolerance_m_s": 0.14,
     "course": 0.85, "course_sharpness": 18.0, "cross_track": 0.8,
     "cross_track_free_m": 0.025, "cross_track_scale_m": 0.14,
+    "line_drift": 1.6, "line_drift_scale_m": 0.09, "line_drift_window_s": 0.30,
     "fall": 3.0
   }
 }

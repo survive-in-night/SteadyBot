@@ -103,13 +103,43 @@ def reward_table(frame, index):
     return "\n".join(rows)
 
 
+def planar_orientation(direction):
+    """Rotate a local +X line or arrow into its commanded world direction."""
+    dx, dy = direction
+    half = .5 * np.arctan2(float(dy), float(dx))
+    return (np.cos(half), 0., 0., np.sin(half))
+
+
+def world_target(frame, i):
+    x, y, z = frame["command"][i]
+    if "guide" in frame and task_name(frame, i) == "Walk":
+        x, y = x * frame["guide"][i]
+    return x, y, z
+
+
 def walk_course(frame, i):
-    # Flat Walk starts at the origin facing +X. The published velocity has
-    # already been projected onto the horizontal heading of the body.
+    # Velocity is in the body's horizontal frame. Project it onto the route,
+    # independently of where the return arrow points on this step.
     qpos = frame["qpos"][i]
     w, x, y, z = qpos[3:7]
     yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
     forward, lateral = frame["velocity"][i]
+    if "route" in frame:
+        dx, dy = frame["route"][i]
+        bearing = np.arctan2(dy, dx)
+        error = yaw - bearing
+        speed = np.cos(error) * forward - np.sin(error) * lateral
+        error = np.degrees(np.arctan2(np.sin(error), np.cos(error)))
+        parts = dict(zip(frame["reward_names"], frame["terms"][i], strict=True))
+        return (
+            f"Along course **{speed:+.3f} m/s** · target {frame['command'][i, 0]:.3f} m/s  \n"
+            f"Course {np.degrees(bearing):+.1f}° · heading error {error:+.1f}°  \n"
+            f"**Offset {frame['cross_track'][i] * 100:+.1f} cm** · "
+            f"filtered {frame['mean_cross_track'][i] * 100:+.1f} cm  \n"
+            f"Cross-track {parts['Cross-track']:+.5f} · line drift {parts['Line drift']:+.5f} per step  \n"
+            "Gold course · green command · blue trail\n\n"
+        )
+    # Recordings before randomized courses always target world +X.
     speed = np.cos(yaw) * forward - np.sin(yaw) * lateral
     return (
         f"Along +X **{speed:+.3f} m/s** · target {frame['command'][i, 0]:.3f} m/s  \n"
@@ -184,6 +214,13 @@ class PawViewer:
         self.course = server.scene.add_line_segments(
             "/live/course", points=dashes, colors=(255, 188, 80), line_width=2, visible=False,
         )
+        self.arrow = server.scene.add_line_segments(
+            "/live/guide",
+            points=np.array([[[0., 0., 0.], [.29, 0., 0.]],
+                             [[.29, 0., 0.], [.23, .035, 0.]],
+                             [[.29, 0., 0.], [.23, -.035, 0.]]], dtype=np.float32),
+            colors=(76, 238, 139), line_width=4, visible=False,
+        )
         self.trails = {int(world): deque(maxlen=256) for world in env_ids}
         self.episodes = {}
         self.stamp = self.selected = None
@@ -230,7 +267,7 @@ class PawViewer:
     def focus(self, client):
         with client.atomic():
             client.camera.fov = np.deg2rad(40.)
-            client.camera.position = self.target + np.array([.56, -.62, .29])
+            client.camera.position = self.target + np.array([.78, -.86, .57])
             client.camera.look_at = self.target
 
     def update_selection(self, frame, stamp):
@@ -255,6 +292,17 @@ class PawViewer:
         self.draw(frame, index)
         self.stamp, self.selected = stamp, world
 
+    def update_course(self, frame, index):
+        walking = task_name(frame, index) == "Walk" and "gait_hz" in frame
+        self.course.visible = walking
+        self.arrow.visible = walking and "guide" in frame
+        if walking:
+            route = frame["route"][index] if "route" in frame else (1., 0.)
+            self.course.wxyz = planar_orientation(route)
+        if self.arrow.visible:
+            self.arrow.wxyz = planar_orientation(frame["guide"][index])
+            self.arrow.position = self.target + np.array([0., 0., self.guide_height])
+
     def draw(self, frame, index):
         d = self.data
         d.qpos[:] = frame["qpos"][index]
@@ -263,8 +311,13 @@ class PawViewer:
         world = int(frame["env_ids"][index])
         task = task_name(frame, index)
         self.label.text = f"env {world} · {task}"
-        self.course.visible = task == "Walk" and "gait_hz" in frame
-        self.label.position = self.target + np.array([0., 0., .18])
+        # The base origin is below the centre of its box. Clear the highest
+        # rotated corner even when the command points away from the camera.
+        box = self.model.geom("base_collision")
+        top = d.geom_xpos[box.id, 2] + np.abs(d.geom_xmat[box.id, 6:9]) @ box.size
+        self.guide_height = top - self.target[2] + .045
+        self.update_course(frame, index)
+        self.label.position = self.target + np.array([0., 0., self.guide_height + .09])
         trail = self.trails[world]
         points = np.full((max(2, len(trail)), 3), .002, dtype=np.float32)
         points[:, :2] = np.asarray(trail) if trail else self.target[:2]
@@ -277,7 +330,7 @@ class PawViewer:
                 camera.position = self.target + (camera.position - camera.look_at)
                 camera.look_at = self.target
         roll, pitch = np.rad2deg(frame["roll_pitch"][index])
-        x, y, z = frame["command"][index]
+        x, y, z = world_target(frame, index)
         self.episode.content = (
             f"**{frame['age'][index]:.2f} s** · XY ({self.target[0]:+.3f}, {self.target[1]:+.3f}) m  \n"
             f"**PPO reward {frame['reward'][index]:+.5f}** · episode {frame['score'][index]:+.3f}\n\n"

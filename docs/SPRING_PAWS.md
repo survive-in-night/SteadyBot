@@ -48,11 +48,15 @@ The controller integrates the measured body pitch rate with a 1.42 s decay time 
 
 The actuator command is `clip(reference_weight × gait + correction_scale × tanh(policy), −1, 1)`. The reference weight is 1. The correction scale starts at 0.30 and increases by 0.65 per m/s above 0.105 m/s, up to 1. The reference remains part of the controller during Walk. Stand sends the policy command directly. PPO uses the original policy sample and its log probability. The motor delay, previous-command sensor and reward use the combined command.
 
-Walk follows the straight line through the starting pose along world +X. The simulated navigation controller uses the current heading and cross-track error to steer back toward this line. It rotates the request into the body frame and preserves its speed. Deployment requires an external course estimate or an equivalent body-frame command. The actor interface stays at 30 inputs.
+Each Walk episode starts at the origin facing along a straight line sampled uniformly over 360°. The line stays fixed until reset. Set `curriculum.random_course` to false for the original +X course. The simulated navigation controller uses the current heading and signed perpendicular offset to steer back toward the line. It rotates the request into the body frame and preserves its speed. Deployment requires an external course estimate or an equivalent body-frame command. The actor interface stays at 30 inputs.
 
 The gait controller reads the lateral component of that same command. It divides by the requested speed with a floor of 0.1 m/s and smooths the result with an exponential average (`steer_alpha` = 0.10). With `steer_gain` = 0.25, the inside hip and knee swing shortens and the outside swing lengthens by at most 5% each. The correction resets at episode boundaries and during Stand. Viser shows the gold target line, the blue body trace, lateral offset, heading and the two stride corrections.
 
-The reward compares a 0.25 s exponential average of world velocity to the requested velocity back toward the line. Heading credit follows the same direction. A capped progress term rewards forward motion along the original +X axis. The first 25 mm of lateral offset are free of cross-track cost. Stand tracks instantaneous velocity. Two penalties address different types of oscillation.
+The reward compares a 0.25 s exponential average of velocity to the requested velocity back toward the line. Heading credit follows the same direction. A capped progress term rewards forward motion along the original line. Stand tracks instantaneous velocity.
+
+Viser shows the original course in gold, the current steering command in green and the actual trail in blue. The `Cross-track` penalty measures instantaneous distance outside a 25 mm corridor on either side. `Line drift` applies an additional cost to persistent deviation. It averages the signed offset with a 0.30 s time constant so left and right steps tend to cancel. The cost uses the smaller of the filtered and current offsets on the same side and drops to zero on re-entry. Both penalties apply only during Walk. The metrics `walk_abs_y_m` and `walk_abs_yaw_deg` measure absolute errors relative to the episode's original line.
+
+Two penalties address different types of oscillation.
 
 - Command oscillation uses the squared second difference of the six combined commands at 50 Hz. It starts on the third sample of each episode.
 - Body rocking uses the squared excess of the roll and pitch rate magnitude above 0.55 rad/s during Walk or 0.18 rad/s during Stand. Yaw has a separate reward.
@@ -60,6 +64,8 @@ The reward compares a 0.25 s exponential average of world velocity to the reques
 To compare policy alone, reference alone and combined control on the same 128 initial states, supply a Walk checkpoint and run `python scripts/evaluate_paw_gait.py <checkpoint>`. The comparison uses the current JSON files and deterministic actions. Survival, displacement and step rate measure different outcomes. A stationary robot can survive the entire episode.
 
 For paired 10 s trials, run `python scripts/evaluate_paw_walk.py <checkpoint> --trace trial.npz --output trial.json`. The native CPU solver uses 64 starts at 0.12 m/s and 64 at 0.22 m/s with deterministic actions. Repeat with `--baseline trial.npz` and a new output file. The script verifies the initial conditions, reports falls across all starts and compares motion on the intersection of survivors. Use `--stiffness` and `--damping` to test spring settings without editing the active configuration.
+
+The paired test uses +X by default for historical comparisons. Add `--random-course` for a separate reproducible set of rotated starts. Reported X, Y and heading then refer to each robot's own course. A fixed-course trace cannot serve as the baseline for rotated starts.
 
 ### Paired Walk results before further training
 

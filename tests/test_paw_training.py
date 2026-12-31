@@ -3,8 +3,8 @@ import pytest
 import torch
 
 from steadybot.training.mjlab_pipeline.paw_env import (
-    END_REASONS, REWARD_NAMES, PawEnv, course_command, curriculum, gait_parameters,
-    pad_geometry, pad_slip, profile, rocking_cost,
+    END_REASONS, REWARD_NAMES, PawEnv, course_command, course_direction, curriculum, gait_parameters,
+    pad_geometry, pad_slip, profile, rocking_cost, route_coordinates, world_coordinates,
 )
 
 
@@ -156,7 +156,8 @@ def test_xy_command_corrects_course_and_lateral_error_without_changing_speed_or_
     command = torch.tensor([[.2, 0., .2]] * 4 + [[0., 0., .2]])
     heading = torch.tensor([[1., 0.], [1., 0.], [1., 0.], [0., 1.], [1., 0.]])
     offset = torch.tensor([0., .2, -.2, 0., 5.])
-    local = course_command(command, heading, offset, profile()["control"])
+    guide = course_direction(offset, profile()["control"])
+    local = course_command(command, heading, guide)
     torch.testing.assert_close(local[:, :2].norm(dim=1), command[:, 0])
     torch.testing.assert_close(local[:, 2], command[:, 2])
     torch.testing.assert_close(local[0], command[0])
@@ -170,6 +171,7 @@ def test_steering_uses_local_command_and_persists_only_within_walk():
     env.command[:, 0] = .22
     env.age.fill_(40)
     env.qpos[:, 1] = torch.tensor([.15, -.15])
+    env._state()
     # Isolate steering from the independently randomized initial pitch rate.
     env.data.sensordata[:, env.imu[4]] = 0.
     env.observations()
@@ -227,6 +229,59 @@ def test_walk_values_world_progress_and_penalizes_turning_and_drift():
     env._outcome(torch.zeros_like(env.previous))
     for name in ("Course", "Cross-track"):
         assert not env.reward_parts[:, REWARD_NAMES.index(name)].any()
+
+
+def test_random_course_rotates_start_and_keeps_each_line_until_reset():
+    torch.manual_seed(42)
+    cfg = profile()
+    cfg["curriculum"]["stand_fraction"] = 0.
+    cfg.update(num_envs=32)
+    env = PawEnv(cfg, "cpu", 825)
+    before = env.route.clone()
+    torch.testing.assert_close(env.heading, before, atol=1e-6, rtol=0.)
+    torch.testing.assert_close(env.qpos[:, :2], torch.zeros(32, 2))
+    assert torch.unique(before.sign(), dim=0).shape[0] == 4
+    env.command[:, 0] = .2
+    env.qpos[:, :2] = world_coordinates(torch.tensor([[.8, .1]]).expand(32, 2), env.route)
+    env.qvel[:, :2] = .2 * env.route
+    env._state()
+    torch.testing.assert_close(env.cross_track, torch.full((32,), .1))
+    expected = torch.tensor([[.8, .1]]).expand(32, 2)
+    torch.testing.assert_close(route_coordinates(env.qpos[:, :2], env.route), expected)
+    obs = env.observations()
+    assert (obs["actor"][:, -2] < 0.).all()
+    env._outcome(torch.zeros_like(env.previous))
+    assert env.walk_stats[1] == pytest.approx(.2 * 32)
+    assert env.walk_stats[7] == pytest.approx(.1 * 32)
+    for label in ("Velocity", "Cross-track", "Course"):
+        cost = env.reward_parts[:, REWARD_NAMES.index(label)]
+        torch.testing.assert_close(cost, cost[0].expand(32), atol=1e-6, rtol=0.)
+    env._reset(torch.tensor([0]))
+    assert not torch.equal(env.route[0], before[0])
+    torch.testing.assert_close(env.route[1:], before[1:])
+    assert env.mean_cross_track[0] == 0 < env.mean_cross_track[1]
+
+
+def test_line_drift_cost_distinguishes_sway_and_releases_on_return():
+    env = _environment()
+    env.command[:, 0] = .2
+    raw = torch.zeros_like(env.previous)
+    index = REWARD_NAMES.index("Line drift")
+    for i in range(60):
+        env.qpos[:, 1] = torch.tensor([.10, .05 if i % 20 < 10 else -.05])
+        env._state()
+        env._outcome(raw)
+        assert env.reward_parts[1, index] == 0
+    assert env.reward_parts[0, index] < -.7 * env.step_dt
+    env.qpos[:, 1] = .01
+    env._state()
+    env._outcome(raw)
+    assert not env.reward_parts[:, index].any()
+    env.qpos[:, 1] = .2
+    env.command[:, 0] = 0.
+    env._state()
+    env._outcome(raw)
+    assert not env.reward_parts[:, index].any() and not env.mean_cross_track.any()
 
 
 def test_walk_speed_rewards_progress_up_to_the_command_only():
