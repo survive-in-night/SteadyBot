@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from steadybot.training.mjlab_pipeline.paw_viewer import PawViewer, WorldSelection, ppo_reward
+from steadybot.training.mjlab_pipeline.paw_viewer import PawViewer, WorldSelection, movement, ppo_reward
 
 
 class Gui:
@@ -85,3 +85,24 @@ def test_ppo_summary_uses_real_step_costs_and_episode_total():
     text = ppo_reward(frame, 0)
     assert "+0.08600" in text and "+2.500" in text
     assert "-0.001000" in text and "-0.003000" in text
+
+
+def test_walk_course_uses_world_speed_and_the_selected_robots_gait():
+    frame = _frame()
+    frame.update(velocity=np.array([[.12, 0.], [0., 0.], [.08, -.04]]),
+                 contacts=np.ones((3, 6)), angular=np.zeros((3, 3)),
+                 last_end=np.zeros((3, 3)), end_reasons=["None"],
+                 step_count=np.zeros(3), assist=np.ones(3))
+    # Older recordings only provided a target along the robot's own heading.
+    assert "Along +X" not in movement(frame, 2)
+    frame.update(gait_hz=np.array([2.2, 0., 2.4]), roll_scale=np.array([.8, 0., .6]),
+                 stride_scale=np.array([.9, 0., 1.1]), qpos=np.zeros((3, 7)))
+    frame["qpos"][2, 1] = -.083
+    frame["qpos"][2, [3, 6]] = np.sqrt(.5)  # 90° yaw, so world +X is local -Y.
+    text = movement(frame, 2)
+    assert "Along +X **+0.040 m/s** · target 0.100 m/s" in text
+    assert "Heading +90.0° · cross-track Y -8.3 cm" in text
+    assert "2.40 Hz" in text and "stride ×1.10" in text and "roll ×0.60" in text
+    assert "Gait" not in movement(frame, 1)
+    frame["age"][2] = 0.
+    assert "Along +X" not in movement(frame, 2)

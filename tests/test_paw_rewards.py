@@ -28,6 +28,14 @@ def test_groups_partition_all_paw_rewards():
     np.testing.assert_allclose(values[:, :, :-1].sum(-1), values[:, :, -1])
 
 
+def test_course_and_cross_track_terms_only_change_motion():
+    frame = _frame()
+    frame["reward_names"] = np.array(["Course", "Oscillation", "Upright", "Cross-track"])
+    values = _values(frame)
+    np.testing.assert_allclose(values[0, 0], [.6, .05, -.1, .55])
+    np.testing.assert_allclose(values[:, :, :-1].sum(-1), values[:, :, -1])
+
+
 def test_switch_robot_on_same_frame_without_mixing_or_recounting_samples():
     panel, frame = _panel(), _frame()
     panel.update(frame, 0)

@@ -23,24 +23,35 @@
   "control": {
     "nominal_knee_torque_nm": 1.1,
     "range_deg": [20, 35, 8],
+    "cross_track_gain_per_m": 2.0,
+    "max_steer_tangent": 0.50,
     "start_velocity_m_s": 0.025,
     "start_angular_velocity_rad_s": 0.10
   },
   "residual": {
     "enabled": true,
-    "frequency_hz": 2.26078744,
-    "phase_rad": 1.40095299,
+    "pace_range_m_s": [0.12, 0.40],
+    "frequency_range_hz": [2.308217, 2.373217],
+    "stride_range": [0.94, 1.03],
+    "roll_range": [1.15, 1.31],
+    "phase_rad": 1.775565,
     "rise_s": 0.35,
     "reference_weight": 1.0,
-    "correction_scale": 0.25,
+    "correction_scale": 0.30,
     "speed_m_s": 0.105,
-    "speed_gain": 0.5,
+    "speed_gain": 0.65,
+    "pitch_memory_s": 1.41854793,
+    "knee_trim_limit": 0.14,
+    "knee_trim_per_rad": 0.45,
+    "steer_gain": 0.25,
+    "steer_limit": 0.05,
+    "steer_alpha": 0.10,
     "harmonics": [
-      [0.073100, -0.107513, -0.036783],
-      [0.251903, -0.391224, -0.262006],
-      [0.193452, -0.128479, 0.169485],
-      [0.042237, -0.157449, 0.056160],
-      [-0.001756, -0.000389, -0.047583]
+      [0.119432, -0.154584, -0.009682],
+      [0.242924, -0.369606, -0.152049],
+      [0.197039, -0.174200, 0.152754],
+      [0.061673, -0.156467, 0.047520],
+      [0.026380, 0.015773, -0.055971]
     ]
   },
   "sensors": {
@@ -54,7 +65,12 @@
     "upright": 1.6, "height": 0.6, "velocity": 2.4, "yaw_rate": 0.25,
     "support": 0.4, "swing_clearance": 0.6, "step": 0.10, "slip": 0.4,
     "drift": 0.65, "effort": 0.035, "action_change": 0.05, "oscillation": 0.015,
-    "rock": 0.12, "walk_rock_free_rad_s": 1.15, "stand_rock_free_rad_s": 0.18, "walk_velocity_window_s": 0.25,
+    "rock": 0.12, "walk_rock": 0.28, "walk_rock_free_rad_s": 0.55, "stand_rock_free_rad_s": 0.18,
+    "walk_velocity_window_s": 0.25, "walk_velocity": 3.6, "progress": 0.9,
+    "speed_tolerance_m_s": 0.065, "speed_tolerance_ratio": 0.22,
+    "lateral_tolerance_m_s": 0.14,
+    "course": 0.85, "course_sharpness": 18.0, "cross_track": 0.8,
+    "cross_track_free_m": 0.025, "cross_track_scale_m": 0.14,
     "fall": 3.0
   }
 }

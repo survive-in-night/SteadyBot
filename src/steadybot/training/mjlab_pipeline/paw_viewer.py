@@ -103,9 +103,33 @@ def reward_table(frame, index):
     return "\n".join(rows)
 
 
+def walk_course(frame, i):
+    # Flat Walk starts at the origin facing +X. The published velocity has
+    # already been projected onto the horizontal heading of the body.
+    qpos = frame["qpos"][i]
+    w, x, y, z = qpos[3:7]
+    yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    forward, lateral = frame["velocity"][i]
+    speed = np.cos(yaw) * forward - np.sin(yaw) * lateral
+    return (
+        f"Along +X **{speed:+.3f} m/s** · target {frame['command'][i, 0]:.3f} m/s  \n"
+        f"Heading {np.degrees(yaw):+.1f}° · cross-track Y {qpos[1] * 100:+.1f} cm  \n"
+        "Gold course · blue trail\n\n"
+    )
+
+
 def movement(frame, i):
+    task = task_name(frame, i)
+    course = ""
+    gait = ""
+    if task == "Walk" and "gait_hz" in frame:
+        course = walk_course(frame, i)
+        gait = (f"Gait **{frame['gait_hz'][i]:.2f} Hz** · stride ×{frame['stride_scale'][i]:.2f} "
+                f"· roll ×{frame['roll_scale'][i]:.2f}\n\n")
+        if "steer" in frame:
+            steer = frame["steer"][i]
+            gait += f"Stride correction L {-steer:+.1%} · R {steer:+.1%}\n\n"
     vx, vy = frame["velocity"][i]
-    target = frame["command"][i, 0]
     left, right = frame["contacts"][i].reshape(2, 3).any(1)
     support = ("Both" if right else "Left") if left else ("Right" if right else "Air")
     code, duration, score = frame["last_end"][i]
@@ -113,8 +137,9 @@ def movement(frame, i):
     end = f"Last reset · {last} after {duration:.2f} s · {score:+.2f}" if code else "No resets yet"
     roll, pitch, yaw = np.degrees(frame["angular"][i])
     return (
-        f"**{task_name(frame, i)}** · {end}\n\n"
-        f"Forward **{vx:+.3f} / {target:.3f} m/s** · lateral {vy:+.3f} m/s\n\n"
+        f"**{task}** · {end}\n\n"
+        f"{course}{gait}"
+        f"Body forward {vx:+.3f} · lateral {vy:+.3f} m/s\n\n"
         f"Support **{support}** · {frame['step_count'][i]} alternating steps · "
         f"reference {frame['assist'][i]:.0%}\n\n"
         f"Roll {roll:+.1f} · pitch {pitch:+.1f} · yaw {yaw:+.1f} °/s"
@@ -150,6 +175,14 @@ class PawViewer:
         self.trail = server.scene.add_line_segments(
             "/live/path", points=np.zeros((1, 2, 3), dtype=np.float32),
             colors=(88, 212, 241), line_width=2,
+        )
+        starts = np.arange(0., 30., .15, dtype=np.float32)
+        dashes = np.zeros((len(starts), 2, 3), dtype=np.float32)
+        dashes[:, 0, 0] = starts
+        dashes[:, 1, 0] = starts + .10
+        dashes[:, :, 2] = .001
+        self.course = server.scene.add_line_segments(
+            "/live/course", points=dashes, colors=(255, 188, 80), line_width=2, visible=False,
         )
         self.trails = {int(world): deque(maxlen=256) for world in env_ids}
         self.episodes = {}
@@ -228,7 +261,9 @@ class PawViewer:
         mujoco.mj_forward(self.model, d)
         self.target = d.body("base").xpos.copy()
         world = int(frame["env_ids"][index])
-        self.label.text = f"env {world} · {task_name(frame, index)}"
+        task = task_name(frame, index)
+        self.label.text = f"env {world} · {task}"
+        self.course.visible = task == "Walk" and "gait_hz" in frame
         self.label.position = self.target + np.array([0., 0., .18])
         trail = self.trails[world]
         points = np.full((max(2, len(trail)), 3), .002, dtype=np.float32)
@@ -247,7 +282,7 @@ class PawViewer:
             f"**{frame['age'][index]:.2f} s** · XY ({self.target[0]:+.3f}, {self.target[1]:+.3f}) m  \n"
             f"**PPO reward {frame['reward'][index]:+.5f}** · episode {frame['score'][index]:+.3f}\n\n"
             f"Body {d.body('base').xpos[2]*1000:.0f} mm · roll {roll:+.1f}° · pitch {pitch:+.1f}°\n\n"
-            f"Command XYZ ({x:+.2f}, {y:+.2f}, {z:+.2f})"
+            f"{'World target' if 'gait_hz' in frame else 'Command'} XYZ ({x:+.2f}, {y:+.2f}, {z:+.2f})"
         )
         angles = np.rad2deg(d.qpos[self.toe_indices])
         contacts = frame["contacts"][index].reshape(6)
@@ -263,7 +298,8 @@ class PawViewer:
             "| Sensor | X | Y | Z |\n|---|---:|---:|---:|\n"
             f"| m/s² | {obs[0]:+.2f} | {obs[1]:+.2f} | {obs[2]:+.2f} |\n"
             f"| rad/s | {obs[3]:+.2f} | {obs[4]:+.2f} | {obs[5]:+.2f} |\n\n"
-            f"Radar ({obs[24]:+.2f}, {obs[25]:+.2f}) m/s · {obs[26]:.0%} confidence"
+            f"Radar ({obs[24]:+.2f}, {obs[25]:+.2f}) m/s · {obs[26]:.0%} confidence\n\n"
+            f"Next actor input · body XY ({obs[27]:+.3f}, {obs[28]:+.3f}) m/s · Z {obs[29]:.3f} m"
         )
         # Actor observations pair left/right by joint. Actions group motors by side.
         rows = [
@@ -305,6 +341,8 @@ class PawViewer:
                     f"{frame['correction'][index]:.0%}. Correction is the policy contribution "
                     "after scaling and clipping. Δ² is the second difference of the combined command.\n",
                     "| Motor | Gait | Policy | Correction | Sent | Δ² |", "|---|---:|---:|---:|---:|---:|"]
+        if "knee_trim" in frame:
+            residual.insert(1, f"Gyro knee trim {frame['knee_trim'][index]:+.3f} · included in gait\n")
         for name, j, sent in zip(names, motors, obs[8:24:3], strict=True):
             torque.append(f"| {name} | {np.degrees(frame['target'][index,j]):+.1f} | "
                           f"{frame['requested'][index,j]:+.2f} | {frame['capacity'][index,j]:.2f} | "

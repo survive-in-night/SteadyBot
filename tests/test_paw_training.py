@@ -3,7 +3,8 @@ import pytest
 import torch
 
 from steadybot.training.mjlab_pipeline.paw_env import (
-    END_REASONS, REWARD_NAMES, PawEnv, curriculum, pad_geometry, pad_slip, profile, rocking_cost,
+    END_REASONS, REWARD_NAMES, PawEnv, course_command, curriculum, gait_parameters,
+    pad_geometry, pad_slip, profile, rocking_cost,
 )
 
 
@@ -116,11 +117,129 @@ def test_residual_applies_only_to_walking_and_preserves_ppo_sample():
     assert env.assist.tolist() == [0., 1.]
     assert not env.reference[0].any() and env.reference[1].abs().sum() > .1
     torch.testing.assert_close(combined[0], raw[0].tanh())
-    torch.testing.assert_close(combined[1], env.reference[1] + .25 * raw[1].tanh())
+    scale = env.cfg["residual"]["correction_scale"]
+    assert scale > .25
+    torch.testing.assert_close(combined[1], env.reference[1] + scale * raw[1].tanh())
     obs, *_ = env.step(raw)
     torch.testing.assert_close(obs["actor"][:, 8:24:3], combined[:, [0, 3, 1, 4, 2, 5]])
     env.cfg["residual"]["enabled"] = False
     torch.testing.assert_close(env.compose(raw), raw.tanh())
+
+
+def test_adaptive_gait_is_bounded_and_integrates_phase_per_world():
+    env = _environment()
+    cfg = env.cfg["residual"]
+    speeds = torch.tensor([0., .12, .22, .40, .80])
+    hz, stride, roll = gait_parameters(speeds, cfg)
+    for values in (hz, stride, roll):
+        assert values[0] == 0
+        assert values[1] > 0 and values[1] != values[2]
+        assert values[-1] == values[-2]
+    assert hz[2] > hz[1] and stride[2] > stride[1]
+    env.set_iteration(775)
+    raw = torch.zeros(2, 6)
+    for command in ([.12, .22], [.30, .14]):
+        env.command[:, 0] = torch.tensor(command)
+        before = env.phase.clone()
+        env.compose(raw)
+        torch.testing.assert_close(env.phase, before)
+        env.step(raw)
+        torch.testing.assert_close(env.phase, (before + 2 * torch.pi * env.step_dt * env.gait_hz) % (2 * torch.pi))
+    right = env.phase[1].clone()
+    env._reset(torch.tensor([0]))
+    assert env.phase[0].item() == pytest.approx(cfg["phase_rad"])
+    assert env.gait_hz[0] == env.stride_scale[0] == env.roll_scale[0] == 0
+    torch.testing.assert_close(env.phase[1], right)
+
+
+def test_xy_command_corrects_course_and_lateral_error_without_changing_speed_or_z():
+    command = torch.tensor([[.2, 0., .2]] * 4 + [[0., 0., .2]])
+    heading = torch.tensor([[1., 0.], [1., 0.], [1., 0.], [0., 1.], [1., 0.]])
+    offset = torch.tensor([0., .2, -.2, 0., 5.])
+    local = course_command(command, heading, offset, profile()["control"])
+    torch.testing.assert_close(local[:, :2].norm(dim=1), command[:, 0])
+    torch.testing.assert_close(local[:, 2], command[:, 2])
+    torch.testing.assert_close(local[0], command[0])
+    assert local[1, 1] < 0 < local[2, 1]
+    torch.testing.assert_close(local[3], torch.tensor([0., -.2, .2]))
+
+
+def test_steering_uses_local_command_and_persists_only_within_walk():
+    env = _environment()
+    env.set_iteration(800)
+    env.command[:, 0] = .22
+    env.age.fill_(40)
+    env.qpos[:, 1] = torch.tensor([.15, -.15])
+    # Isolate steering from the independently randomized initial pitch rate.
+    env.data.sensordata[:, env.imu[4]] = 0.
+    env.observations()
+    assert env.steer_error[0] < 0 < env.steer_error[1]
+    raw = torch.zeros_like(env.previous)
+    straight = env.compose(raw).clone()
+    assert not env.steer_filtered.any()
+    env.step(raw)
+    assert env.steer[0] < 0 < env.steer[1]
+    assert env.steer.abs().max() <= env.cfg["residual"]["steer_limit"]
+    torch.testing.assert_close(env.reference[:, 2::3], straight[:, 2::3])
+    torch.testing.assert_close(env.reference.mean(0), straight.mean(0), atol=1e-6, rtol=0.)
+    assert not torch.equal(env.reference[0, :2], straight[0, :2])
+    env._reset(torch.tensor([0]))
+    assert env.steer[0] == env.steer_error[0] == env.steer_filtered[0] == 0
+    assert env.steer_filtered[1] > 0
+    env.command[1, 0] = 0
+    env.step(raw)
+    assert env.steer[1] == env.steer_filtered[1] == 0
+
+
+def test_knee_trim_only_uses_measured_gyro_in_walk_and_resets():
+    env = _environment()
+    env.set_iteration(775)
+    env.command[0, 0] = .2
+    env.age.fill_(4)
+    env.data.sensordata[:, env.imu[4]] = -1.
+    env.observations()
+    raw = torch.zeros_like(env.previous)
+    env.step(raw)
+    gain = env.cfg["residual"]["knee_trim_per_rad"]
+    assert env.knee_trim[0] == pytest.approx(-env.step_dt * gain)
+    assert env.pitch_motion[1] == env.knee_trim[1] == 0
+    torch.testing.assert_close(env.previous, env.reference)
+    env._reset(torch.tensor([0]))
+    assert env.knee_trim[0] == env.pitch_motion[0] == env.pitch_rate[0] == 0
+
+
+def test_walk_values_world_progress_and_penalizes_turning_and_drift():
+    env = _environment()
+    env.command[:, 0] = .22
+    env.qpos[1, 1] = .2
+    env.qpos[1, 3:7] = torch.tensor([.7071068, 0., 0., .7071068])
+    env.qvel[:, :2] = torch.tensor([[.22, 0.], [0., .22]])
+    env.mean_velocity[:] = env.qvel[:, :2]
+    env._state()
+    # Both robots travel forward in their own frame, only one follows the path.
+    torch.testing.assert_close(env.horizontal[0], env.horizontal[1])
+    env._outcome(torch.zeros_like(env.previous))
+    for name in ("Velocity", "Course", "Cross-track"):
+        first, second = env.reward_parts[:, REWARD_NAMES.index(name)]
+        assert first > second
+    assert env.walk_stats[1] == pytest.approx(.22)
+    env.command[:, 0] = 0
+    env._outcome(torch.zeros_like(env.previous))
+    for name in ("Course", "Cross-track"):
+        assert not env.reward_parts[:, REWARD_NAMES.index(name)].any()
+
+
+def test_walk_speed_rewards_progress_up_to_the_command_only():
+    env = _environment()
+    env.command[:, 0] = .22
+    for slower_or_faster in (.11, .44):
+        env.qvel[:, :2] = torch.tensor([[.22, 0.], [slower_or_faster, 0.]])
+        env.mean_velocity[:] = env.qvel[:, :2]
+        env._outcome(torch.zeros_like(env.previous))
+        target, off_target = env.reward_parts[:, REWARD_NAMES.index("Velocity")]
+        cfg = env.cfg["rewards"]
+        assert target == pytest.approx((cfg["walk_velocity"] + cfg["progress"]) * env.step_dt)
+        assert target > off_target > 0
 
 
 def test_oscillation_penalty_and_rocking_are_separate_and_rewards_sum():

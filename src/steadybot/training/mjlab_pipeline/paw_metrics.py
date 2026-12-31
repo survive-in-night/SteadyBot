@@ -110,6 +110,9 @@ def _summary(r):
         summary.append(f"Walk residual PPO · {_fmt(r, 'walk_assist', '.1%')} of reference")
     if _number(r, "walk_rock_rad_s") is not None:
         summary.append(f"Walk roll / pitch rate RMS · {_fmt(r, 'walk_rock_rad_s')} rad/s")
+    if _number(r, "walk_abs_y_m") is not None:
+        summary.append(f"Walk mean |Y| {_fmt(r, 'walk_abs_y_m')} m · "
+                       f"mean |yaw| {_fmt(r, 'walk_abs_yaw_deg', '.2f')}°")
     return "\n\n".join(summary)
 
 

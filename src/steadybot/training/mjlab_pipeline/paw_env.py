@@ -11,14 +11,14 @@ from mjlab.utils.lab_api.math import matrix_from_quat
 from tensordict import TensorDict
 
 from .hardware import LEGS, POWER, ROBOT, ROOT, SPEED, TORQUE
-from .paw_model import SIDES, TOES, make_spec
+from .paw_model import PAW_CONFIG, SIDES, TOES, make_spec
 from .universal_model import pack_body_imu
 
 
 PROFILE = ROOT / "modes/universal_c/paws_training.json"
 REWARD_NAMES = ("Upright", "Height", "Velocity", "Yaw rate", "Support", "Clearance",
                 "Stand drift", "Slip", "Effort", "Action change", "Oscillation", "Body rocking",
-                "Step", "Fall")
+                "Course", "Cross-track", "Step", "Fall")
 END_REASONS = ("None", "Time limit", "Body contact", "Excessive tilt", "Low body", "Invalid physics")
 
 
@@ -36,19 +36,47 @@ def pad_slip(centres, rotations, offsets, previous_xy, previous_axes, dt):
     return (movement + (rotation * offsets.unsqueeze(-2)).sum(-1)).norm(dim=-1) / dt
 
 
-def walking_reference(age, dt, cfg, coefficients):
-    """Two harmonics of the reference gait. Opposite leg advances half a cycle later."""
-    time = age.float() * dt
-    phase = time * (math.tau * cfg["frequency_hz"]) + cfg["phase_rad"]
+def gait_parameters(speed, cfg):
+    """Interpolate the reference within its calibrated range as the command ramps up."""
+    low, high = cfg["pace_range_m_s"]
+    pace = ((speed - low) / (high - low)).clamp(0, 1)
+
+    def scale(key):
+        slow, fast = cfg[key]
+        return torch.where(speed > 0, slow + (fast - slow) * pace, 0.)
+
+    return scale("frequency_range_hz"), scale("stride_range"), scale("roll_range")
+
+
+def walking_reference(phase, elapsed, stride, roll, cfg, coefficients):
+    """Scale the periodic part only. Keep the nominal support posture unchanged."""
     s, c = phase.sin(), phase.cos()
-    basis = torch.stack((torch.ones_like(s), s, c, 2 * s * c, 2 * c.square() - 1), 1)
-    ramp = (time / cfg["rise_s"]).clamp(max=1)
-    return (basis @ coefficients) * ramp[:, None]
+    basis = torch.stack((s, c, 2 * s * c, 2 * c.square() - 1), 1)
+    ramp = (elapsed / cfg["rise_s"]).clamp(max=1)
+    amplitude = torch.stack((stride, stride, roll, stride, stride, roll), 1)
+    return (coefficients[0] + (basis @ coefficients[1:]) * amplitude) * ramp[:, None]
+
+
+def course_direction(lateral, cfg):
+    """Desired world direction back towards the line, with bounded steering."""
+    slope = (-lateral * cfg["cross_track_gain_per_m"]).clamp(
+        -cfg["max_steer_tangent"], cfg["max_steer_tangent"])
+    x = torch.rsqrt(1 + slope.square())
+    return x, x * slope
+
+
+def course_command(command, heading, lateral, cfg):
+    """The navigation controller supplies a local velocity request to the actor."""
+    dx, dy = course_direction(lateral, cfg)
+    c, s = heading.unbind(1)
+    speed = command[:, 0]
+    return torch.stack((speed * (c * dx + s * dy), speed * (c * dy - s * dx), command[:, 2]), 1)
 
 
 def rocking_cost(rates, walking, cfg):
     free = torch.where(walking, cfg["walk_rock_free_rad_s"], cfg["stand_rock_free_rad_s"])
-    return cfg["rock"] * (rates.norm(dim=1) - free).relu().square()
+    weight = torch.where(walking, cfg["walk_rock"], cfg["rock"])
+    return weight * (rates.norm(dim=1) - free).relu().square()
 
 
 def profile():
@@ -98,7 +126,7 @@ class NativeSim:
 
 
 class PawEnv:
-    def __init__(self, cfg, device, iteration=1):
+    def __init__(self, cfg, device, iteration=1, *, paws_config=PAW_CONFIG):
         self.cfg, self.device = cfg, device
         self.num_envs = n = cfg["num_envs"]
         physics = cfg["physics"]
@@ -106,7 +134,7 @@ class PawEnv:
         self.dt = physics["timestep"]
         self.step_dt = self.dt * self.substeps
         self.episode_steps = round(cfg["curriculum"]["episode_seconds"] / self.step_dt)
-        self.model = m = make_spec().compile()
+        self.model = m = make_spec(config_path=paws_config).compile()
         opts = MujocoCfg(timestep=self.dt, iterations=physics["iterations"],
                          ls_iterations=physics["ls_iterations"], cone="elliptic")
         if device == "cpu":
@@ -166,8 +194,16 @@ class PawEnv:
         self.applied_action = zeros(6)
         gait = cfg["residual"]
         left = tensor(gait["harmonics"])
+        for key in ("pace_range_m_s", "frequency_range_hz", "stride_range", "roll_range"):
+            if len(gait[key]) != 2 or not all(math.isfinite(x) and x > 0 for x in gait[key]):
+                raise ValueError(f"{key} must have two positive endpoints")
         if (left.shape != (5, 3) or not torch.isfinite(left).all() or gait["rise_s"] <= 0
-                or gait["frequency_hz"] <= 0 or not 0 <= gait["reference_weight"] <= 1
+                or gait["pace_range_m_s"][0] >= gait["pace_range_m_s"][1]
+                or not gait["pitch_memory_s"] > 0 or not 0 <= gait["knee_trim_limit"] <= 1
+                or not 0 <= gait["knee_trim_per_rad"] < math.inf
+                or not 0 <= gait["steer_gain"] < math.inf or not 0 <= gait["steer_limit"] < 1
+                or not 0 < gait["steer_alpha"] <= 1
+                or not 0 <= gait["reference_weight"] <= 1 or gait["speed_gain"] < 0
                 or not 0 < gait["correction_scale"] <= 1):
             raise ValueError("Invalid walking reference or correction scale")
         right = left.clone()
@@ -176,8 +212,18 @@ class PawEnv:
         self.coefficients = torch.cat((left, right), 1)
         self.reference, self.policy, self.assist = zeros(6), zeros(6), zeros()
         self.correction = zeros()
+        self.phase = zeros()
+        self.gait_hz, self.stride_scale, self.roll_scale = zeros(), zeros(), zeros()
+        self.pitch_rate, self.pitch_motion, self.knee_trim = zeros(), zeros(), zeros()
+        self.steer_error, self.steer_filtered, self.steer = zeros(), zeros(), zeros()
+        self.pitch_decay = math.exp(-self.step_dt / gait["pitch_memory_s"])
         self.mean_velocity = zeros(2)
-        self.velocity_alpha = 1 - math.exp(-self.step_dt / cfg["rewards"]["walk_velocity_window_s"])
+        rewards = cfg["rewards"]
+        for key in ("walk_velocity_window_s", "speed_tolerance_m_s", "lateral_tolerance_m_s",
+                    "cross_track_scale_m"):
+            if not math.isfinite(rewards[key]) or rewards[key] <= 0:
+                raise ValueError(f"{key} must be finite and positive")
+        self.velocity_alpha = 1 - math.exp(-self.step_dt / rewards["walk_velocity_window_s"])
         self.delay = [zeros(6) for _ in range(self.act["delay_steps"])]
         self.age = zeros().long()
         self.command = zeros(3)
@@ -217,20 +263,22 @@ class PawEnv:
         self.bias[ids] = self.bias_std * torch.randn(count, 6, device=self.device)
         self.walk_draw[ids], self.radar_draw[ids] = torch.rand(2, count, device=self.device)
         self.command[ids, :2] = 0
+        self.phase[ids] = self.cfg["residual"]["phase_rad"]
         for field in (self.age, self.score, self.reward, self.previous, self.older, self.swing_time,
                       self.applied_action, self.last_landing, self.step_count, self.reward_parts, self.totals,
                       self.requested, self.capacity, self.target, self.pad_speeds, self.command_used,
                       self.oscillation, self.reference, self.policy, self.assist, self.correction,
-                      self.mean_velocity, *self.delay):
+                      self.pitch_rate, self.pitch_motion, self.knee_trim,
+                      self.steer_error, self.steer_filtered, self.steer,
+                      self.mean_velocity, self.gait_hz, self.stride_scale, self.roll_scale, *self.delay):
             field[ids] = 0
         self.command_used[ids] = self.command[ids]
 
     def _state(self):
         self.R = matrix_from_quat(self.qpos[:, 3:7])
         self.body_velocity.copy_(torch.bmm(self.qvel[:, None, :3], self.R).squeeze(1))
-        # A forward command follows yaw. Project onto the flat floor so
-        # pitching during a step cannot turn vertical motion into progress.
-        heading = torch.nn.functional.normalize(self.R[:, :2, 0], dim=1)
+        # Local horizontal speeds are for telemetry. The Walk goal is world +X.
+        self.heading = heading = torch.nn.functional.normalize(self.R[:, :2, 0], dim=1)
         vx, vy = self.qvel[:, 0], self.qvel[:, 1]
         self.horizontal = torch.stack((heading[:, 0] * vx + heading[:, 1] * vy,
                                        heading[:, 0] * vy - heading[:, 1] * vx), 1)
@@ -243,13 +291,16 @@ class PawEnv:
     def observations(self):
         sensor = self.cfg["sensors"]
         imu = self.data.sensordata[:, self.imu] + self.bias + self.imu_std * torch.randn_like(self.bias)
+        self.pitch_rate.copy_(imu[:, 4])
         q = self.qpos[:, self.q_ids] + sensor["encoder_angle_noise"] * torch.randn_like(self.previous)
         dq = self.qvel[:, self.v_ids] + sensor["encoder_speed_noise"] * torch.randn_like(self.previous)
         on = ((self.radar_draw >= sensor["radar_off_episodes"]) &
               (torch.rand_like(self.radar_draw) >= sensor["radar_dropout"])).float().unsqueeze(1)
         velocity = self.body_velocity[:, :2] + sensor["radar_noise"] * torch.randn_like(q[:, :2])
         radar = torch.cat((velocity * on, on), 1)
-        actor = pack_body_imu(imu, q, dq, self.previous, radar, self.command)
+        local_command = course_command(self.command, self.heading, self.qpos[:, 1], self.cfg["control"])
+        self.steer_error.copy_(local_command[:, 1] / self.command[:, 0].clamp(min=.1))
+        actor = pack_body_imu(imu, q, dq, self.previous, radar, local_command)
         critic = torch.cat((actor, self.body_velocity, self.R[:, 2], self.support.float(),
                             self.qpos[:, 2:3], self.qvel[:, 3:6]), 1)
         return TensorDict({"actor": actor, "critic": critic}, [self.num_envs], device=self.device)
@@ -279,12 +330,24 @@ class PawEnv:
         walking = forward > 0
         upright = self.R[:, 2, 2]
         height = self.qpos[:, 2]
-        v = self.horizontal
+        v = self.qvel[:, :2]
         # Lateral weight transfer reverses every half-cycle. Reward average
         # walking velocity while keeping instantaneous tracking during Stand.
         self.mean_velocity.lerp_(v, self.velocity_alpha)
-        tracked = torch.where(walking[:, None], self.mean_velocity, v)
-        track = ((tracked - self.command[:, :2]) / (0.12 + forward[:, None] * .35)).square().sum(1)
+        tolerance = c["speed_tolerance_m_s"] + c["speed_tolerance_ratio"] * forward
+        # A small turn towards the line should earn credit during recovery.
+        dx, dy = course_direction(self.qpos[:, 1], self.cfg["control"])
+        speed_error = (self.mean_velocity[:, 0] - forward * dx) / tolerance
+        lateral_error = (self.mean_velocity[:, 1] - forward * dy) / c["lateral_tolerance_m_s"]
+        walk_track = speed_error.square() + lateral_error.square()
+        course = 1 - (self.heading[:, 0] * dx + self.heading[:, 1] * dy).clamp(-1, 1)
+        deviation = (self.qpos[:, 1].abs() - c["cross_track_free_m"]).relu()
+        # Keep a gradient in the reward curve even far below the requested pace.
+        # Overspeed loses tracking credit and cannot collect extra progress.
+        progress = (self.mean_velocity[:, 0] / forward.clamp(min=.1)).clamp(0, 1)
+        speed_reward = torch.where(
+            walking, c["walk_velocity"] * torch.exp(-walk_track) + c["progress"] * progress,
+            c["velocity"] * torch.exp(-(v / .12).square().sum(1)))
         stand = torch.exp(-self.qpos[:, :2].square().sum(1) / .04)
         both = self.support.all(1)
         one = self.support[:, 0] ^ self.support[:, 1]
@@ -299,7 +362,6 @@ class PawEnv:
         landing = (side != 0) & (side != self.last_landing)
         self.last_landing.copy_(torch.where(landing, side, self.last_landing))
         self.swing_time.copy_(torch.where(self.support, 0., self.swing_time + self.step_dt))
-        progress = (v[:, 0] / forward.clamp(min=.1)).clamp(0, 1)
         reach = (clearance / .025).clamp(0, 1) * one * progress
         self.oscillation = (action - 2 * self.previous + self.older) * (self.age >= 3)[:, None]
         stepped = landing & walking
@@ -307,7 +369,7 @@ class PawEnv:
         parts = torch.stack((
             c["upright"] * torch.exp(-16 * (1 - upright)),
             c["height"] * torch.exp(-((height - self.command[:, 2]) / .035).square()),
-            c["velocity"] * torch.exp(-track),
+            speed_reward,
             c["yaw_rate"] * torch.exp(-self.qvel[:, 5].square() * 4),
             c["support"] * torch.where(walking, self.support.any(1), both).float(),
             c["swing_clearance"] * reach * walking,
@@ -317,6 +379,8 @@ class PawEnv:
             -c["action_change"] * (action - self.previous).square().sum(1),
             -c["oscillation"] * self.oscillation.square().sum(1),
             -rocking_cost(self.qvel[:, 3:5], walking, c),
+            -c["course"] * (1 - torch.exp(-c["course_sharpness"] * course)) * walking,
+            -c["cross_track"] * (1 - torch.exp(-(deviation / c["cross_track_scale_m"]).square())) * walking,
         ), 1) * self.step_dt
         self.reward_parts[:, :-2] = parts
         self.reward_parts[:, -2] = c["step"] * stepped * progress
@@ -335,6 +399,8 @@ class PawEnv:
             walking.sum(), (v[:, 0] * walking).nan_to_num().sum(), (one & walking).sum(),
             stepped.sum(), (self.pad_speeds.mean(1) * walking).nan_to_num().sum(),
             self.assist.sum(), (self.qvel[:, 3:5].square().sum(1) * walking).nan_to_num().sum(),
+            (self.qpos[:, 1].abs() * walking).nan_to_num().sum(),
+            (torch.atan2(self.heading[:, 1], self.heading[:, 0]).abs() * walking).nan_to_num().sum(),
         ))
         return fall, invalid
 
@@ -348,8 +414,30 @@ class PawEnv:
             self.reference.zero_()
             self.assist.zero_()
             self.correction.fill_(1)
+            self.gait_hz.zero_()
+            self.stride_scale.zero_()
+            self.roll_scale.zero_()
+            self.knee_trim.zero_()
+            self.steer.zero_()
             return self.policy
-        self.reference = walking_reference(self.age, self.step_dt, cfg, self.coefficients) * walking[:, None]
+        self.gait_hz, self.stride_scale, self.roll_scale = gait_parameters(self.command[:, 0], cfg)
+        self.reference = walking_reference(
+            self.phase, self.age * self.step_dt, self.stride_scale, self.roll_scale, cfg, self.coefficients,
+        ) * walking[:, None]
+        # A short memory of the measured body gyro compensates backward tipping
+        # on short toes. Include the trim in the reference seen by diagnostics.
+        limit = cfg["knee_trim_limit"]
+        self.knee_trim = (cfg["knee_trim_per_rad"] * self.pitch_motion).clamp(-limit, limit) * walking
+        self.reference[:, 1::3] += self.knee_trim[:, None]
+        # Shorten the inside stride and lengthen the outside one. Keep the
+        # postural offset, knee feedback and weight transfer symmetric.
+        self.steer = (self.steer_filtered * cfg["steer_gain"]).clamp(
+            -cfg["steer_limit"], cfg["steer_limit"]) * walking
+        ramp = (self.age * self.step_dt / cfg["rise_s"]).clamp(max=1)
+        nominal = self.coefficients[0, :2] * ramp[:, None]
+        nominal[:, 1] += self.knee_trim
+        self.reference[:, :2] -= (self.reference[:, :2] - nominal) * self.steer[:, None]
+        self.reference[:, 3:5] += (self.reference[:, 3:5] - nominal) * self.steer[:, None]
         self.assist = walking.float() * cfg["reference_weight"]
         # More authority as the requested speed exceeds the nominal gait.
         excess = (self.command[:, 0] - cfg["speed_m_s"]).relu()
@@ -358,7 +446,16 @@ class PawEnv:
         return (self.reference * self.assist[:, None] + self.policy * self.correction[:, None]).clamp(-1, 1)
 
     def step(self, raw):
+        # Use the same noisy packet as the policy. Repeated observation or
+        # compose calls must not advance the integration clock.
+        self.pitch_motion.mul_(self.pitch_decay).add_(self.step_dt * self.pitch_rate).clamp_(-.25, .25)
+        self.pitch_motion.masked_fill_(self.command[:, 0] <= 0, 0.)
+        self.steer_filtered.lerp_(self.steer_error, self.cfg["residual"]["steer_alpha"])
+        self.steer_filtered.masked_fill_(self.command[:, 0] <= 0, 0.)
         action = self.compose(raw)
+        # Integrate frequency once per applied control interval. Multiplying
+        # age by the changing frequency would skip phases during acceleration.
+        self.phase.add_(self.gait_hz, alpha=math.tau * self.step_dt).remainder_(math.tau)
         self.delay.append(action)
         drive = self.delay.pop(0)
         drive = torch.where(drive.abs() >= self.act["dead_zone"], drive, 0.)
@@ -375,7 +472,7 @@ class PawEnv:
         done = fall | timeout
         # Capture physical outcomes before individual worlds are reset.
         stats = torch.stack((self.reward.sum(), done.sum(), timeout.sum(), self.support.all(1).sum(),
-                             self.horizontal[:, 0].nan_to_num().sum(), self.command[:, 0].sum(),
+                             self.qvel[:, 0].nan_to_num().sum(), self.command[:, 0].sum(),
                              self.qpos[:, 2].nan_to_num().sum()))
         self.older.copy_(self.previous)
         self.previous.copy_(action)

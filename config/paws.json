@@ -12,7 +12,7 @@
   },
   "toe": {
     "azimuth_deg": [0, 120, -120],
-    "length_m": 0.063,
+    "length_m": 0.050,
     "radius_m": 0.008,
     "hinge_height_m": 0.011,
     "pad_size_m": [0.022, 0.018, 0.007],
@@ -21,8 +21,8 @@
     "sliding_friction": 1.15,
     "rest_deg": 25,
     "limits_deg": [0, 40],
-    "stiffness_nm_rad": 0.19,
-    "damping_nms_rad": 0.006,
+    "stiffness_nm_rad": 0.18,
+    "damping_nms_rad": 0.009,
     "armature_kg_m2": 0.00002
   }
 }
