@@ -7,6 +7,11 @@
   "minibatches": 256,
   "lr": 0.000016,
   "lr_end": 0.0000008,
+  "adaptive_lr": {
+    "target_kl": 0.013, "low_kl": 0.009, "high_kl": 0.016,
+    "bootstrap_scale": 0.55, "min_scale": 0.12, "max_scale": 1.0,
+    "growth": 1.05, "decay": 0.85
+  },
   "std": 0.14,
   "save_interval": 25,
   "compute": {"precision": "bf16", "quantization": "int8", "inference_backend": "int8", "fine_commands": true},
@@ -17,6 +22,11 @@
     "start_speed_m_s": 0.10,
     "max_speed_m_s": 0.80,
     "stand_fraction": 0.15,
+    "slow_walk": {
+      "start_iteration": 2825, "fraction": 0.35,
+      "min_m_s": 0.12, "max_m_s": 0.30,
+      "assist_cap": 0.10, "regular_assist_m_s": 0.35
+    },
     "random_course": true,
     "acceleration_m_s2": 0.6,
     "episode_seconds": 10
@@ -42,7 +52,8 @@
     "minimal_weight": 0.10,
     "imitation": {"coefficient": 3.0, "minimal_multiplier": 3.0},
     "fade": {
-      "start_iteration": 1525, "middle_iteration": 2025, "end_iteration": 9000,
+      "start_iteration": 1525, "middle_iteration": 2025, "end_iteration": 4500,
+      "accelerate_iteration": 2825, "accelerate_fraction": 0.7082437275985664,
       "middle_fraction": 0.80, "min_speed_ratio": 0.55, "min_steps_s": 2.0,
       "recovery_per_update": 0.001
     },

@@ -111,21 +111,31 @@ def _summary(r):
         if _number(r, "walk_correction") is not None:
             scales += f" · policy scale {_fmt(r, 'walk_correction', '.1%')}"
         summary.append(scales)
-    minimal = _number(r, "walk_minimal_fraction")
-    if _number(r, "walk_fraction") and minimal is not None:
-        summary.append(f"**Minimal assistance** · {minimal:.1%} of Walk samples")
-        for group, fraction in (("minimal", minimal), ("regular", 1 - minimal)):
-            if fraction <= 0:
+    if _number(r, "walk_fraction"):
+        if _number(r, "assistance") is not None:
+            schedule = f"Global assistance before speed-dependent limits · {_fmt(r, 'assistance', '.1%')}"
+            if _number(r, "next_assistance") is not None:
+                schedule += f" → {_fmt(r, 'next_assistance', '.1%')} next update"
+            summary.append(schedule)
+        elif _number(r, "next_assistance") is not None:
+            summary.append(f"Regular assistance scheduled for next update · {_fmt(r, 'next_assistance', '.1%')}")
+        minimal = _number(r, "walk_minimal_fraction")
+        # Slow commands can occur in either assistance group.
+        groups = []
+        if minimal is not None:
+            groups.extend([("minimal", "Minimal", minimal), ("regular", "Regular", 1 - minimal)])
+        groups.append(("slow", "Slow targets · both groups", _number(r, "walk_slow_fraction")))
+        for group, label, fraction in groups:
+            if fraction is None or fraction <= 0:
                 continue
             prefix = f"walk_{group}_"
             summary.append(
-                f"**{group.title()}** · actual assistance {_fmt(r, prefix + 'assist', '.1%')}  \n"
+                f"**{label}** · {fraction:.1%} of Walk samples · "
+                f"actual assistance {_fmt(r, prefix + 'assist', '.1%')}  \n"
                 f"Forward {_fmt(r, prefix + 'forward_m_s', '.3f')} / "
                 f"requested {_fmt(r, prefix + 'command_m_s', '.3f')} m/s · "
                 f"{_fmt(r, prefix + 'steps_s', '.2f')} steps/s"
             )
-        if _number(r, "next_assistance") is not None:
-            summary.append(f"Regular assistance scheduled for next update · {_fmt(r, 'next_assistance', '.1%')}")
     if _number(r, "walk_overspeed_m_s") is not None:
         summary.append(f"Mean positive speed excess {_fmt(r, 'walk_overspeed_m_s')} m/s · "
                        f"{_fmt(r, 'walk_overspeed_fraction', '.1%')} of Walk steps above tolerance")
@@ -144,10 +154,20 @@ def _optimization(r, cfg):
     if steps is not None and batches and epochs:
         detail = (f"**{steps // batches}/{epochs} full epochs** · "
                   f"{steps:,}/{batches * epochs:,} minibatches")
+    if r.get("kl_stopped"):
+        detail += " · **KL stop**"
+    lr = f"LR {_fmt(r, 'lr', '.3e')}"
+    if _number(r, "lr_scale") is not None:
+        lr += f" (×{_fmt(r, 'lr_scale', '.3f')})"
+    if _number(r, "next_lr") is not None:
+        lr += f" → {_fmt(r, 'next_lr', '.3e')}"
+        if _number(r, "next_lr_scale") is not None:
+            lr += f" (×{_fmt(r, 'next_lr_scale', '.3f')})"
+        lr += " next update"
     lines = [
         f"Update {r['iteration']:,} · {detail}",
-        f"LR {_fmt(r, 'lr', '.3e')} · KL {_fmt(r, 'policy_kl', '.6f')} · "
-        f"clipped {_fmt(r, 'policy_clip_fraction', '.1%')}",
+        lr,
+        f"KL {_fmt(r, 'policy_kl', '.6f')} · clipped {_fmt(r, 'policy_clip_fraction', '.1%')}",
         f"PPO surrogate {_fmt(r, 'surrogate', '+.6f')} · value loss {_fmt(r, 'value', '.6f')}",
         f"Velocity loss {_fmt(r, 'velocity_loss', '.6f')} · RMSE {_fmt(r, 'velocity_rmse')} m/s",
     ]

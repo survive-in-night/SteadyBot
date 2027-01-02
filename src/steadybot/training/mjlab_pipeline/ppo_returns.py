@@ -335,6 +335,7 @@ class SteadyBotPPO(PPO):
         return torch.cat((metrics,aux.detach())) if self.imitation is not None else metrics
 
     def _update_filtered(self):
+        self.stopped_on_kl = False
         # Preserve sequence-shaped model inputs for BPTT. Select loss rows
         # after unpadding, using the same time/world order as stored actions.
         st = self.storage
@@ -506,6 +507,7 @@ class SteadyBotPPO(PPO):
             if completed_batches == self.num_mini_batches:
                 epoch_kl = flush_metrics()
                 if mopd is None and staged and epoch_kl / self.num_mini_batches > .02:
+                    self.stopped_on_kl = epoch + 1 < self.num_learning_epochs
                     break
         if completed_batches:
             flush_metrics()

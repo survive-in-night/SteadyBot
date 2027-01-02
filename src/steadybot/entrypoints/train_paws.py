@@ -16,6 +16,7 @@ import torch
 
 from steadybot.training.mjlab_pipeline.hardware import ROBOT, ROOT
 from steadybot.training.mjlab_pipeline.paw_env import END_REASONS, REWARD_NAMES, PawEnv, next_assist, profile
+from steadybot.training.mjlab_pipeline.paw_lr import cosine_lr, initial_scale, next_scale
 from steadybot.training.mjlab_pipeline.paw_model import PAW_CONFIG
 from steadybot.training.mjlab_pipeline.paw_ppo import make_ppo
 
@@ -97,10 +98,10 @@ class Live:
             self.proc.terminate()
 
 
-def checkpoint(path, algo, iteration, cfg, *, assistance=None, next_assistance=None):
+def checkpoint(path, algo, iteration, cfg, *, assistance=None, next_assistance=None, next_lr_scale=1.):
     tmp = path / "checkpoint.tmp"
     torch.save({**algo.save(), "iter": iteration, "profile": "spring-paws", "config": cfg,
-                "assistance": assistance, "next_assistance": next_assistance}, tmp)
+                "assistance": assistance, "next_assistance": next_assistance, "next_lr_scale": next_lr_scale}, tmp)
     tmp.replace(path / f"model_{iteration}.pt")
 
 
@@ -116,6 +117,7 @@ def train(cfg, path, device, port, resume=None):
         if saved.get("profile") != "spring-paws":
             raise ValueError("Expected a six-motor spring-paw checkpoint")
     first = saved["iter"] + 1 if saved else 1
+    scale = initial_scale(cfg, saved)
     if first > cfg["iterations"]:
         raise ValueError("The chosen checkpoint has already reached the training budget")
     seed = cfg["seed"] + first - 1
@@ -144,13 +146,12 @@ def train(cfg, path, device, port, resume=None):
         for iteration in range(first, cfg["iterations"] + 1):
             start = time.monotonic()
             env.set_iteration(iteration, assistance=assistance)
-            progress = (iteration - 1) / max(1, cfg["iterations"] - 1)
-            lr = cfg["lr_end"] + (cfg["lr"] - cfg["lr_end"]) * .5 * (1 + math.cos(math.pi * progress))
+            lr = max(cfg["lr_end"], scale * cosine_lr(cfg, iteration))
             algo.learning_rate = lr
             for group in algo.optimizer.param_groups:
                 group["lr"] = lr
             stats = torch.zeros(7, device=device)
-            walk = torch.zeros(17, device=device)
+            walk = torch.zeros(22, device=device)
             with torch.inference_mode():
                 for step in range(cfg["steps"]):
                     if step:
@@ -166,13 +167,22 @@ def train(cfg, path, device, port, resume=None):
                 live.publish(env, obs, iteration, total, total - initial, "optimizer")
             reward_sum, episodes, timeouts, supported, forward, command, height = stats.tolist()
             (walks, vx, single, steps, slip, assist_sum, rock, drift, heading,
-             overspeed, over_count, correction, minimal, min_vx, min_steps, min_cmd, min_assist) = walk.tolist()
+             overspeed, over_count, correction, minimal, min_vx, min_steps, min_cmd, min_assist,
+             slow, slow_vx, slow_steps, slow_cmd, slow_assist) = walk.tolist()
             divisor = max(1, walks)
             small, regular = max(1, minimal), max(1, walks - minimal)
+            slow_divisor = max(1, slow)
             rollout_seconds = time.monotonic() - start
             metrics = algo.update()
+            following = next_scale(cfg, scale, metrics["policy_kl"], metrics["optimizer_steps"])
+            next_lr = max(cfg["lr_end"], following * cosine_lr(cfg, min(iteration + 1, cfg["iterations"])))
             elapsed = time.monotonic() - start
             row = dict(iteration=iteration, stage=env.stage, speed_cap=env.speed_cap, lr=lr, total_steps=total,
+                       lr_scale=scale, next_lr_scale=following, next_lr=next_lr, kl_stopped=algo.stopped_on_kl,
+                       assistance=env.assistance, walk_slow_fraction=slow / divisor,
+                       walk_slow_command_m_s=slow_cmd / slow_divisor, walk_slow_forward_m_s=slow_vx / slow_divisor,
+                       walk_slow_steps_s=slow_steps / (slow_divisor * env.step_dt),
+                       walk_slow_assist=slow_assist / slow_divisor,
                        steps_per_second=batch / elapsed, rollout_seconds=rollout_seconds, seconds=elapsed,
                        mean_reward=reward_sum / batch, episodes=int(episodes), timeouts=int(timeouts),
                        both_supported=supported / batch, forward_m_s=forward / batch,
@@ -197,12 +207,14 @@ def train(cfg, path, device, port, resume=None):
             assistance = next_assist(cfg["residual"], iteration, env.assistance, row["walk_regular_forward_m_s"],
                                      row["walk_regular_command_m_s"], row["walk_regular_steps_s"])
             row["next_assistance"] = assistance
+            scale = following
             line = json.dumps(row, allow_nan=False)
             with (path / "metrics.jsonl").open("a", encoding="utf-8") as log:
                 log.write(line + "\n")
             print(line, flush=True)
             if iteration in (first, cfg["iterations"]) or iteration % cfg["save_interval"] == 0:
-                checkpoint(path, algo, iteration, cfg, assistance=env.assistance, next_assistance=assistance)
+                checkpoint(path, algo, iteration, cfg, assistance=env.assistance,
+                           next_assistance=assistance, next_lr_scale=scale)
     finally:
         live.close()
 

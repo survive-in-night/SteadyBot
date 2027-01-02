@@ -54,6 +54,26 @@ def test_reader_handles_partial_line_and_late_configuration(tmp_path):
     assert [r["iteration"] for r in history.rows] == [3]
 
 
+def test_slow_target_metrics_and_kl_adjustment():
+    row = dict(iteration=2_825, walk_fraction=.85, assistance=.71, next_assistance=.70,
+               walk_minimal_fraction=.20, walk_minimal_assist=.10, walk_regular_assist=.51,
+               walk_slow_fraction=.30, walk_slow_forward_m_s=.18, walk_slow_command_m_s=.19,
+               walk_slow_assist=.08, walk_slow_steps_s=3.48, lr=1e-5, next_lr=8.5e-6,
+               lr_scale=.60, next_lr_scale=.51, policy_kl=.024, optimizer_steps=256, kl_stopped=True)
+    summary = metrics._summary(row)
+    assert "Global assistance before speed-dependent limits · 71.0% → 70.0% next update" in summary
+    assert "Regular** · 80.0% of Walk samples · actual assistance 51.0%" in summary
+    assert "Slow targets · both groups** · 30.0% of Walk samples · actual assistance 8.0%" in summary
+    assert "Forward 0.180 / requested 0.190 m/s · 3.48 steps/s" in summary
+    assert "Slow targets" not in metrics._summary(dict(row, walk_slow_fraction=0.))
+    cfg = dict(minibatches=256, epochs=4)
+    optimization = metrics._optimization(row, cfg)
+    assert "1/4 full epochs" in optimization and "KL stop" in optimization
+    assert "LR 1.000e-05 (×0.600) → 8.500e-06 (×0.510) next update" in optimization
+    assert "KL 0.024000" in optimization
+    assert "KL stop" not in metrics._optimization(dict(row, kl_stopped=False), cfg)
+
+
 def test_panel_reports_completed_epochs_and_walk_metrics(tmp_path):
     gui = SimpleNamespace(
         add_folder=lambda name, expand_by_default: nullcontext(),

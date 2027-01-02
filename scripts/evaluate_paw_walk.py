@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 
-from steadybot.training.mjlab_pipeline.paw_env import PawEnv, profile, route_coordinates
+from steadybot.training.mjlab_pipeline.paw_env import PawEnv, profile, route_coordinates, speed_assist
 from steadybot.training.mjlab_pipeline.paw_model import PAW_CONFIG
 from steadybot.training.mjlab_pipeline.paw_ppo import make_ppo
 
@@ -23,6 +23,9 @@ WALK_SPEED_RATIO, WALK_STEPS_S = .5, 2.
 def _reset(env):
     # Compare one assistance level across every world, including direct callers.
     env.minimal_worlds.zero_()
+    if env.slow_cfg:
+        # Preserve the fixed commands and original random draws used by old traces.
+        env.slow_cfg = dict(env.slow_cfg, fraction=0.)
     torch.manual_seed(SEED)
     env._reset(env.env_ids)
     env.sim.forward()
@@ -140,6 +143,10 @@ def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, basel
     state = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if state.get("profile") != "spring-paws":
         raise ValueError("A spring-paws checkpoint is required")
+    # Old checkpoints had no speed-dependent cap. An explicit override is
+    # always literal, even for checkpoints trained with limited assistance.
+    cfg["curriculum"]["slow_walk"] = (state["config"]["curriculum"].get("slow_walk")
+                                      if assistance is None else None)
     model = json.loads(paws.read_text(encoding="utf-8"))
     if stiffness is not None:
         model["toe"]["stiffness_nm_rad"] = stiffness
@@ -162,10 +169,14 @@ def evaluate(checkpoint, *, paws=PAW_CONFIG, stiffness=None, damping=None, basel
     data, previous = trial(env, algo.actor.eval(), baseline)
     if trace:
         np.savez(trace, **data)
+    weights = torch.full((len(SPEEDS),), env.assistance)
+    if env.slow_cfg:
+        weights = speed_assist(torch.tensor(SPEEDS), env.assistance, env.slow_cfg)
     return dict(checkpoint=str(checkpoint), baseline=str(baseline) if baseline else None,
                 seed=SEED, step_seed=STEP_SEED, duration_s=STEPS / HZ, toe=model["toe"],
                 walking_criteria=dict(after_s=1., min_speed_ratio=WALK_SPEED_RATIO, min_steps_s=WALK_STEPS_S),
                 residual=cfg["residual"], assistance=env.assistance, random_course=random_course,
+                assistance_by_speed=dict(zip(SPEEDS, weights.tolist(), strict=True)),
                 results=summarize(data, previous))
 
 

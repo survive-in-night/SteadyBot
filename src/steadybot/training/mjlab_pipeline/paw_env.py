@@ -108,6 +108,14 @@ def scheduled_assist(gait, iteration):
     if iteration <= middle:
         progress = max(0, iteration - start) / (middle - start)
         return gait["reference_weight"] * (1 - (1 - fraction) * progress)
+    if "accelerate_iteration" in f:
+        pivot, weight = f["accelerate_iteration"], f["accelerate_fraction"]
+        if not (middle < pivot < end and 0 < weight < fraction):
+            raise ValueError("Invalid Walk assistance acceleration")
+        if iteration < pivot:
+            progress = (iteration - middle) / (pivot - middle)
+            return gait["reference_weight"] * (fraction + (weight - fraction) * progress)
+        middle, fraction = pivot, weight
     return gait["reference_weight"] * fraction * max(0, end - iteration) / (end - middle)
 
 
@@ -139,6 +147,24 @@ def curriculum(cfg, iteration):
     start = cfg["stand_iterations"] + 1
     t = min(1.0, (iteration - start) / max(1, cfg["full_speed_iteration"] - start))
     return "Walk", cfg["start_speed_m_s"] + (cfg["max_speed_m_s"] - cfg["start_speed_m_s"]) * t
+
+
+def walk_speed(draw, stand_fraction, cap, slow=None):
+    """Reuse the episode draw so Stand and the randomized course stay paired."""
+    ratio = (draw - stand_fraction) / (1 - stand_fraction)
+    if not slow or slow["fraction"] == 0:
+        return cap * (.5 + .5 * ratio) * (ratio >= 0)
+    fraction, low, split = slow["fraction"], slow["min_m_s"], slow["max_m_s"]
+    speed = torch.where(ratio < fraction, low + (split - low) * ratio / fraction,
+                        split + (cap - split) * (ratio - fraction) / (1 - fraction))
+    return torch.where(ratio >= 0, speed, 0.)
+
+
+def speed_assist(target, weight, slow):
+    """Use the episode goal, never the temporary command during acceleration."""
+    split = slow["max_m_s"]
+    blend = ((target - split) / (slow["regular_assist_m_s"] - split)).clamp(0, 1)
+    return weight - (1 - blend) * max(0., weight - slow["assist_cap"])
 
 
 class NativeSim:
@@ -293,6 +319,7 @@ class PawEnv:
         self.command = zeros(3)
         self.command[:, 2] = LEGS["heights_m"][1]
         self.walk_draw, self.radar_draw, self.score, self.reward = (zeros() for _ in range(4))
+        self.target_speed = zeros()
         self.body_velocity, self.last_xy = zeros(3), zeros(6, 2)
         self.last_axes = zeros(6, 2, 3)
         self.target, self.requested, self.capacity = (zeros(6) for _ in range(3))
@@ -315,6 +342,14 @@ class PawEnv:
 
     def set_iteration(self, iteration, *, assistance=None):
         self.stage, self.speed_cap = curriculum(self.cfg["curriculum"], iteration)
+        slow = self.cfg["curriculum"].get("slow_walk")
+        self.slow_cfg = None
+        if slow and iteration >= slow["start_iteration"] and self.stage == "Walk":
+            if not (0 <= slow["fraction"] < 1 and 0 < slow["min_m_s"] < slow["max_m_s"]
+                    < slow["regular_assist_m_s"] and 0 <= slow["assist_cap"] <= 1):
+                raise ValueError("Invalid slow walking curriculum")
+            if self.speed_cap >= slow["max_m_s"]:
+                self.slow_cfg = slow
         gait = self.cfg["residual"]
         scheduled = scheduled_assist(gait, iteration)
         self.assistance = scheduled if assistance is None else float(assistance)
@@ -351,7 +386,7 @@ class PawEnv:
                       self.applied_action, self.last_landing, self.step_count, self.reward_parts, self.totals,
                       self.requested, self.capacity, self.target, self.pad_speeds, self.command_used,
                       self.oscillation, self.reference, self.policy, self.assist, self.correction,
-                      self.teacher, self.minimal,
+                      self.teacher, self.minimal, self.target_speed,
                       self.pitch_rate, self.pitch_motion, self.knee_trim,
                       self.steer_error, self.steer_filtered, self.steer,
                       self.mean_velocity, self.mean_cross_track, self.gait_hz, self.stride_scale,
@@ -491,6 +526,7 @@ class PawEnv:
         self.score.add_(self.reward)
         self.end_code = torch.where(invalid, 5, torch.where(low <= 0, 2,
                                     torch.where(upright < .64, 3, torch.where(height < .125, 4, 1))))
+        slow = walking & (self.target_speed <= self.slow_cfg["max_m_s"]) if self.slow_cfg else torch.zeros_like(walking)
         self.walk_stats = torch.stack((
             walking.sum(), (v[:, 0] * walking).nan_to_num().sum(), (one & walking).sum(),
             stepped.sum(), (self.pad_speeds.mean(1) * walking).nan_to_num().sum(),
@@ -502,6 +538,8 @@ class PawEnv:
             self.minimal.sum(), (v[:, 0] * self.minimal).nan_to_num().sum(),
             (stepped & self.minimal).sum(), (forward * self.minimal).sum(),
             (self.assist * self.minimal).sum(),
+            slow.sum(), (v[:, 0] * slow).nan_to_num().sum(), (stepped & slow).sum(),
+            (forward * slow).sum(), (self.assist * slow).sum(),
         ))
         return fall, invalid
 
@@ -544,8 +582,11 @@ class PawEnv:
         # This is the independent command to learn, before sampling noise,
         # assistance scaling, action delay or a possible episode reset.
         self.teacher = self.reference.clamp(-1, 1)
-        self.assist = torch.where(self.minimal, min(self.assistance, cfg.get("minimal_weight", 0.)),
-                                  walking.float() * self.assistance)
+        regular = self.assistance
+        if self.slow_cfg:
+            regular = speed_assist(self.target_speed, regular, self.slow_cfg)
+        self.assist = walking.float() * regular
+        self.assist = torch.where(self.minimal, self.assist.clamp_max(cfg.get("minimal_weight", 0.)), self.assist)
         # Fade the entire reference, including steering and gyro trim. Restore
         # the policy's full range continuously as the reference disappears.
         excess = (self.command[:, 0] - cfg["speed_m_s"]).relu()
@@ -596,9 +637,8 @@ class PawEnv:
         self.last_xy.copy_(self.positions[:, :, :2])
         self.last_axes.copy_(self.pad_rotations[..., :2, :])
         cfg = self.cfg["curriculum"]
-        ratio = (self.walk_draw - cfg["stand_fraction"]) / (1 - cfg["stand_fraction"])
-        target_speed = self.speed_cap * (.5 + .5 * ratio) * (ratio >= 0)
-        self.command[:, 0] = torch.minimum(target_speed, self.age * self.step_dt * cfg["acceleration_m_s2"])
+        self.target_speed = walk_speed(self.walk_draw, cfg["stand_fraction"], self.speed_cap, self.slow_cfg)
+        self.command[:, 0] = torch.minimum(self.target_speed, self.age * self.step_dt * cfg["acceleration_m_s2"])
         return self.observations(), rewards, done, {
             "time_outs": timeout, "invalid_physics": invalid, "paw_stats": stats, "walk_stats": self.walk_stats,
         }
